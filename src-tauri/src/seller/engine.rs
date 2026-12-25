@@ -790,7 +790,10 @@ fn open_lock(dir: &Path) -> Option<std::fs::File> {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(0);
     }
-    options.open(dir.join("running.lock")).ok()
+    let file = options.open(dir.join("running.lock")).ok()?;
+    #[cfg(not(windows))]
+    file.try_lock().ok()?;
+    Some(file)
 }
 
 /// Warframe's trade allowance resets at midnight UTC.

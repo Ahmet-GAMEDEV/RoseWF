@@ -47,7 +47,7 @@ fi
 
 echo ">>> Launching Claude Code worker for task: $TASK_SLUG"
 set +e
-claude "${CLAUDE_ARGS[@]}" "$PROMPT" >"$OUT_JSON" 2>"$ERR_LOG"
+claude "${CLAUDE_ARGS[@]}" -- "$PROMPT" </dev/null >"$OUT_JSON" 2>"$ERR_LOG"
 STATUS=$?
 set -e
 

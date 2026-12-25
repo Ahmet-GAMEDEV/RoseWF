@@ -52,7 +52,17 @@ fi
 echo "=== [4/4] Checking Claude Code CLI & Auth ==="
 if ! command -v claude >/dev/null 2>&1; then
   echo "Installing Claude Code CLI (@anthropic-ai/claude-code)..."
-  npm install -g @anthropic-ai/claude-code
+  npm install -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code || npm install -g @anthropic-ai/claude-code
+fi
+if ! claude --version >/dev/null 2>&1; then
+  CLAUDE_INSTALL_SCRIPT="$(npm root -g)/@anthropic-ai/claude-code/install.cjs"
+  if [ -f "$CLAUDE_INSTALL_SCRIPT" ]; then
+    echo "Running Claude Code native binary install script..."
+    node "$CLAUDE_INSTALL_SCRIPT"
+  else
+    echo "Reinstalling Claude Code CLI with install scripts allowed..."
+    npm install -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code
+  fi
 fi
 claude --version
 
