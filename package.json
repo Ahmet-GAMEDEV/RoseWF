@@ -1,40 +1,28 @@
 {
-  "name": "warframe-companion",
+  "name": "frameforge-trader",
   "private": true,
-  "version": "4.10.0",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --experimental-strip-types --test src/arbitration/*.test.ts src/completionist/*.test.ts src/lib/*.test.ts",
     "build": "tsc && vite build",
-    "lint": "eslint .",
-    "lint:tailwind": "node scripts/check-tailwind.mjs",
-    "preview": "vite preview",
+    "app": "tauri dev",
     "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-notification": "^2",
-    "@tauri-apps/plugin-opener": "^2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
-    "@tailwindcss/language-server": "0.16.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/cli": "^2",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^4.6.0",
-    "eslint": "^10.12.0",
-    "eslint-plugin-react-hooks": "^5.2.0",
-    "eslint-plugin-react-refresh": "^0.5.7",
-    "globals": "^17.13.0",
     "tailwindcss": "^4.3.3",
-    "terser": "^5.48.0",
     "typescript": "~5.8.3",
-    "typescript-eslint": "^8.71.1",
     "vite": "^7.0.4"
   }
 }

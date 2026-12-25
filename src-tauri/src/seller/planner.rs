@@ -1,0 +1,654 @@
+//! The decision rules. Given what is owned and what the market pays, decide what
+//! is listed, at what price, what becomes ducats and what is kept, and say why.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use super::catalog::{Catalog, MarketItem};
+use super::listing_key;
+use super::market::{Book, MarketData, Sales};
+use super::source::{Component, GameData, Inventory};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Config {
+    /// Listings kept open at once; the rest wait their turn.
+    pub max_listings: usize,
+    /// Below this an unranked mod, arcane or relic is not worth a trade.
+    pub min_price: u32,
+    /// Units per week an item must sell, so nothing sits unsold.
+    pub min_weekly_sales: u32,
+    /// Also sell the only copy of a mod or arcane.
+    pub sell_singles: bool,
+    /// Keep one set's worth of parts for primes that are at least half collected.
+    pub keep_unbuilt_sets: bool,
+    /// Trades per day the account may make (equals mastery rank). 0 = no limit.
+    pub daily_trades: u32,
+    /// Show "in game" on warframe.market while Warframe runs, invisible otherwise.
+    pub auto_status: bool,
+    /// Go live again by itself when the app starts.
+    pub resume_on_start: bool,
+    pub cycle_minutes: u64,
+    /// Slugs the user locked: never listed, never sent to ducats.
+    pub locked: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            max_listings: 40,
+            min_price: 5,
+            min_weekly_sales: 20,
+            sell_singles: false,
+            keep_unbuilt_sets: true,
+            daily_trades: 18,
+            auto_status: true,
+            resume_on_start: false,
+            cycle_minutes: 10,
+            locked: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Bring values typed in the UI back into a range that is safe to run with.
+    pub fn sanitized(mut self) -> Self {
+        self.max_listings = self.max_listings.clamp(1, 100);
+        self.min_price = self.min_price.clamp(1, 1000);
+        self.min_weekly_sales = self.min_weekly_sales.min(10_000);
+        self.cycle_minutes = self.cycle_minutes.clamp(5, 240);
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    Set,
+    PrimePart,
+    Mod,
+    Arcane,
+    Relic,
+    Riven,
+    Other,
+}
+
+/// One thing in the inventory that warframe.market can trade.
+#[derive(Clone, Debug)]
+pub struct Holding<'a> {
+    pub item: &'a MarketItem,
+    pub kind: Kind,
+    pub rank: Option<u32>,
+    pub subtype: Option<String>,
+    /// Copies that could be sold: unranked, and not part of a built weapon.
+    pub free: i64,
+    pub keep: i64,
+    pub keep_reason: String,
+    pub ducats: Option<u32>,
+}
+
+impl Holding<'_> {
+    pub fn key(&self) -> String {
+        listing_key(&self.item.slug, self.rank, self.subtype.as_deref())
+    }
+    fn spare(&self) -> i64 {
+        (self.free - self.keep).max(0)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Buyer {
+    pub user: String,
+    pub price: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SellLine {
+    pub key: String,
+    pub item_id: String,
+    pub slug: String,
+    pub name: String,
+    pub kind: Kind,
+    pub rank: Option<u32>,
+    pub subtype: Option<String>,
+    pub bulk: bool,
+    pub quantity: u32,
+    pub price: u32,
+    /// What it really sells for, from completed trades.
+    pub value: f64,
+    pub weekly: f64,
+    pub reason: String,
+    /// Someone in game is already paying (almost) this price.
+    pub buyer: Option<Buyer>,
+    #[serde(skip)]
+    pub score: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DucatLine {
+    pub slug: String,
+    pub name: String,
+    pub quantity: u32,
+    pub ducats: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepLine {
+    pub slug: String,
+    pub name: String,
+    pub quantity: u32,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub created_at: DateTime<Utc>,
+    pub inventory_at: DateTime<Utc>,
+    pub sell: Vec<SellLine>,
+    /// Worth selling, but beyond `max_listings`.
+    pub waiting: Vec<SellLine>,
+    pub ducats: Vec<DucatLine>,
+    pub kept: Vec<KeepLine>,
+    /// Listings we could not price this time; existing ones are left alone.
+    pub unknown: HashSet<String>,
+    pub notes: Vec<String>,
+}
+
+/// What the planner needs to know about the listings already open.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Listed {
+    pub hours: f64,
+}
+
+pub struct SetRecipe {
+    pub product: String,
+    pub name: String,
+    pub built: bool,
+    /// (unique name, copies needed)
+    pub parts: Vec<(String, i64)>,
+}
+
+const SET_CATEGORIES: [&str; 6] = ["Warframes", "Primary", "Secondary", "Melee", "Companions", "Archwing"];
+
+fn is_built(product: &str, inv: &Inventory, game: &GameData) -> bool {
+    game.mastered.contains(product)
+        || inv.items.get(product).is_some_and(|o| o.amount > 0 || o.mastery_rank.unwrap_or(0) > 0)
+}
+
+/// Every prime that is sold as a set, with its tradable parts.
+pub fn prime_sets(inv: &Inventory, game: &GameData, catalog: &Catalog) -> Vec<SetRecipe> {
+    fn walk(c: &Component, times: i64, catalog: &Catalog, out: &mut Vec<(String, i64)>) {
+        if catalog.by_ref(&c.unique_name).is_some() {
+            out.push((c.unique_name.clone(), c.count * times));
+            return;
+        }
+        for child in c.components.iter().filter(|d| d.name.contains("Prime")) {
+            walk(child, times * c.count, catalog, out);
+        }
+    }
+    let mut sets: Vec<SetRecipe> = game
+        .recipes
+        .iter()
+        .filter_map(|(product, components)| {
+            let item = game.items.get(product)?;
+            if !item.name.contains("Prime") || !SET_CATEGORIES.contains(&item.category.as_str()) {
+                return None;
+            }
+            let mut parts = Vec::new();
+            for c in components.iter().filter(|c| c.name.contains("Prime")) {
+                walk(c, 1, catalog, &mut parts);
+            }
+            (!parts.is_empty()).then(|| SetRecipe {
+                product: product.clone(),
+                name: item.name.clone(),
+                built: is_built(product, inv, game),
+                parts,
+            })
+        })
+        .collect();
+    sets.sort_by(|a, b| a.name.cmp(&b.name));
+    sets
+}
+
+/// Everything tradable in the inventory, with how much of it must stay.
+/// Returns holdings by game unique name.
+pub fn holdings<'a>(
+    inv: &Inventory,
+    game: &GameData,
+    catalog: &'a Catalog,
+    sets: &[SetRecipe],
+    cfg: &Config,
+) -> HashMap<String, Holding<'a>> {
+    let owned = |u: &str| inv.items.get(u).map_or(0, |o| o.amount);
+
+    // How many of each prime part the unbuilt sets still need.
+    let mut part_keep: HashMap<&str, (i64, String)> = HashMap::new();
+    for set in sets {
+        let total: i64 = set.parts.iter().map(|p| p.1).sum();
+        let have: i64 = set.parts.iter().map(|p| p.1.min(owned(&p.0))).sum();
+        let saving = cfg.keep_unbuilt_sets && !set.built && have * 2 >= total;
+        for (part, count) in &set.parts {
+            let entry = part_keep.entry(part).or_insert((0, String::new()));
+            if saving && *count > entry.0 {
+                *entry = (*count, format!("{} için saklanıyor ({have}/{total} parça)", set.name));
+            }
+        }
+    }
+    // The same for ordinary weapon parts: keep them while the weapon is unbuilt.
+    let mut other_keep: HashMap<&str, (i64, String)> = HashMap::new();
+    for (product, components) in &game.recipes {
+        let name = game.items.get(product).map(|i| i.name.as_str()).unwrap_or("?");
+        let built = is_built(product, inv, game);
+        for c in components {
+            let entry = other_keep.entry(&c.unique_name).or_insert((0, String::new()));
+            if !built && c.count > entry.0 {
+                *entry = (c.count, format!("{name} henüz yapılmadı"));
+            }
+        }
+    }
+
+    let mut out = HashMap::new();
+    for (unique, own) in &inv.items {
+        if own.amount <= 0 {
+            continue;
+        }
+        let known = game.items.get(unique);
+        let name = known.map(|i| i.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(&own.name);
+        let Some((item, subtype)) = catalog.resolve(unique, name) else { continue };
+        // Built frames and weapons resolve to their "Set" listing, leveled gear cannot
+        // be traded, and the last three need details the inventory does not give.
+        if item.has_tag("set")
+            || own.mastery_rank.unwrap_or(0) > 0
+            || item.has_tag("fish")
+            || item.has_tag("imprint")
+            || item.has_stars
+            || (!item.subtypes.is_empty() && subtype.is_none())
+        {
+            continue;
+        }
+        let is_mod = item.max_rank.is_some() || item.has_tag("mod") || item.has_tag("arcane_enhancement");
+        let mut h = Holding {
+            item,
+            kind: Kind::Other,
+            rank: item.max_rank.map(|_| 0),
+            subtype,
+            free: own.amount,
+            keep: 0,
+            keep_reason: String::new(),
+            ducats: None,
+        };
+        if item.slug.contains("riven_mod") {
+            h.kind = Kind::Riven;
+            h.free = own.unranked();
+        } else if item.ducats.is_some() && item.has_tag("prime") {
+            h.kind = Kind::PrimePart;
+            // The two sources disagree on a few parts; plan with the lower value.
+            h.ducats = item.ducats.map(|d| known.and_then(|k| k.ducats).map_or(d, |k| k.min(d)));
+            (h.keep, h.keep_reason) =
+                part_keep.get(unique.as_str()).cloned().unwrap_or((1, "hangi sete ait olduğu bilinmiyor".into()));
+        } else if item.has_tag("relic") {
+            h.kind = Kind::Relic;
+        } else if is_mod {
+            h.kind = if item.has_tag("arcane_enhancement") { Kind::Arcane } else { Kind::Mod };
+            h.free = own.unranked();
+            if item.has_tag("requiem") || is_requiem(name) {
+                (h.keep, h.keep_reason) = (h.free, "Requiem modu (Lich için lazım)".into());
+            } else if h.free == own.amount {
+                (h.keep, h.keep_reason) = (1, "kendi kullanımın için 1 kopya".into());
+            }
+        } else if known.is_some_and(|k| k.masterable) {
+            if !game.mastered.contains(unique) {
+                (h.keep, h.keep_reason) = (1, "henüz ustalaşmadın".into());
+            }
+        } else if let Some((keep, why)) = other_keep.get(unique.as_str()) {
+            (h.keep, h.keep_reason) = (*keep, why.clone());
+        }
+        out.insert(unique.clone(), h);
+    }
+    out
+}
+
+fn is_requiem(name: &str) -> bool {
+    ["Fass", "Jahu", "Khra", "Lohk", "Netra", "Oull", "Ris", "Vome", "Xata"].contains(&name)
+}
+
+/// Is a prime part worth listing at this price, or better as ducats?
+pub fn beats_ducats(price: u32, ducats: Option<u32>) -> bool {
+    price
+        >= match ducats {
+            Some(d) if d <= 25 => 6,
+            Some(d) if d <= 65 => 8,
+            _ => 10,
+        }
+}
+
+/// The price to list at: next to the cheapest serious sellers, never far above
+/// what buyers really pay, never below 60 % of it. An old listing gets cheaper.
+pub fn list_price(sales: Sales, book: &Book, listed: Option<Listed>) -> u32 {
+    let value = sales.value;
+    let liquid = sales.weekly >= 10.0;
+    let top = &book.asks[..book.asks.len().min(3)];
+    let Some(&cheapest) = top.first() else {
+        return if liquid { value.round().max(1.0) as u32 } else { 0 };
+    };
+    let typical_ask = top[top.len() / 2];
+    let mut price = if !liquid {
+        typical_ask.min(value)
+    } else if typical_ask >= 0.6 * value {
+        typical_ask.min(1.2 * value)
+    } else {
+        typical_ask
+    };
+    let hours = listed.map_or(0.0, |l| l.hours);
+    if hours >= 96.0 {
+        price = price.min(cheapest - 1.0);
+    } else if hours >= 48.0 {
+        price = price.min(cheapest);
+    }
+    price = price.max(0.6 * value);
+    // Somebody already bids more than that: take their price.
+    if let Some(bid) = book.bids.first().filter(|b| liquid && b.price <= 1.5 * value) {
+        price = price.max(bid.price);
+    }
+    price.round().max(1.0) as u32
+}
+
+struct Candidate<'a> {
+    item: &'a MarketItem,
+    kind: Kind,
+    rank: Option<u32>,
+    subtype: Option<String>,
+    quantity: i64,
+    ducats: Option<u32>,
+    sales: Sales,
+    reason: String,
+}
+
+impl Candidate<'_> {
+    fn key(&self) -> String {
+        listing_key(&self.item.slug, self.rank, self.subtype.as_deref())
+    }
+    /// Expected platinum in the near future: a big stack of a slow item is worth
+    /// less than its size suggests.
+    fn score(&self, price: f64) -> f64 {
+        price * (self.quantity as f64).min((self.sales.weekly / 20.0).max(1.0))
+    }
+}
+
+pub struct Inputs<'a> {
+    pub inventory: &'a Inventory,
+    pub game: &'a GameData,
+    pub catalog: &'a Catalog,
+    pub config: &'a Config,
+    /// Listings this app already has open, by key.
+    pub listed: &'a HashMap<String, Listed>,
+    /// Copies sold since FrameForge last updated the inventory, by key.
+    pub sold: &'a HashMap<String, i64>,
+}
+
+pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> Plan {
+    let cfg = input.config;
+    let sets = prime_sets(input.inventory, input.game, input.catalog);
+    let mut held = holdings(input.inventory, input.game, input.catalog, &sets, cfg);
+    for h in held.values_mut() {
+        h.free -= input.sold.get(&h.key()).copied().unwrap_or(0);
+    }
+    let locked: HashSet<&str> = cfg.locked.iter().map(String::as_str).collect();
+    let mut unknown = HashSet::new();
+    let mut failures: Vec<String> = Vec::new();
+    let mut candidates: Vec<Candidate> = Vec::new();
+    // Parts already spoken for by a set listing.
+    let mut used: HashMap<&str, i64> = HashMap::new();
+
+    // 1. Sale values of the prime parts, needed for the set-or-parts decision.
+    let mut part_sales: HashMap<&str, Sales> = HashMap::new();
+    let mut parts: Vec<&String> =
+        held.iter().filter(|(_, h)| h.kind == Kind::PrimePart && h.spare() > 0).map(|(u, _)| u).collect();
+    parts.sort();
+    for unique in parts {
+        let h = &held[unique];
+        // Clearly worth more as ducats: no need to ask warframe.market about it.
+        if market.quick(h.item, None, None).is_some_and(|q| q.median < 4.0) {
+            continue;
+        }
+        match market.sales(h.item, None, None) {
+            Ok(Some(s)) => {
+                part_sales.insert(unique, s);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                unknown.insert(h.key());
+                failures.push(e);
+            }
+        }
+    }
+
+    // 2. Complete spare sets that beat selling the parts one by one.
+    for set in &sets {
+        let Some(item) = input.catalog.by_ref(&set.product).filter(|i| i.has_tag("set")) else { continue };
+        if locked.contains(item.slug.as_str()) {
+            continue;
+        }
+        let count = set
+            .parts
+            .iter()
+            .map(|(p, n)| {
+                let spare = held.get(p).filter(|h| !locked.contains(h.item.slug.as_str())).map_or(0, Holding::spare);
+                (spare - used.get(p.as_str()).copied().unwrap_or(0)) / n
+            })
+            .min()
+            .unwrap_or(0);
+        if count < 1 {
+            continue;
+        }
+        let as_parts: f64 = set
+            .parts
+            .iter()
+            .filter_map(|(p, n)| {
+                let s = part_sales.get(p.as_str())?;
+                beats_ducats(s.value.round() as u32, held[p].ducats).then_some(s.value * *n as f64)
+            })
+            .sum();
+        match market.sales(item, None, None) {
+            Ok(Some(s)) if s.value >= 10.0 && s.value >= 0.85 * as_parts => {
+                for (p, n) in &set.parts {
+                    *used.entry(p.as_str()).or_insert(0) += n * count;
+                }
+                candidates.push(Candidate {
+                    item,
+                    kind: Kind::Set,
+                    rank: None,
+                    subtype: None,
+                    quantity: count,
+                    ducats: None,
+                    sales: s,
+                    reason: if as_parts > 0.0 {
+                        format!("set olarak {:.0}p, parça parça {as_parts:.0}p", s.value)
+                    } else {
+                        format!("set olarak {:.0}p, parçaları tek tek para etmiyor", s.value)
+                    },
+                });
+            }
+            Ok(_) => {}
+            Err(e) => {
+                unknown.insert(listing_key(&item.slug, None, None));
+                failures.push(e);
+            }
+        }
+    }
+
+    // 3. Everything else that has spare copies and a real market.
+    let mut ordered: Vec<&String> = held.keys().collect();
+    ordered.sort();
+    for unique in ordered {
+        let h = &held[unique];
+        let mut quantity = h.spare() - used.get(unique.as_str()).copied().unwrap_or(0);
+        let mut reason = match h.kind {
+            Kind::PrimePart => "seti tamam ya da toplanmıyor, fazlalık",
+            Kind::Riven => "kapalı riven",
+            Kind::Relic => "fazla relic",
+            _ if h.keep == 0 => "sende yükseltilmiş kopyası ya da ustalığı var",
+            _ => "fazla kopya",
+        }
+        .to_string();
+        if quantity <= 0 && cfg.sell_singles && h.free == 1 && matches!(h.kind, Kind::Mod | Kind::Arcane) && !is_requiem(&h.item.name) && !h.item.has_tag("requiem") {
+            quantity = 1;
+            reason = "tek kopya (ayarlardan izin verdin)".into();
+        }
+        if quantity <= 0 || locked.contains(h.item.slug.as_str()) {
+            continue;
+        }
+        let subtype = h.subtype.as_deref();
+        let sales = if h.kind == Kind::PrimePart {
+            part_sales.get(unique.as_str()).copied()
+        } else {
+            let floor = f64::from(cfg.min_price) * 0.7;
+            if market.quick(h.item, h.rank, subtype).is_none_or(|q| q.median < floor) {
+                continue;
+            }
+            match market.sales(h.item, h.rank, subtype) {
+                Ok(s) => s.filter(|s| s.weekly >= f64::from(cfg.min_weekly_sales)),
+                Err(e) => {
+                    unknown.insert(h.key());
+                    failures.push(e);
+                    None
+                }
+            }
+        };
+        let Some(sales) = sales else { continue };
+        let worth = match h.kind {
+            // Leave room for asks that sit above the sale value.
+            Kind::PrimePart => beats_ducats((sales.value * 1.2).round() as u32, h.ducats),
+            _ => sales.value >= f64::from(cfg.min_price) * 0.8,
+        };
+        if worth {
+            candidates.push(Candidate {
+                item: h.item,
+                kind: h.kind,
+                rank: h.rank,
+                subtype: h.subtype.clone(),
+                quantity,
+                ducats: h.ducats,
+                sales,
+                reason,
+            });
+        }
+    }
+
+    // 4. Price the most promising ones against the live order book. Open listings
+    //    get a bonus so two similar items do not keep swapping places.
+    let bonus = |key: &str| if input.listed.contains_key(key) { 1.25 } else { 1.0 };
+    candidates.sort_by(|a, b| {
+        let score = |c: &Candidate| c.score(c.sales.value) * bonus(&c.key());
+        score(b).total_cmp(&score(a)).then_with(|| a.item.slug.cmp(&b.item.slug))
+    });
+    let mut lines: Vec<SellLine> = Vec::new();
+    for c in &candidates {
+        let key = c.key();
+        // Items far down the queue are shown with their sale value; asking for
+        // their order book would only cost requests.
+        let priced = lines.len() < cfg.max_listings + 15 || input.listed.contains_key(&key);
+        let book = if priced {
+            match market.book(c.item, c.rank, c.subtype.as_deref()) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    unknown.insert(key);
+                    failures.push(e);
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let price = match &book {
+            Some(b) => list_price(c.sales, b, input.listed.get(&key).copied()),
+            None => c.sales.value.round() as u32,
+        };
+        let worth = match c.kind {
+            Kind::PrimePart => beats_ducats(price, c.ducats),
+            _ => price >= cfg.min_price,
+        };
+        if !worth {
+            continue;
+        }
+        let buyer = book
+            .as_ref()
+            .and_then(|b| b.bids.iter().find(|b| b.in_game))
+            .filter(|b| b.price >= 0.9 * f64::from(price))
+            .map(|b| Buyer { user: b.user.clone(), price: b.price.round() as u32 });
+        lines.push(SellLine {
+            score: c.score(f64::from(price)) * bonus(&key),
+            key,
+            item_id: c.item.id.clone(),
+            slug: c.item.slug.clone(),
+            name: c.item.name.clone(),
+            kind: c.kind,
+            rank: c.rank,
+            subtype: c.subtype.clone(),
+            bulk: c.item.bulk,
+            quantity: c.quantity.clamp(0, 9999) as u32,
+            price,
+            value: (c.sales.value * 10.0).round() / 10.0,
+            weekly: c.sales.weekly,
+            reason: c.reason.clone(),
+            buyer,
+        });
+    }
+    lines.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.key.cmp(&b.key)));
+    let waiting = lines.split_off(lines.len().min(cfg.max_listings));
+
+    // 5. Spare prime parts that nobody pays enough platinum for become ducats.
+    let selling: HashSet<&str> = lines.iter().chain(&waiting).map(|l| l.key.as_str()).collect();
+    let mut ducats: Vec<DucatLine> = held
+        .iter()
+        .filter(|(_, h)| h.kind == Kind::PrimePart && !locked.contains(h.item.slug.as_str()))
+        .filter(|(_, h)| !selling.contains(h.key().as_str()) && !unknown.contains(&h.key()))
+        .filter_map(|(unique, h)| {
+            let quantity = h.spare() - used.get(unique.as_str()).copied().unwrap_or(0);
+            (quantity > 0).then(|| DucatLine {
+                slug: h.item.slug.clone(),
+                name: h.item.name.clone(),
+                quantity: quantity as u32,
+                ducats: h.ducats.unwrap_or(0),
+            })
+        })
+        .collect();
+    ducats.sort_by(|a, b| (b.ducats * b.quantity).cmp(&(a.ducats * a.quantity)).then_with(|| a.name.cmp(&b.name)));
+
+    let mut kept: Vec<KeepLine> = held
+        .values()
+        .filter_map(|h| {
+            let (quantity, reason) = if locked.contains(h.item.slug.as_str()) {
+                (h.free, "sen kilitledin".to_string())
+            } else if h.kind == Kind::PrimePart {
+                (h.keep.min(h.free), h.keep_reason.clone())
+            } else {
+                return None;
+            };
+            (quantity > 0).then(|| KeepLine {
+                slug: h.item.slug.clone(),
+                name: h.item.name.clone(),
+                quantity: quantity as u32,
+                reason,
+            })
+        })
+        .collect();
+    kept.sort_by(|a, b| a.reason.cmp(&b.reason).then_with(|| a.name.cmp(&b.name)));
+
+    let mut notes = Vec::new();
+    if let Some(first) = failures.first() {
+        notes.push(format!("{} eşyanın fiyatı alınamadı, bu turda onlara dokunulmadı. İlk hata: {first}", failures.len()));
+    }
+    Plan { created_at: now, inventory_at: input.inventory.saved_at, sell: lines, waiting, ducats, kept, unknown, notes }
+}
+
+#[cfg(test)]
+#[path = "planner_tests.rs"]
+mod tests;

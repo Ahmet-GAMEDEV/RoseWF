@@ -1,20 +1,22 @@
-//! WFM credential management via the platform abstraction layer.
+//! The warframe.market token, kept in Windows Credential Manager. The password
+//! itself is never stored.
 
-use crate::platform::{CredentialStore, Platform};
+use crate::platform;
 
-const WFM_TARGET: &str = "FrameForge_WFM";
+/// Separate from FrameForge's own entry: sharing one would let each app's token
+/// refresh invalidate the other's session.
+const WFM_TARGET: &str = "FrameForgeTrader_WFM";
 
 #[tauri::command]
 pub(crate) fn wfm_save_credentials(email: String, token: String) -> Result<(), String> {
-    Platform::save_credentials(WFM_TARGET, &email, &token)
+    platform::save_credentials(WFM_TARGET, &email, &token)
 }
 
 #[tauri::command]
 pub(crate) fn wfm_load_credentials() -> Result<Option<(String, String)>, String> {
-    Platform::load_credentials(WFM_TARGET)
+    platform::load_credentials(WFM_TARGET)
 }
 
-#[tauri::command]
-pub(crate) async fn wfm_delete_credentials() -> Result<(), String> {
-    Platform::delete_credentials(WFM_TARGET)
+pub(crate) fn delete() -> Result<(), String> {
+    platform::delete_credentials(WFM_TARGET)
 }

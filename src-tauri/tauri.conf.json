@@ -1,108 +1,33 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "FrameForge",
-  "version": "4.10.0",
-  "identifier": "com.wyrmstudios.frameforge",
+  "productName": "FrameForge Trader",
+  "version": "0.1.0",
+  "identifier": "dev.frameforge-trader.app",
   "build": {
-    "beforeDevCommand": "pnpm dev",
-    "devUrl": "http://localhost:1422",
-    "beforeBuildCommand": "pnpm build",
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1432",
+    "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
   "app": {
     "windows": [
       {
         "label": "main",
-        "title": "FrameForge",
-        "width": 800,
-        "height": 600,
-        "minWidth": 640,
-        "minHeight": 480,
-        "visible": false,
-        "backgroundColor": "#161b22"
-      },
-      {
-        "label": "relic-overlay",
-        "url": "index.html?overlay",
-        "title": "FrameForge Overlay",
-        "width": 1920,
-        "height": 400,
-        "x": 0,
-        "y": -3000,
-        "transparent": true,
-        "decorations": false,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "resizable": false,
-        "focus": false
-      },
-      {
-        "label": "relic-pick-overlay",
-        "url": "index.html#relicpickoverlay",
-        "title": "FrameForge Relic Picker",
-        "width": 340,
-        "height": 80,
-        "x": 0,
-        "y": -3000,
-        "visible": false,
-        "transparent": true,
-        "decorations": false,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "resizable": false,
-        "focus": false
-      },
-      {
-        "label": "overlay-test",
-        "url": "index.html?overlaytest",
-        "title": "FF Overlay Test",
-        "width": 480,
-        "height": 220,
-        "x": 0,
-        "y": -3000,
-        "visible": false,
-        "decorations": true,
-        "resizable": true,
-        "skipTaskbar": false
-      },
-      {
-        "label": "arbitration-overlay",
-        "url": "index.html#arbitrationoverlay",
-        "title": "FrameForge Arbitration Summary",
-        "width": 340,
-        "height": 80,
-        "x": 0,
-        "y": -3000,
-        "visible": false,
-        "transparent": true,
-        "decorations": false,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "resizable": false,
-        "focus": false
+        "title": "FrameForge Trader",
+        "width": 1080,
+        "height": 760,
+        "minWidth": 760,
+        "minHeight": 520,
+        "backgroundColor": "#0d1117"
       }
     ],
     "security": {
-      "csp": null
-    }
-  },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM4MURFOTcyNDY0REI4MEIKUldRTHVFMUdjdWtkeU5EU2Z2c0FNSWNGUmRIdG53b3BETVYxaFBIeG9ENFVHYnV1MVQ5MHJHY3oK",
-      "endpoints": [
-        "https://github.com/WyrmStudios/FrameForge/releases/latest/download/latest.json",
-        "https://codeberg.org/Sikewyrm/FrameForge/releases/download/latest/latest.json",
-        "https://gitlab.com/api/v4/projects/WyrmStudios%2FFrameForge/packages/generic/frameforge/latest/latest.json"
-      ]
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: https://cdn.warframestat.us https://warframe.market; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {
     "active": true,
-    "targets": "all",
-    "createUpdaterArtifacts": "v1Compatible",
+    "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

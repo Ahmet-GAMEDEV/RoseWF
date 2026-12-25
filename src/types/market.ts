@@ -2,6 +2,7 @@ export interface WfmItem {
   id: string;
   item_name: string;
   url_name: string;
+  thumb?: string | null;
 }
 
 /** Item detail returned by wfm_get_item_info. */
@@ -10,46 +11,9 @@ export interface WfmItemInfo {
   modMaxRank?: number;
 }
 
-export interface WfmPrice {
-  url_name: string;
-  sell_median?: number | null;
-  buy_median?: number | null;
-  tradeable?: boolean;
-}
-
-export interface WfmPriceUpdate {
-  url_name: string;
-  sell_median: number | null;
-  tradeable: boolean;
-}
-
-export type WfmCachedPrices = Record<string, number | null>;
-
 export interface WfmItemOrders {
   sell: WfmPublicOrder[];
   buy: WfmPublicOrder[];
-}
-
-export interface BlobRivenStat {
-  tag: string;
-  value: number;
-}
-
-export interface BlobRivenEntry {
-  item_id: string;
-  item_type: string;
-  mod_name: string;
-  riven_state: "unrevealed" | "revealed" | "unlocked";
-  compat: string | null;
-  challenge_type: string | null;
-  challenge_complication: string | null;
-  lvl_req: number | null;
-  polarity: string | null;
-  buffs: BlobRivenStat[];
-  curses: BlobRivenStat[];
-  mod_rank: number;
-  count: number;
-  rerolls: number;
 }
 
 export interface WfmPublicOrder {
@@ -73,7 +37,6 @@ export interface WfmManagedOrder {
 
 export interface WfmWhisper {
   from: string;
-  message: string;
   item?: string;
   price?: number;
   /** The local player's own role in the trade: "buy" means `from` is the seller, "sell" means `from` is the buyer. Correct for both sent and received whispers — see `incoming`. */
@@ -81,16 +44,6 @@ export interface WfmWhisper {
   /** True if the trade partner sent this whisper to us; false (or absent, for older events) if we sent it to them. */
   incoming?: boolean;
   timestamp: string;
-  completedAt?: number;
-  revertInfo?: {
-    orderId: string;
-    itemId: string;
-    platinum: number;
-    originalQty: number;
-    newQty: number;
-    visible: boolean;
-    modRank?: number;
-  };
 }
 
 export interface WfmRivenAttribute {
@@ -126,13 +79,4 @@ export interface WfmStatPoint {
   datetime: string;
   median: number;
   volume: number;
-}
-
-export interface WfmTopItem {
-  name: string;
-  url_name: string;
-  image_name?: string;
-  unit_price: number;
-  daily_volume: number;
-  total_value_7d: number;
 }

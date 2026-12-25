@@ -17,10 +17,10 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tracing::{debug, info, warn};
-
 const API_BASE: &str = "https://api.warframe.market";
-const USER_AGENT: &str = "FrameForge/3.2.0";
+/// warframe.market asks every client to identify itself and never to pose as a
+/// browser (wfm-docs, docs/rules/overview.md).
+const USER_AGENT: &str = concat!("FrameForgeTrader/", env!("CARGO_PKG_VERSION"));
 
 // ==============================================================================
 // Wire types
@@ -40,10 +40,6 @@ pub struct WfmSession {
     /// v1 endpoints (/v1/auctions/create etc.) require this; they reject v2 OAuth Bearer tokens.
     #[serde(default)]
     pub v1_jwt: String,
-    /// CSRF token from the page <meta name="csrf-token"> captured after login.
-    /// Required as x-csrftoken header on mutating WFM API calls (PUT, DELETE).
-    #[serde(default)]
-    pub csrf_token: String,
 }
 
 impl WfmSession {
@@ -65,6 +61,8 @@ pub struct WfmItem {
     pub id: String,
     pub item_name: String,
     pub url_name: String,
+    /// Address of a small picture, when the site has one.
+    pub thumb: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -72,23 +70,6 @@ pub struct WfmRivenAttribute {
     url_name: String,
     positive: bool,
     value: f64,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
-pub struct WfmTopItem {
-    pub name: String,
-    pub url_name: String,
-    pub image_name: Option<String>,
-    pub unit_price: u32,  // median sell price (plat)
-    pub daily_volume: f64, // average trades/day over last 7 days
-    pub total_value_7d: u64, // unit_price × total volume over 7 days
-}
-
-#[derive(serde::Serialize)]
-pub struct WfmPrice {
-    pub url_name: String,
-    pub sell_median: Option<f64>,
-    pub buy_median: Option<f64>,
 }
 
 // ==============================================================================
@@ -135,40 +116,29 @@ impl RateLimiter {
 // The client
 // ==============================================================================
 
-/// One warframe.market sell quote. `price` None means the slug is not listed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PriceQuote {
-    pub price: Option<u32>,
-    /// Unix seconds when the quote was fetched.
-    pub fetched_at: Option<i64>,
-}
-
-/// Who populated a price_cache entry.
-///
-/// `Bulk` entries come from the FrameForgePricing/relics.run single-day snapshot
-/// (one untrimmed "closed" median, no 48h/90d smoothing). `Live` entries come from
-/// a genuine per-item `price_with_fallback`/`price_for_slug` call. A `Bulk` write
-/// must never clobber a fresh `Live` entry, and `Live`-only gating lets the
-/// per-item queue keep refining a slug the bulk mirror already touched instead of
-/// treating any cache hit as "done forever".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PriceSource {
-    Live,
-    Bulk,
+/// Everything `POST /v2/order` accepts for the items this app sells. Fields the
+/// item does not support must be absent, or WFM rejects the order.
+#[derive(Clone, Debug)]
+pub struct NewOrder {
+    pub item_id: String,
+    pub order_type: String,
+    pub platinum: u32,
+    pub quantity: u32,
+    pub visible: bool,
+    pub rank: Option<u32>,
+    pub subtype: Option<String>,
+    /// Required for bulk-tradable items, forbidden otherwise.
+    pub per_trade: Option<u32>,
 }
 
 pub struct Wfm {
+    /// `API_BASE`, except in tests.
+    base: String,
     session: Mutex<Option<WfmSession>>,
     /// General limit: ≤3 requests/second across every WFM endpoint.
     limiter: Mutex<RateLimiter>,
     /// Contract limit: ≤10 requests/minute for /v1/auctions/... (rivens, liches, sisters).
     auction_limiter: Mutex<RateLimiter>,
-    /// slug → (price, fetched_at, source). None price = unlisted. Shared with the prefetch thread.
-    price_cache: Mutex<std::collections::HashMap<String, (Option<u32>, Instant, PriceSource)>>,
-    /// Top-items-by-volume result, cached in memory for the session.
-    top_cache: Mutex<Option<(Instant, Vec<WfmTopItem>)>>,
-    /// Prime-set (name, slug) pairs, fetched once per session.
-    prime_sets_cache: Mutex<Option<Vec<(String, String)>>>,
     /// Shared agent so every request — not just the few call sites that set
     /// their own `.timeout()` — has a ceiling. A stalled connection on an
     /// unbounded one would otherwise hang its caller forever, the same way a
@@ -179,12 +149,10 @@ pub struct Wfm {
 impl Default for Wfm {
     fn default() -> Self {
         Self {
+            base: API_BASE.into(),
             session: Mutex::new(None),
             limiter: Mutex::new(RateLimiter::new(3, Duration::from_secs(1))),
             auction_limiter: Mutex::new(RateLimiter::new(10, Duration::from_secs(60))),
-            price_cache: Mutex::new(std::collections::HashMap::new()),
-            top_cache: Mutex::new(None),
-            prime_sets_cache: Mutex::new(None),
             agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build(),
         }
     }
@@ -224,10 +192,26 @@ impl Wfm {
         }
     }
 
+    /// A client logged in to a stand-in server.
+    #[cfg(test)]
+    pub fn for_test(base: String) -> Self {
+        let wfm = Self { base, ..Self::default() };
+        wfm.set_session(WfmSession {
+            access_token: "old".into(),
+            refresh_token: "refresh".into(),
+            client_id: String::new(),
+            device_id: String::new(),
+            username: "me".into(),
+            status: "invisible".into(),
+            v1_jwt: String::new(),
+        });
+        wfm
+    }
+
     // ── Request building (internal) ───────────────────────────────────────────
 
     fn request(&self, method: &str, path: &str, auth_header: &str) -> ureq::Request {
-        let url = format!("{}{}", API_BASE, path);
+        let url = format!("{}{}", self.base, path);
         let req = match method {
             "POST" => self.agent.post(&url),
             "PUT" => self.agent.put(&url),
@@ -245,7 +229,7 @@ impl Wfm {
 
     #[tracing::instrument(level = "debug", skip_all, fields(method = %method, path = %path))]
     fn call(&self, method: &str, path: &str, auth_header: &str) -> Result<ureq::Response, String> {
-        self.request(method, path, auth_header).call().map_err(|e| e.to_string())
+        self.request(method, path, auth_header).call().map_err(http_error)
     }
 
     #[tracing::instrument(level = "debug", skip_all, fields(method = %method, path = %path))]
@@ -256,7 +240,7 @@ impl Wfm {
         auth_header: &str,
         body: impl serde::Serialize,
     ) -> Result<ureq::Response, String> {
-        self.request(method, path, auth_header).send_json(body).map_err(|e| e.to_string())
+        self.request(method, path, auth_header).send_json(body).map_err(http_error)
     }
 
     // ── Auth derivation (internal) ────────────────────────────────────────────
@@ -333,7 +317,6 @@ impl Wfm {
                     "clientId":     s.client_id,
                     "deviceId":     s.device_id,
                     "v1Jwt":        s.v1_jwt,
-                    "csrfToken":    s.csrf_token,
                 })
                 .to_string()
             })
@@ -353,7 +336,7 @@ impl Wfm {
     fn me(&self, access_token: &str, err_ctx: &str) -> Result<serde_json::Value, String> {
         self.wait();
         self.agent
-            .get(&format!("{}/v2/me", API_BASE))
+            .get(&format!("{}/v2/me", self.base))
             .set("Authorization", &format!("Bearer {}", access_token))
             .set("language", "en")
             .set("platform", "pc")
@@ -362,41 +345,6 @@ impl Wfm {
             .map_err(|e| format!("{}: {}", err_ctx, e))?
             .into_json()
             .map_err(|e| format!("Parse: {}", e))
-    }
-
-    /// Validate a token bundle against /v2/me and store it. Fetches the CSRF
-    /// token from the site when the bundle carries a v1 JWT but no CSRF token.
-    /// Returns (username, status).
-    pub fn adopt_tokens(
-        &self,
-        access_token: String,
-        refresh_token: String,
-        client_id: String,
-        device_id: String,
-        v1_jwt: String,
-        csrf_token: Option<String>,
-    ) -> Result<(String, String), String> {
-        let json = self.me(&access_token, "Profile")?;
-        let username = json["data"]["ingameName"].as_str().unwrap_or("Tenno").to_string();
-        let status = json["data"]["status"].as_str().unwrap_or("offline").to_string();
-
-        // The injected script captures the CSRF token from the meta tag as a
-        // best-effort fallback; if that failed (SPA timing) fetch it directly.
-        let csrf = csrf_token.unwrap_or_default();
-        let csrf = if !csrf.is_empty() { csrf } else { self.fetch_csrf(&v1_jwt).unwrap_or_default() };
-        info!(len = csrf.len(), "csrf_token captured");
-
-        self.set_session(WfmSession {
-            access_token,
-            refresh_token,
-            client_id,
-            device_id,
-            username: username.clone(),
-            status: status.clone(),
-            v1_jwt,
-            csrf_token: csrf,
-        });
-        Ok((username, status))
     }
 
     /// Restore a session from a saved token JSON string, validating via /v2/me.
@@ -410,17 +358,11 @@ impl Wfm {
         let client_id = data["clientId"].as_str().unwrap_or("").to_string();
         let device_id = data["deviceId"].as_str().unwrap_or("").to_string();
         let v1_jwt = data["v1Jwt"].as_str().unwrap_or("").to_string();
-        let mut csrf_token = data["csrfToken"].as_str().unwrap_or("").to_string();
 
         let json = self.me(&access_token, "401")?;
         let username = json["data"]["ingameName"].as_str().unwrap_or("Tenno").to_string();
         let status = json["data"]["status"].as_str().unwrap_or("offline").to_string();
 
-        if csrf_token.is_empty() && !v1_jwt.is_empty() {
-            debug!("restore: no saved token, fetching from site");
-            csrf_token = self.fetch_csrf(&v1_jwt).unwrap_or_default();
-            debug!(len = csrf_token.len(), "restore: csrf_token fetched");
-        }
         self.set_session(WfmSession {
             access_token,
             refresh_token,
@@ -429,7 +371,6 @@ impl Wfm {
             username: username.clone(),
             status: status.clone(),
             v1_jwt,
-            csrf_token,
         });
         Ok((username, status))
     }
@@ -441,7 +382,7 @@ impl Wfm {
         let body = serde_json::json!({ "email": email, "password": password });
         self.wait();
         let resp = self.agent
-            .post(&format!("{}/v1/auth/signin", API_BASE))
+            .post(&format!("{}/v1/auth/signin", self.base))
             .set("Content-Type", "application/json")
             .set("Authorization", "JWT")
             .set("User-Agent", USER_AGENT)
@@ -461,7 +402,6 @@ impl Wfm {
 
         self.set_session(WfmSession {
             v1_jwt: token.clone(), // v1 login: JWT is the auth token for v1 endpoints
-            csrf_token: String::new(),
             access_token: token,
             refresh_token: String::new(),
             client_id: String::new(),
@@ -490,7 +430,7 @@ impl Wfm {
         });
         self.wait();
         let json: serde_json::Value = self.agent
-            .post(&format!("{}/auth/refresh", API_BASE))
+            .post(&format!("{}/auth/refresh", self.base))
             .set("Content-Type", "application/json")
             .set("User-Agent", USER_AGENT)
             .send_string(&body.to_string())
@@ -505,38 +445,6 @@ impl Wfm {
             s.refresh_token = new_refresh;
         }
         Ok(())
-    }
-
-    /// Fetch the CSRF token by loading the authenticated warframe.market page and
-    /// scraping the `<meta name="csrf-token">` tag, falling back to the token
-    /// embedded in the JWT payload when the page fetch or parse fails.
-    #[tracing::instrument(level = "debug", skip_all)]
-    fn fetch_csrf(&self, jwt: &str) -> Option<String> {
-        if jwt.is_empty() {
-            return None;
-        }
-        let resp = self.agent
-            .get("https://warframe.market/")
-            .set("Cookie", &format!("JWT={}", jwt))
-            .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .call();
-        let html = match resp {
-            Ok(r) => {
-                debug!("site fetch status=200");
-                r.into_string().ok()?
-            }
-            Err(e) => {
-                warn!(error = %e, "site fetch failed, trying JWT payload fallback");
-                return jwt_payload_field(jwt, "csrf_token");
-            }
-        };
-        if let Some(token) = parse_csrf_from_html(&html) {
-            debug!(len = token.len(), "found meta token");
-            return Some(token);
-        }
-        warn!(len = html.len(), "meta tag not found in HTML, trying JWT payload fallback");
-        jwt_payload_field(jwt, "csrf_token")
     }
 
     /// Fetch the user's actual current status from WFM (/v2/me).
@@ -652,7 +560,7 @@ impl Wfm {
         let auth = self.auth_opt();
         self.wait();
         let mut req = self.agent
-            .get(&format!("{}/v2/orders/item/{}", API_BASE, url_name))
+            .get(&format!("{}/v2/orders/item/{}", self.base, url_name))
             .set("language", "en")
             .set("platform", "pc")
             .set("User-Agent", USER_AGENT);
@@ -706,7 +614,7 @@ impl Wfm {
         let auth = self.auth_opt();
         self.wait();
         let mut req = self.agent
-            .get(&format!("{}/v1/items/{}/statistics", API_BASE, url_name))
+            .get(&format!("{}/v1/items/{}/statistics", self.base, url_name))
             .set("language", "en")
             .set("platform", "pc")
             .set("User-Agent", USER_AGENT);
@@ -745,36 +653,10 @@ impl Wfm {
         Ok(json["data"].clone())
     }
 
-    /// Raw authenticated GET, pretty-printed — for the debug console only.
-    pub fn debug_dump(&self, path: &str) -> Result<String, String> {
+    /// Create a buy or sell order.
+    pub fn create_order(&self, order: &NewOrder) -> Result<serde_json::Value, String> {
         let auth = self.auth()?;
-        self.wait();
-        let json: serde_json::Value = self
-            .call("GET", path, &auth)
-            .map_err(|e| format!("Dump: {}", e))?
-            .into_json()
-            .map_err(|e| format!("Parse: {}", e))?;
-        serde_json::to_string_pretty(&json).map_err(|e| e.to_string())
-    }
-
-    /// Create a buy or sell order. `mod_rank` must be set for mods — WFM 400s without it.
-    pub fn create_order(
-        &self,
-        item_id: &str,
-        order_type: &str,
-        platinum: u32,
-        quantity: u32,
-        visible: bool,
-        mod_rank: Option<u32>,
-    ) -> Result<serde_json::Value, String> {
-        let auth = self.auth()?;
-        let mut body = serde_json::json!({
-            "itemId": item_id, "type": order_type, "platinum": platinum,
-            "quantity": quantity, "visible": visible,
-        });
-        if let Some(rank) = mod_rank {
-            body["rank"] = serde_json::json!(rank);
-        }
+        let body = order_body(order);
         self.wait();
         self.send_json("POST", "/v2/order", &auth, &body)
             .map_err(|e| format!("Create order: {}", e))?
@@ -830,7 +712,7 @@ impl Wfm {
     pub fn riven_attributes(&self) -> Result<Vec<String>, String> {
         self.auction_wait();
         let json: serde_json::Value = self.agent
-            .get(&format!("{}/v1/auctions/search", API_BASE))
+            .get(&format!("{}/v1/auctions/search", self.base))
             .query("type", "riven")
             .set("language", "en")
             .set("platform", "pc")
@@ -1068,265 +950,47 @@ impl Wfm {
         Ok(serde_json::json!({ "payload": { "auctions": auctions } }))
     }
 
-    // ── Item list ─────────────────────────────────────────────────────────────
+    // ── Catalogue and market data (public, no session) ────────────────────────
 
-    /// The full warframe.market item list (v2; v1 /items 404s).
-    pub fn items(&self) -> Result<Vec<WfmItem>, String> {
+    fn get_public(&self, path: &str) -> Result<serde_json::Value, String> {
         self.wait();
-        let json: serde_json::Value = self.agent
-            .get(&format!("{}/v2/items", API_BASE))
-            .call()
-            .map_err(|e| format!("wfm items: {}", e))?
-            .into_json()
-            .map_err(|e| format!("wfm items parse: {}", e))?;
-        let items = json["data"]
-            .as_array()
-            .ok_or("no data array in v2 response")?
-            .iter()
-            .filter_map(|v| {
-                Some(WfmItem {
-                    id: v["id"].as_str().unwrap_or("").to_string(),
-                    item_name: sanitize_display_name(v["i18n"]["en"]["name"].as_str()?),
-                    url_name: v["slug"].as_str()?.to_string(),
-                })
-            })
-            .collect();
-        Ok(items)
-    }
-
-    // ── Pricing ───────────────────────────────────────────────────────────────
-
-    /// 48-hour median sell price for a slug, or None if unlisted. Uses the 48h
-    /// VWAP when there are ≥3 recent trades, else falls back to the 90-day window.
-    /// Returns Err only for network/parse failures, not for "item not listed" (Ok(None)).
-    #[tracing::instrument(level = "debug", skip_all, fields(slug = %slug))]
-    pub fn price_for_slug(&self, slug: &str) -> Result<Option<u32>, String> {
-        self.wait();
-        let url = format!("{}/v1/items/{}/statistics", API_BASE, slug);
-        match self.agent.get(&url).call() {
-            Ok(resp) => {
-                let json: serde_json::Value = resp.into_json().map_err(|e| format!("wfm price parse: {}", e))?;
-                let h48 = json["payload"]["statistics_closed"]["48hours"].as_array();
-                let d90 = json["payload"]["statistics_closed"]["90days"].as_array();
-                let vol_48: f64 =
-                    h48.map(|arr| arr.iter().filter_map(|e| e["volume"].as_f64()).sum()).unwrap_or(0.0);
-                let p = if vol_48 >= 3.0 {
-                    h48.and_then(|arr| trimmed_median_from_stats(arr))
-                } else {
-                    None
-                };
-                Ok(p.or_else(|| d90.and_then(|arr| trimmed_median_from_stats(arr))))
-            }
-            // 404 = item not on WFM, not a transient error — treat as unlisted.
-            Err(ureq::Error::Status(404, _)) => Ok(None),
-            Err(e) => Err(format!("wfm price fetch: {e}")),
-        }
-    }
-
-    /// Price for a slug, retrying the blueprint-suffix variant — WFM is
-    /// inconsistent about whether component blueprints keep the "_blueprint" suffix.
-    pub fn price_with_fallback(&self, slug: &str) -> Result<Option<u32>, String> {
-        match self.price_for_slug(slug)? {
-            Some(p) => Ok(Some(p)),
-            None => {
-                if let Some(stripped) = slug.strip_suffix("_blueprint") {
-                    self.price_for_slug(stripped)
-                } else {
-                    self.price_for_slug(&format!("{}_blueprint", slug))
-                }
-            }
-        }
-    }
-
-    /// 7-day price + average daily volume for a slug, or None if unlisted / stale.
-    pub fn stats_7day(&self, slug: &str) -> Option<(u32, f64)> {
-        self.wait();
-        let url = format!("{}/v1/items/{}/statistics", API_BASE, slug);
-        let json: serde_json::Value = self.agent
-            .get(&url)
-            .timeout(Duration::from_secs(10))
-            .call()
-            .ok()?
-            .into_json()
-            .ok()?;
-        let days = json["payload"]["statistics_closed"]["90days"].as_array()?;
-        if days.is_empty() {
-            return None;
-        }
-        let price = days.last()?.get("median")?.as_f64().map(|f| f.round() as u32)?;
-        let vol_7d: f64 = days.iter().rev().take(7).filter_map(|e| e["volume"].as_f64()).sum();
-        if vol_7d == 0.0 {
-            return None;
-        }
-        Some((price, vol_7d / 7.0))
-    }
-
-    /// Prime-set (name, slug) pairs, fetched once per session and cached.
-    pub fn prime_sets(&self) -> Vec<(String, String)> {
-        {
-            let guard = self.prime_sets_cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(ref sets) = *guard {
-                return sets.clone();
-            }
-        }
-        let sets = self.fetch_prime_sets();
-        if !sets.is_empty() {
-            *self.prime_sets_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(sets.clone());
-        }
-        sets
-    }
-
-    fn fetch_prime_sets(&self) -> Vec<(String, String)> {
-        self.wait();
-        let resp = self.agent
-            .get(&format!("{}/v2/items", API_BASE))
+        self.agent
+            .get(&format!("{}{}", self.base, path))
+            .set("language", "en")
+            .set("platform", "pc")
             .set("User-Agent", USER_AGENT)
-            .timeout(Duration::from_secs(15))
-            .call();
-        let json: serde_json::Value = match resp {
-            Ok(r) => match r.into_json() {
-                Ok(v) => v,
-                Err(_) => return Vec::new(),
-            },
-            Err(_) => return Vec::new(),
-        };
-        let items = match json["data"].as_array() {
-            Some(a) => a,
-            None => return Vec::new(),
-        };
-        items
-            .iter()
-            .filter_map(|item| {
-                let name = sanitize_display_name(item["i18n"]["en"]["name"].as_str()?);
-                let url = item["slug"].as_str()?;
-                let lower = name.to_lowercase();
-                if lower.contains("prime") && lower.ends_with(" set") {
-                    Some((name, url.to_string()))
-                } else {
-                    None
-                }
-            })
-            .collect()
+            .call()
+            .map_err(http_error)?
+            .into_json()
+            .map_err(|e| format!("Parse: {}", e))
     }
 
-    // ── Price cache ───────────────────────────────────────────────────────────
-
-    /// How long a "not listed" entry stays cached before we re-check.
-    const NEGATIVE_PRICE_TTL: Duration = Duration::from_secs(60 * 60);
-    /// How long a priced entry stays cached before we re-check.
-    const POSITIVE_PRICE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
-
-    fn price_entry_live(price: Option<u32>, fetched_at: Instant) -> bool {
-        let ttl = if price.is_some() { Self::POSITIVE_PRICE_TTL } else { Self::NEGATIVE_PRICE_TTL };
-        fetched_at.elapsed() < ttl
+    /// The full tradable item list, as WFM sends it.
+    pub fn items_raw(&self) -> Result<serde_json::Value, String> {
+        self.get_public("/v2/items").map(|j| j["data"].clone())
     }
 
-    /// The cached price for a slug when the entry is still live: `Some(price_opt)`
-    /// when the slug was fetched recently, `None` when never fetched or TTL expired.
-    /// Returns a value regardless of source (Live or Bulk) — for display purposes
-    /// any cached value is better than nothing.
-    pub fn cached_price(&self, slug: &str) -> Option<Option<u32>> {
-        let guard = self.price_cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.get(slug).and_then(|&(price, ts, _)| {
-            if Self::price_entry_live(price, ts) { Some(price) } else { None }
-        })
+    /// Closed-sale statistics (48 hours and 90 days) for one item.
+    pub fn sales_statistics(&self, slug: &str) -> Result<serde_json::Value, String> {
+        self.get_public(&format!("/v1/items/{}/statistics", slug))
+            .map(|j| j["payload"]["statistics_closed"].clone())
     }
 
-    /// True only when a *live*, per-item fetch for this slug is still fresh.
-    /// A Bulk-sourced entry (the FrameForgePricing/relics.run mirror) never counts
-    /// here, so the per-item queue always gets a chance to fetch/refine a slug the
-    /// bulk mirror has merely seeded.
-    pub fn is_live_price_cached(&self, slug: &str) -> bool {
-        let guard = self.price_cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.get(slug).is_some_and(|&(price, ts, src)| {
-            src == PriceSource::Live && Self::price_entry_live(price, ts)
-        })
-    }
-
-    /// Cache a price from a genuine per-item fetch (`price_with_fallback` / `price_for_slug`).
-    pub fn cache_price(&self, slug: String, price: Option<u32>) {
-        self.price_cache.lock().unwrap_or_else(|e| e.into_inner())
-            .insert(slug, (price, Instant::now(), PriceSource::Live));
-    }
-
-    /// Cache a price from the bulk FrameForgePricing/relics.run mirror. Never
-    /// overwrites a still-fresh `Live` entry — the mirror only fills gaps / refreshes
-    /// its own prior values, it does not get to clobber a more accurate live quote.
-    pub fn cache_price_bulk(&self, slug: String, price: Option<u32>) {
-        let mut guard = self.price_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(&(p, ts, src)) = guard.get(&slug) {
-            if src == PriceSource::Live && Self::price_entry_live(p, ts) {
-                return;
-            }
+    /// The best five sell and buy orders of users who are online right now.
+    pub fn top_orders(&self, slug: &str, rank: Option<u32>, subtype: Option<&str>) -> Result<serde_json::Value, String> {
+        let mut path = format!("/v2/orders/item/{}/top", slug);
+        if let Some(r) = rank {
+            path.push_str(&format!("?rank={}", r));
+        } else if let Some(s) = subtype {
+            path.push_str(&format!("?subtype={}", s));
         }
-        guard.insert(slug, (price, Instant::now(), PriceSource::Bulk));
+        self.get_public(&path).map(|j| j["data"].clone())
     }
-
-    pub fn uncache_price(&self, slug: &str) {
-        self.price_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(slug);
-    }
-
-    /// Returns every quote, expired ones included, since the views show them
-    /// as estimates with their age.
-    pub fn quotes(&self) -> std::collections::HashMap<String, PriceQuote> {
-        let now = chrono::Utc::now().timestamp();
-        self.price_cache.lock().unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|(slug, &(price, ts, _))| (slug.clone(), PriceQuote { price, fetched_at: Some(now - ts.elapsed().as_secs() as i64) }))
-            .collect()
-    }
-
-    /// A clone of the whole slug → price cache (live entries only).
-    pub fn cached_prices(&self) -> std::collections::HashMap<String, Option<u32>> {
-        self.price_cache.lock().unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter_map(|(slug, &(price, ts, _))| {
-                if Self::price_entry_live(price, ts) { Some((slug.clone(), price)) } else { None }
-            })
-            .collect()
-    }
-
-    // ── Top items cache ───────────────────────────────────────────────────────
-
-    /// The in-memory top-items result if still within `max_age`.
-    pub fn cached_top_items(&self, max_age: Duration) -> Option<Vec<WfmTopItem>> {
-        let guard = self.top_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((ts, ref items)) = *guard {
-            if !items.is_empty() && ts.elapsed() < max_age {
-                return Some(items.clone());
-            }
-        }
-        None
-    }
-
-    pub fn top_items(&self) -> Option<Vec<WfmTopItem>> {
-        self.top_cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-            .and_then(|(_, items)| (!items.is_empty()).then(|| items.clone()))
-    }
-
-    pub fn set_top_items(&self, items: Vec<WfmTopItem>) {
-        *self.top_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), items));
-    }
-
 }
 
 // ==============================================================================
 // Pure helpers (no session, no network) — the tested core
 // ==============================================================================
-
-/// Convert a display name to a warframe.market URL slug.
-/// E.g. "Ash Prime Neuroptics Blueprint" → "ash_prime_neuroptics_blueprint"
-pub fn to_wfm_slug(name: &str) -> String {
-    // warframe.market spells out "&" as "and" in its own slugs (e.g. "Silva & Aegis
-    // Prime" -> "silva_and_aegis_prime"); without this, "&" is simply dropped,
-    // leaving a double underscore that never matches a real listing.
-    name.replace('&', "and")
-        .to_lowercase()
-        .chars()
-        .map(|c| if c == ' ' { '_' } else { c })
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect()
-}
 
 /// Warframe uses Private Use Area glyphs for rank pips in some item names.
 /// Standard UI fonts render those glyphs as boxes, so omit them at the boundary.
@@ -1338,86 +1002,34 @@ pub fn sanitize_display_name(name: &str) -> String {
         .to_string()
 }
 
-/// Extract the `<meta name="csrf-token" content="...">` value from page HTML.
-fn parse_csrf_from_html(html: &str) -> Option<String> {
-    let needle = r#"name="csrf-token" content=""#;
-    let start = html.find(needle)? + needle.len();
-    let end_rel = html[start..].find('"')?;
-    let token = &html[start..start + end_rel];
-    if token.is_empty() {
-        None
-    } else {
-        Some(token.to_string())
-    }
-}
-
-/// Decode a JWT payload (base64url, the middle segment) and read a string field.
-fn jwt_payload_field(jwt: &str, field: &str) -> Option<String> {
-    let parts: Vec<&str> = jwt.splitn(3, '.').collect();
-    if parts.len() < 2 {
-        return None;
-    }
-    let payload_b64 = parts[1];
-    let padded = match payload_b64.len() % 4 {
-        2 => format!("{}==", payload_b64),
-        3 => format!("{}=", payload_b64),
-        _ => payload_b64.to_string(),
-    };
-    let decoded = base64_decode_url(&padded)?;
-    let json: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
-    json[field].as_str().map(|s| s.to_string())
-}
-
-/// Minimal base64url decoder (no external crate). Tolerates missing padding.
-fn base64_decode_url(s: &str) -> Option<Vec<u8>> {
-    let s = s.replace('-', "+").replace('_', "/");
-    let chars: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
-    let mut out = Vec::new();
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i + 3 < bytes.len() {
-        let c0 = chars.iter().position(|&c| c == bytes[i])? as u32;
-        let c1 = chars.iter().position(|&c| c == bytes[i + 1])? as u32;
-        let c2 = chars.iter().position(|&c| c == bytes[i + 2]).unwrap_or(64) as u32;
-        let c3 = chars.iter().position(|&c| c == bytes[i + 3]).unwrap_or(64) as u32;
-        out.push(((c0 << 2) | (c1 >> 4)) as u8);
-        if c2 != 64 {
-            out.push(((c1 << 4) | (c2 >> 2)) as u8);
+/// Turn a ureq error into "HTTP <code>: <reason>". The body matters: WFM explains
+/// a refused order there ("app.order.error.exceededOrderLimit...").
+fn http_error(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(code, resp) => {
+            let body: String = resp.into_string().unwrap_or_default().chars().take(300).collect();
+            format!("HTTP {}: {}", code, body)
         }
-        if c3 != 64 {
-            out.push(((c2 << 6) | c3) as u8);
-        }
-        i += 4;
+        other => other.to_string(),
     }
-    Some(out)
 }
 
-/// Trimmed median of per-bucket price medians. Drops the cheapest and dearest
-/// 15 % of buckets before taking the median, so a single outlier day (e.g. a mod
-/// listed at 45 834 p) can't skew the price. Falls back to the full-set median
-/// when there are too few points to trim.
-fn trimmed_median_from_stats(arr: &[serde_json::Value]) -> Option<u32> {
-    let mut prices: Vec<f64> = arr
-        .iter()
-        .filter_map(|e| e["median"].as_f64())
-        .filter(|&p| p > 0.0)
-        .collect();
-    if prices.is_empty() {
-        return None;
+/// The JSON body for a new order, leaving out every field the item lacks.
+fn order_body(order: &NewOrder) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "itemId": order.item_id, "type": order.order_type, "platinum": order.platinum,
+        "quantity": order.quantity, "visible": order.visible,
+    });
+    if let Some(rank) = order.rank {
+        body["rank"] = serde_json::json!(rank);
     }
-    prices.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let n = prices.len();
-    let cut = (n as f64 * 0.15).floor() as usize;
-    let lo = cut;
-    let hi = n.saturating_sub(cut);
-    let slice = if lo < hi { &prices[lo..hi] } else { &prices[..] };
-    let mid = slice.len() / 2;
-    let median = if slice.len() % 2 == 0 {
-        (slice[mid - 1] + slice[mid]) / 2.0
-    } else {
-        slice[mid]
-    };
-    Some(median.round() as u32)
+    if let Some(subtype) = &order.subtype {
+        body["subtype"] = serde_json::json!(subtype);
+    }
+    if let Some(n) = order.per_trade {
+        body["perTrade"] = serde_json::json!(n);
+    }
+    body
 }
 
 /// Map a ureq auction error to the "<action>: HTTP <code>: <body>" message the
@@ -1466,47 +1078,24 @@ mod tests {
     }
 
     #[test]
-    fn slug_lowercases_spaces_and_strips_punctuation() {
-        assert_eq!(to_wfm_slug("Ash Prime Neuroptics Blueprint"), "ash_prime_neuroptics_blueprint");
-        // Apostrophes and other punctuation are dropped, not replaced.
-        assert_eq!(to_wfm_slug("Vay Hek's Frequency"), "vay_heks_frequency");
-        assert_eq!(to_wfm_slug("Já Prime"), "j_prime"); // non-ascii dropped
-        // "&" is spelled out as "and", matching warframe.market's own slugs.
-        assert_eq!(to_wfm_slug("Silva & Aegis Prime"), "silva_and_aegis_prime");
+    fn order_body_leaves_out_fields_the_item_does_not_have() {
+        let mut o = NewOrder {
+            item_id: "x".into(), order_type: "sell".into(), platinum: 9, quantity: 2, visible: true,
+            rank: None, subtype: None, per_trade: None,
+        };
+        let b = order_body(&o);
+        assert!(b.get("rank").is_none() && b.get("subtype").is_none() && b.get("perTrade").is_none());
+        o.rank = Some(0);
+        o.per_trade = Some(1);
+        o.subtype = Some("intact".into());
+        let b = order_body(&o);
+        assert_eq!((b["rank"].as_u64(), b["perTrade"].as_u64(), b["subtype"].as_str()), (Some(0), Some(1), Some("intact")));
     }
 
     #[test]
-    fn csrf_parsed_from_meta_tag() {
-        let html = r#"<head><meta name="csrf-token" content="abc123token"></head>"#;
-        assert_eq!(parse_csrf_from_html(html).as_deref(), Some("abc123token"));
-    }
-
-    #[test]
-    fn csrf_absent_or_empty_is_none() {
-        assert_eq!(parse_csrf_from_html("<head></head>"), None);
-        assert_eq!(parse_csrf_from_html(r#"<meta name="csrf-token" content="">"#), None);
-    }
-
-    #[test]
-    fn jwt_payload_field_reads_a_claim() {
-        // header.payload.signature — payload is {"csrf_token":"tok","x":1}, base64url no padding.
-        let payload = "eyJjc3JmX3Rva2VuIjoidG9rIiwieCI6MX0";
-        let jwt = format!("h.{}.s", payload);
-        assert_eq!(jwt_payload_field(&jwt, "csrf_token").as_deref(), Some("tok"));
-        assert_eq!(jwt_payload_field(&jwt, "missing"), None);
-        assert_eq!(jwt_payload_field("not-a-jwt", "csrf_token"), None);
-    }
-
-    #[test]
-    fn trimmed_median_ignores_price_outliers() {
-        let bucket = |m: f64| serde_json::json!({ "median": m });
-        // Nine ~10p days plus one 900p outlier — the outlier is trimmed away.
-        let mut arr: Vec<serde_json::Value> = (0..9).map(|_| bucket(10.0)).collect();
-        arr.push(bucket(900.0));
-        assert_eq!(trimmed_median_from_stats(&arr), Some(10));
-        // Too few points to trim → plain median.
-        assert_eq!(trimmed_median_from_stats(&[bucket(5.0), bucket(7.0)]), Some(6));
-        assert_eq!(trimmed_median_from_stats(&[]), None);
+    fn the_client_identifies_itself_and_not_as_a_browser() {
+        assert!(USER_AGENT.starts_with("FrameForgeTrader/"));
+        assert!(!USER_AGENT.contains("Mozilla"));
     }
 
     #[test]

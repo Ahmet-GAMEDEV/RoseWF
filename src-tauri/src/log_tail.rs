@@ -6,9 +6,6 @@ pub struct TailChunk {
     pub text: String,
     /// The file this text came from is not the one the previous chunk came
     /// from. Readers holding state across chunks must drop it.
-    /// No production caller reads this yet (the one caller just drains to
-    /// EOF at startup) — covered by this module's own restart-detection tests.
-    #[allow(dead_code)]
     pub restarted: bool,
 }
 
@@ -34,12 +31,12 @@ pub struct LogTail {
 
 impl LogTail {
     /// Empty logs still establish the boundary between backfill and live events.
-    /// No production caller yet — exercised by this module's own tests.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn has_read(&self) -> bool {
         self.file_id.is_some()
     }
 
+    #[cfg(test)]
     pub fn from_start(path: PathBuf) -> Self {
         Self {
             path,
@@ -52,7 +49,6 @@ impl LogTail {
 
     /// Starts at the end, for readers that react to events as they happen and
     /// would fire on hours-old lines if handed the existing log.
-    #[cfg(test)]
     pub fn from_end(path: PathBuf) -> Self {
         let seen = std::fs::File::open(&path)
             .ok()

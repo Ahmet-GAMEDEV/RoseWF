@@ -1,0 +1,75 @@
+// Mirrors `Snapshot` in src-tauri/src/seller/engine.rs.
+
+export type Mode = "stopped" | "trial" | "live";
+
+export interface SellerConfig {
+  maxListings: number;
+  minPrice: number;
+  minWeeklySales: number;
+  sellSingles: boolean;
+  keepUnbuiltSets: boolean;
+  dailyTrades: number;
+  autoStatus: boolean;
+  resumeOnStart: boolean;
+  cycleMinutes: number;
+  locked: string[];
+}
+
+export interface SellLine {
+  key: string;
+  slug: string;
+  name: string;
+  kind: "set" | "primePart" | "mod" | "arcane" | "relic" | "riven" | "other";
+  rank: number | null;
+  subtype: string | null;
+  quantity: number;
+  price: number;
+  value: number;
+  weekly: number;
+  reason: string;
+  buyer: { user: string; price: number } | null;
+}
+
+export interface DucatLine { slug: string; name: string; quantity: number; ducats: number }
+export interface KeepLine { slug: string; name: string; quantity: number; reason: string }
+
+export interface Plan {
+  createdAt: string;
+  inventoryAt: string;
+  sell: SellLine[];
+  waiting: SellLine[];
+  ducats: DucatLine[];
+  kept: KeepLine[];
+  unknown: string[];
+  notes: string[];
+}
+
+export interface Offer {
+  at: string;
+  from: string;
+  item: string;
+  price: number;
+  accept: boolean;
+  verdict: string;
+  reply: string;
+}
+
+export interface Sale { at: string; player: string; items: string[]; platinum: number }
+export interface LogLine { at: string; level: string; text: string }
+export interface Managed { key: string; name: string; slug: string; price: number; quantity: number; visible: boolean; listedAt: string }
+
+export interface SellerState {
+  mode: Mode;
+  busy: boolean;
+  error: string | null;
+  username: string | null;
+  gameRunning: boolean;
+  lastCycle: string | null;
+  plan: Plan | null;
+  managed: Managed[];
+  offers: Offer[];
+  sales: Sale[];
+  tradesToday: number;
+  log: LogLine[];
+  config: SellerConfig;
+}

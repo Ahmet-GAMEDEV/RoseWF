@@ -1,60 +1,27 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { emit, listen } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import ItemMarketPopup from "./ItemMarketPopup";
 import { useClickOutside } from "../shared/useClickOutside";
 import { TAURI_COMMANDS, TAURI_EVENTS } from "../constants/tauri";
 import type { WfmAuction, WfmItem, WfmManagedOrder, WfmWhisper } from "../types/market";
-import type { TradeCompletedEvent, TradeSplitItem, TradeSplitPendingEvent } from "../types/trades";
-import type { AddTradeArgs, UpdateTradeArgs, WfmCloseOrderArgs, WfmCreateOrderArgs, WfmCredentials, WfmSaveCredentialsArgs, WfmSession, WfmSetAuctionVisibleArgs, WfmUpdateOrderArgs } from "../types/tauri";
-import { matchOrder } from "../lib/tradeMatch";
+import type { WfmCredentials, WfmSaveCredentialsArgs, WfmSession, WfmSetAuctionVisibleArgs, WfmUpdateOrderArgs } from "../types/tauri";
 import { invokeWfm } from "../lib/wfm";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-interface ListingChangeEntry {
-  id: string;
-  timestamp: number;
-  action: "decreased" | "completed";
-  itemName: string;
-  withPlayer: string;
-  platinum: number;
-  oldQty: number;
-  newQty: number;
-  revertInfo?: NonNullable<WfmWhisper["revertInfo"]>;
-  reverting?: boolean;
-  reverted?: boolean;
-}
-
 interface Props {
-  wfmLookup: Map<string, string>;
   wfmItems: WfmItem[];
   imageMap: Map<string, string>;
-  inventory: Record<string, unknown>;
   onNewWhisper: () => void;
   onLoginChange: (username: string | null) => void;
-  auctionRefreshKey?: number;
-  recordSales: boolean;
+  /** Bumped whenever the seller changed a listing, so the list reloads. */
+  refreshKey: number;
+  /** The seller sets the online status itself; do not fight over it. */
+  autoStatus: boolean;
 }
 
 function fmt(n: number) { return n.toLocaleString(); }
-
-/** Debug helpers available from the browser console:
- *  window.__wfmDump('/v2/orders/my')   — raw JSON from any authenticated WFM endpoint
- *  window.__wfmAttrs()                  — list all valid riven attribute url_names
- */
-if (typeof window !== "undefined") {
-  (window as unknown as Record<string, unknown>).__wfmDump = async (path: string) => {
-    const result = await invoke<string>("wfm_debug_dump", { path }).catch(e => String(e));
-    console.log(result);
-    return result;
-  };
-  (window as unknown as Record<string, unknown>).__wfmAttrs = async () => {
-    const list = await invoke<string[]>("wfm_get_riven_attributes").catch(e => [String(e)]);
-    console.log(list.join("\n"));
-    return list;
-  };
-}
 
 // ─── WFM classes (Tailwind) ──────────────────────────────────────────────────
 const WFM_LOGIN_WRAP  = "flex-1 flex items-center justify-center p-6";
@@ -97,7 +64,6 @@ const WFM_BULK_SHOW   = `${WFM_BULK} text-success hover:bg-success/12 hover:bord
 const WFM_BULK_HIDE   = `${WFM_BULK} text-muted hover:bg-white/6 hover:border-muted/50 hover:text-foreground`;
 const WFM_EMPTY       = "p-5 text-center text-12 text-muted";
 const WFM_VIS_BTN     = "bg-transparent border-0 cursor-pointer text-13 p-0 leading-none opacity-70 shrink-0 transition-[opacity] duration-100 hover:opacity-100";
-const WFM_HINT        = "text-11 text-muted pb-2 italic";
 const WFM_SEARCH      = "w-full bg-[var(--color-surface)] border border-border rounded-6 text-foreground text-12 px-2 py-1.25 mb-1.5 outline-none focus:border-accent";
 const WFM_ORDERS      = "flex flex-col gap-0.5";
 const WFM_ORDER_ROW   = "flex items-center gap-1.5 px-2 py-1.25 bg-white/3 border border-border/35 rounded-4 transition-[background] duration-100 hover:bg-white/6";
@@ -112,7 +78,6 @@ const WFM_SM_OFF      = `${WFM_SM_BASE} bg-white/6 border-border/50 text-muted h
 const WFM_SM_DEL      = `${WFM_SM_BASE} bg-white/6 border-border/50 text-muted hover:bg-white/12 hover:border-danger hover:text-danger`;
 const WFM_SM_SAVE     = `${WFM_SM_BASE} bg-white/6 border-[var(--color-success)] text-success hover:bg-white/12 hover:text-foreground`;
 const WFM_SM_INVITE   = `${WFM_SM_BASE} bg-white/6 border-[var(--color-accent)] text-accent hover:bg-white/12 hover:text-foreground`;
-const WFM_SM_REVERT   = `${WFM_SM_BASE} bg-white/6 !border-confirm/45 !text-success hover:bg-white/12 hover:!bg-confirm/12 disabled:opacity-50 disabled:cursor-default`;
 const WFM_AE_OVERLAY  = "fixed inset-0 bg-black/60 flex items-center justify-center z-1000";
 const WFM_AE_CARD     = "bg-transparent border border-border rounded-8 w-75 max-w-[95vw] flex flex-col overflow-hidden";
 const WFM_AE_HEADER   = "flex items-center gap-2 px-3.5 py-3 border-b border-border";
@@ -130,13 +95,6 @@ const WFM_AE_INPUT    = "w-20 bg-black/30 border border-border/80 rounded-3 text
 const WFM_PLAT        = "text-11 text-ducat shrink-0";
 const WFM_AE_ERROR    = "text-11 text-danger pt-0.5";
 const WFM_AE_FOOTER   = "flex gap-1.5 px-3.5 py-2.5 border-t border-border justify-end";
-const WFM_CHANGELOG   = "mt-3.5 border-t border-border pt-2";
-const WFM_CH_ROW      = "flex items-center gap-1.5 px-1 py-1.25 rounded-4 text-12 border-b border-border/40 last:border-b-0";
-const WFM_CH_BADGE    = "shrink-0 w-4.5 h-4.5 rounded-full flex items-center justify-center text-11 font-bold";
-const WFM_CH_TEXT     = "flex-1 min-w-0 truncate text-foreground";
-const WFM_CH_PLAYER   = "text-muted text-11";
-const WFM_CH_TIME     = "shrink-0 text-10 text-muted";
-const WFM_CH_REV_LABEL = "text-10 text-muted italic";
 const WFM_CLEAR       = "bg-transparent border-0 text-muted text-11 cursor-pointer self-end pb-1 underline hover:text-danger";
 const WFM_WHISPER     = "border rounded-6 px-3 py-2.5 flex flex-col gap-1.5";
 const WFM_W_HEADER    = "flex justify-between items-center";
@@ -146,7 +104,6 @@ const WFM_W_SUMMARY   = "text-12 text-muted";
 const WFM_W_ITEM      = "text-foreground font-semibold";
 const WFM_W_PRICE     = "text-ducat";
 const WFM_W_DIR       = "text-10 text-muted";
-const WFM_W_GHOST_BADGE = "text-11 text-success font-semibold";
 const WFM_W_ACTIONS   = "flex gap-1.25 flex-wrap";
 
 // ── Login panel ───────────────────────────────────────────────────────────────
@@ -174,35 +131,34 @@ function LoginPanel({ onLogin }: { onLogin: (u: string) => void }) {
   return (
     <div className={WFM_LOGIN_WRAP}>
       <div className={WFM_LOGIN_CARD}>
-        <div className={WFM_LOGIN_TITLE}>Connect warframe.market</div>
-        <p className={WFM_LOGIN_DESC}>Log in to view live orders, manage listings, and receive trade whispers.</p>
+        <div className={WFM_LOGIN_TITLE}>warframe.market hesabını bağla</div>
+        <p className={WFM_LOGIN_DESC}>İlanlarını görmek ve canlı satış için giriş yap. Şifren yalnızca warframe.market'e gönderilir, bu programda saklanmaz.</p>
 
         <div className={WFM_FIELD}>
-          <label className={WFM_FIELD_LABEL}>Email</label>
+          <label className={WFM_FIELD_LABEL}>E-posta</label>
           <input className={WFM_INPUT} type="email" value={email} onChange={e => setEmail(e.target.value)}
             onKeyDown={e => e.key === "Enter" && submit()} autoComplete="email" />
         </div>
         <div className={WFM_FIELD}>
-          <label className={WFM_FIELD_LABEL}>Password</label>
+          <label className={WFM_FIELD_LABEL}>Şifre</label>
           <input className={WFM_INPUT} type="password" value={password} onChange={e => setPassword(e.target.value)}
             onKeyDown={e => e.key === "Enter" && submit()} />
         </div>
         {error && <div className={WFM_ERROR}>{error}</div>}
         <label className={WFM_REMEMBER}>
           <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} />
-          Remember credentials
+          Beni hatırla (yalnızca oturum anahtarı saklanır)
         </label>
         <button className={WFM_BTN_PRIMARY} onClick={submit} disabled={loading || !email || !password}>
-          {loading ? "Logging in…" : "Log in"}
+          {loading ? "Giriş yapılıyor…" : "Giriş yap"}
         </button>
 
         <p className={WFM_ALT_NOTE}>
-          Using Steam, Xbox, Discord, or GitHub to log in to warframe.market? You'll need to create
-          email/password credentials first — go to{" "}
+          Siteye Steam, Xbox, Discord ya da GitHub ile mi giriyorsun? Önce{" "}
           <a className={WFM_ALT_LINK} href="https://warframe.market/settings/account" target="_blank" rel="noreferrer">
             warframe.market/settings/account
           </a>{" "}
-          and fill in <strong>Create credentials</strong>, then use those here.
+          sayfasındaki <strong>Create credentials</strong> bölümünden bir e-posta ve şifre oluştur, sonra onlarla gir.
         </p>
       </div>
     </div>
@@ -433,7 +389,7 @@ function RivensSection({ rivenOrders, itemIdMap, auctionRefreshKey, onEditOrder,
       {busy && totalCount === 0 ? (
         <div className={WFM_EMPTY}>Loading…</div>
       ) : totalCount === 0 ? (
-        <div className={WFM_EMPTY}>No active riven listings. Post from Market → Rivens tab.</div>
+        <div className={WFM_EMPTY}>No active riven listings.</div>
       ) : (
         <div className={WFM_ORDERS}>
           {rivenOrders.map(o => (
@@ -500,11 +456,9 @@ function RivensSection({ rivenOrders, itemIdMap, auctionRefreshKey, onEditOrder,
   );
 }
 
-function ListingsPanel({ username: _username, itemIdMap, wfmItems, imageMap, auctionRefreshKey, changelog, onUndo }: {
-  username: string; itemIdMap: Map<string, string>; wfmItems: WfmItem[]; imageMap: Map<string, string>;
-  auctionRefreshKey?: number;
-  changelog?: ListingChangeEntry[];
-  onUndo?: (entry: ListingChangeEntry) => void;
+function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
+  itemIdMap: Map<string, string>; wfmItems: WfmItem[]; imageMap: Map<string, string>;
+  refreshKey: number;
 }) {
   const [orders, setOrders] = useState<{ sell: WfmManagedOrder[]; buy: WfmManagedOrder[] }>({ sell: [], buy: [] });
   const [loading, setLoading] = useState(true);
@@ -528,8 +482,8 @@ function ListingsPanel({ username: _username, itemIdMap, wfmItems, imageMap, auc
     setLoading(false);
   }, []);
 
-  // An automatic change or an Undo moved a quantity on WFM; stale rows would be written back by the buttons below.
-  useEffect(() => { loadOrders(); }, [loadOrders, changelog]);
+  // The seller changed something on WFM; stale rows would be written back by the buttons below.
+  useEffect(() => { loadOrders(); }, [loadOrders, refreshKey]);
 
   const deleteOrder = async (id: string) => {
     await invokeWfm("wfm_delete_order", { orderId: id }).catch(() => {});
@@ -589,7 +543,6 @@ function ListingsPanel({ username: _username, itemIdMap, wfmItems, imageMap, auc
           <button className={WFM_BULK_HIDE} onClick={() => setAllOrdersVisible(false)} title="Set all listings hidden">Hide All</button>
         </>}
       </div>
-      <div className={WFM_HINT}>To post a new listing, click any set in the Prime Sets tab.</div>
       <input
         className={WFM_SEARCH}
         type="text"
@@ -637,78 +590,22 @@ function ListingsPanel({ username: _username, itemIdMap, wfmItems, imageMap, auc
       <RivensSection
         rivenOrders={rivenOrders}
         itemIdMap={itemIdMap}
-        auctionRefreshKey={auctionRefreshKey}
+        auctionRefreshKey={refreshKey}
         onEditOrder={startEdit}
         onDeleteOrder={deleteOrder}
         onToggleOrderVisible={toggleOrderVisible}
         onBulkOrdersVisible={bulkRivenOrdersVisible}
       />
-      {changelog && changelog.length > 0 && (
-        <div className={WFM_CHANGELOG}>
-          <div className={WFM_SECTION_LABEL}>Auto-updated listings</div>
-          {changelog.map(entry => (
-            <div key={entry.id} className={`${WFM_CH_ROW}${entry.reverted ? " opacity-55" : ""}`}>
-              <span className={`${WFM_CH_BADGE} ${entry.action === "decreased" ? "bg-accent/20 text-accent" : "bg-success/20 text-success"}`}>
-                {entry.action === "decreased" ? "−" : "✓"}
-              </span>
-              <span className={WFM_CH_TEXT}>
-                {entry.action === "decreased"
-                  ? <><strong>{entry.itemName}</strong> ({entry.platinum}p) ×{entry.oldQty} → ×{entry.newQty}</>
-                  : <><strong>{entry.itemName}</strong> ({entry.platinum}p) listing sold</>
-                }
-                <span className={WFM_CH_PLAYER}> · {entry.withPlayer}</span>
-              </span>
-              <span className={WFM_CH_TIME}>{new Date(entry.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
-              {!entry.reverted && entry.revertInfo && onUndo && (
-                <button
-                  className={WFM_SM_REVERT}
-                  disabled={entry.reverting}
-                  onClick={() => onUndo(entry)}
-                >
-                  {entry.reverting ? "Undoing…" : "↺ Undo"}
-                </button>
-              )}
-              {entry.reverted && <span className={WFM_CH_REV_LABEL}>Reverted</span>}
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
 
 // ── Messages panel ────────────────────────────────────────────────────────────
 
-function MessagesPanel({ username: _username, wfmItems, recordSales, onListingChange }: {
-  username: string;
-  wfmItems: WfmItem[];
-  recordSales: boolean;
-  onListingChange?: (entry: Omit<ListingChangeEntry, "id" | "reverting" | "reverted">) => void;
-}) {
+function MessagesPanel() {
   const [whispers, setWhispers] = useState<WfmWhisper[]>([]);
   const [copied, setCopied]     = useState<string | null>(null);
   const bottomRef               = useRef<HTMLDivElement>(null);
-  const ghostTimers             = useRef<ReturnType<typeof setTimeout>[]>([]);
-  const whispersRef             = useRef<WfmWhisper[]>([]);
-  // Keep a stable ref so the trade-completed handler always sees current itemIdMap
-  const itemIdMapRef            = useRef<Map<string, string>>(new Map());
-  const recordSalesRef          = useRef(recordSales);
-
-  useEffect(() => {
-    itemIdMapRef.current = new Map(wfmItems.map(i => [i.id, i.item_name]));
-  }, [wfmItems]);
-
-  useEffect(() => {
-    recordSalesRef.current = recordSales;
-  }, [recordSales]);
-
-  useEffect(() => {
-    whispersRef.current = whispers;
-  }, [whispers]);
-
-  useEffect(() => {
-    return () => { ghostTimers.current.forEach(clearTimeout); };
-  }, []);
 
   useEffect(() => {
     const unlisten = listen<WfmWhisper>(TAURI_EVENTS.WFM_WHISPER, e => {
@@ -716,157 +613,6 @@ function MessagesPanel({ username: _username, wfmItems, recordSales, onListingCh
     });
     return () => { unlisten.then(fn => fn()); };
   }, []);
-
-  // Multi-item trades split one platinum total evenly across items by default —
-  // surface that split here so the user can correct individual amounts.
-  const [splitReviews, setSplitReviews] = useState<(TradeSplitPendingEvent & { key: number })[]>([]);
-  const nextSplitKey = useRef(0);
-
-  useEffect(() => {
-    const unlisten = listen<TradeSplitPendingEvent>(TAURI_EVENTS.TRADE_SPLIT_PENDING, e => {
-      setSplitReviews(prev => [...prev, { ...e.payload, key: nextSplitKey.current++ }]);
-    });
-    return () => { unlisten.then(fn => fn()); };
-  }, []);
-
-  const updateSplitAmount = (reviewKey: number, itemIndex: number, platinum: number) => {
-    setSplitReviews(prev => prev.map(r => {
-      if (r.key !== reviewKey) return r;
-      const items = [...r.items];
-      items[itemIndex] = { ...items[itemIndex], platinum };
-      return { ...r, items };
-    }));
-  };
-
-  const saveSplitAmount = (item: TradeSplitItem) => {
-    if (item.id == null) return;
-    invoke(TAURI_COMMANDS.UPDATE_TRADE, { id: item.id, platinum: item.platinum } satisfies UpdateTradeArgs)
-      .then(() => emit(TAURI_EVENTS.TRADES_UPDATED).catch(() => {}))
-      .catch((e) => console.error("[trade-log] update_trade failed:", e));
-  };
-
-  const dismissSplitReview = (reviewKey: number) => {
-    setSplitReviews(prev => prev.filter(r => r.key !== reviewKey));
-  };
-
-  // Auto-complete a matching whisper when an in-game trade finishes.
-  useEffect(() => {
-    const unlisten = listen<TradeCompletedEvent>(TAURI_EVENTS.TRADE_COMPLETED, (e) => {
-      const { withPlayer, tradeType, offeredItems } = e.payload;
-      const matchedWhisper = whispersRef.current.find(
-        w => !w.completedAt && w.from.toLowerCase() === withPlayer.toLowerCase()
-      );
-
-      // Phase 1: immediately mark the ghost (synchronous state update)
-      setWhispers(prev => {
-        const idx = prev.findIndex(
-          w => !w.completedAt && w.from.toLowerCase() === withPlayer.toLowerCase()
-        );
-        if (idx === -1) return prev;
-
-        const updated = [...prev];
-        const now = Date.now();
-        updated[idx] = { ...updated[idx], completedAt: now };
-
-        // Copy a reply to clipboard automatically, worded for which side we were
-        const w = updated[idx];
-        if (w.item) {
-          const reply = w.direction === "sell"
-            ? `/w ${w.from} ${w.item} sold! Thank you.`
-            : `/w ${w.from} Got it, thanks!`;
-          navigator.clipboard.writeText(reply).catch(() => {});
-        }
-
-        // Remove the ghost after 5 minutes
-        const t = setTimeout(() => {
-          const cutoff = Date.now() - 5 * 60 * 1000;
-          setWhispers(curr => curr.filter(ww => !ww.completedAt || ww.completedAt > cutoff));
-        }, 5 * 60 * 1000);
-        ghostTimers.current.push(t);
-
-        return updated;
-      });
-
-      // Phase 2: update WFM listings and attach revert info when the change is reversible.
-      if (tradeType === "sale") {
-        (async () => {
-          try {
-            const allOrders = await invokeWfm<WfmManagedOrder[]>("wfm_get_orders");
-            const sellOrders = (allOrders ?? []).filter(o => o.type === "sell");
-            const idMap = itemIdMapRef.current;
-
-            const completeOrder = async (match: WfmManagedOrder, soldQty: number, itemName: string) => {
-              const originalQty = match.quantity;
-              const closedQty   = Math.min(originalQty, soldQty);
-              const newQty      = originalQty - closedQty;
-              const itemId      = (match as unknown as Record<string, unknown>).itemId as string | undefined ?? "";
-              const recordSale  = recordSalesRef.current;
-
-              const revertInfo: NonNullable<WfmWhisper["revertInfo"]> = {
-                orderId: match.id,
-                itemId,
-                platinum: match.platinum,
-                originalQty,
-                newQty,
-                visible: match.visible,
-                modRank: match.rank,
-              };
-
-              if (recordSale) {
-                await invokeWfm("wfm_close_order", {
-                  orderId: match.id,
-                  quantity: closedQty,
-                } satisfies WfmCloseOrderArgs);
-              } else if (newQty > 0) {
-                await invokeWfm("wfm_update_order", {
-                  orderId: match.id,
-                  platinum: match.platinum,
-                  quantity: newQty,
-                  visible: match.visible,
-                } satisfies WfmUpdateOrderArgs);
-              } else {
-                await invokeWfm("wfm_delete_order", { orderId: match.id });
-              }
-
-              onListingChange?.({
-                timestamp: Date.now(),
-                action: newQty > 0 ? "decreased" : "completed",
-                itemName,
-                withPlayer,
-                platinum: match.platinum,
-                oldQty: originalQty,
-                newQty,
-                revertInfo: recordSale ? undefined : revertInfo,
-              });
-
-              match.quantity = newQty;
-            };
-
-            // A full set appears in EE.log as its individual parts. The WFM
-            // whisper retains the actual listing name, e.g. "Burston Prime Set".
-            const requestedItem = matchedWhisper?.item?.trim();
-            if (requestedItem) {
-              const match = matchOrder(sellOrders, requestedItem, o => orderName(o, idMap));
-              if (match) {
-                await completeOrder(match, 1, requestedItem);
-                return;
-              }
-            }
-
-            // No matching whisper listing: fall back to individual EE.log items.
-            for (const soldItem of offeredItems) {
-              const match = matchOrder(sellOrders, soldItem.name, o => orderName(o, idMap));
-              if (!match) continue;
-              await completeOrder(match, soldItem.qty, soldItem.name);
-            }
-          } catch (err) {
-            console.warn("[trade-completed] WFM order update failed:", err);
-          }
-        })();
-      }
-    });
-    return () => { unlisten.then(fn => fn()); };
-  }, []); // eslint-disable-line
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -881,72 +627,25 @@ function MessagesPanel({ username: _username, wfmItems, recordSales, onListingCh
   };
 
   // Local player sold `item` to `from` (local player sent a "want to sell" whisper).
-  const copySold = (from: string, item?: string, price?: number) => {
+  const copySold = (from: string, item?: string) => {
     const msg = item
       ? `/w ${from} ${item} sold! Thank you.`
       : `/w ${from} Sold! Thank you.`;
     navigator.clipboard.writeText(msg);
-    logWfmTrade(from, "sold", item, price);
     setWhispers(prev => prev.filter(w => w.from !== from));
   };
 
   // Local player bought `item` from `from` (local player sent a "want to buy" whisper).
-  const copyBought = (from: string, item?: string, price?: number) => {
+  const copyBought = (from: string, item?: string) => {
     const msg = item
       ? `/w ${from} Got it, thanks!`
       : `/w ${from} Thank you!`;
     navigator.clipboard.writeText(msg);
-    logWfmTrade(from, "bought", item, price);
     setWhispers(prev => prev.filter(w => w.from !== from));
-  };
-
-  const logWfmTrade = (withPlayer: string, direction: "sold" | "bought", item?: string, price?: number) => {
-    if (!item) return;
-    const args: AddTradeArgs = {
-      withPlayer,
-      direction,
-      itemName: item,
-      itemUrl: "",
-      quantity: 1,
-      platinum: price ?? 0,
-      source: "wfm",
-      notes: "",
-    };
-    invoke(TAURI_COMMANDS.ADD_TRADE, { params: args })
-      .then(() => emit(TAURI_EVENTS.TRADES_UPDATED).catch(() => {}))
-      .catch((e) => console.error("[trade-log] add_trade failed:", e));
   };
 
   return (
     <div className={WFM_PANEL}>
-      {splitReviews.map(r => (
-        <div key={r.key} className={`${WFM_WHISPER} border-border/40 bg-white/4`}>
-          <div className={WFM_W_HEADER}>
-            <span className={WFM_W_FROM}>{r.withPlayer}</span>
-          </div>
-          <div className={WFM_W_SUMMARY}>
-            {fmt(r.totalPlatinum)}p {r.direction === "sold" ? "received" : "paid"} for {r.items.length} items — split evenly below, edit if it's wrong:
-          </div>
-          <div className="flex flex-col gap-1">
-            {r.items.map((item, i) => (
-              <div key={i} className="flex justify-between items-center gap-2">
-                <span className={WFM_W_ITEM}>{item.name}{item.qty > 1 ? ` ×${item.qty}` : ""}</span>
-                <input
-                  type="number"
-                  min={0}
-                  className="w-20 bg-white/6 border border-border/50 rounded-4 px-1.5 py-0.5 text-12 text-right text-foreground"
-                  value={item.platinum}
-                  onChange={e => updateSplitAmount(r.key, i, Number(e.target.value))}
-                  onBlur={() => saveSplitAmount(r.items[i])}
-                />
-              </div>
-            ))}
-          </div>
-          <div className={WFM_W_ACTIONS}>
-            <button className={WFM_SM_OFF} onClick={() => dismissSplitReview(r.key)}>Done</button>
-          </div>
-        </div>
-      ))}
       {whispers.length === 0 ? (
         <div className={WFM_EMPTY}>
           <div>No trade whispers yet.</div>
@@ -958,7 +657,7 @@ function MessagesPanel({ username: _username, wfmItems, recordSales, onListingCh
         <>
           <button className={WFM_CLEAR} onClick={() => setWhispers([])}>Clear all</button>
           {whispers.map((w, i) => (
-            <div key={i} className={`${WFM_WHISPER}${w.completedAt ? " border-confirm/35 bg-confirm/5 opacity-75" : " border-border/40 bg-white/4"}`}>
+            <div key={i} className={`${WFM_WHISPER} border-border/40 bg-white/4`}>
               <div className={WFM_W_HEADER}>
                 <span className={WFM_W_FROM}>{w.from}</span>
                 <span className="flex items-center gap-1.5">
@@ -966,26 +665,22 @@ function MessagesPanel({ username: _username, wfmItems, recordSales, onListingCh
                   <span className={WFM_W_TIME}>{w.timestamp}</span>
                 </span>
               </div>
-              {w.completedAt && (
-                <div className={WFM_W_GHOST_BADGE}>✓ Completed in-game · auto-closing in 5 min</div>
-              )}
               {w.item && (
                 <div className={WFM_W_SUMMARY}>
                   {w.direction === "sell" ? "Selling" : "Buying"}: <span className={WFM_W_ITEM}>{w.item}</span>
                   {w.price && <span className={WFM_W_PRICE}> · {fmt(w.price)}p</span>}
                 </div>
               )}
-              {!w.completedAt && (
                 <div className={WFM_W_ACTIONS}>
                   <button className={WFM_SM_INVITE} onClick={() => copyInvite(w.from)}>
                     {copied === w.from ? "✓ Copied!" : "📋 Copy invite"}
                   </button>
                   {w.direction === "sell" ? (
-                    <button className={WFM_SM_SAVE} onClick={() => copySold(w.from, w.item, w.price)}>
+                    <button className={WFM_SM_SAVE} onClick={() => copySold(w.from, w.item)}>
                       ✓ Sold
                     </button>
                   ) : (
-                    <button className={WFM_SM_SAVE} onClick={() => copyBought(w.from, w.item, w.price)}>
+                    <button className={WFM_SM_SAVE} onClick={() => copyBought(w.from, w.item)}>
                       ✓ Bought
                     </button>
                   )}
@@ -993,7 +688,6 @@ function MessagesPanel({ username: _username, wfmItems, recordSales, onListingCh
                     Ignore
                   </button>
                 </div>
-              )}
             </div>
           ))}
           <div ref={bottomRef} />
@@ -1005,7 +699,7 @@ function MessagesPanel({ username: _username, wfmItems, recordSales, onListingCh
 
 // ── Main export ───────────────────────────────────────────────────────────────
 
-export default function WfmTrading({ wfmLookup: _wfmLookup, wfmItems, imageMap, inventory: _inventory, onNewWhisper, onLoginChange, auctionRefreshKey, recordSales }: Props) {
+export default function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKey, autoStatus }: Props) {
   const [tab, setTab]           = useState<"listings" | "messages">("listings");
   const [username, setUsername]         = useState<string | null>(null);
   const [checking, setChecking]         = useState(true);
@@ -1016,44 +710,18 @@ export default function WfmTrading({ wfmLookup: _wfmLookup, wfmItems, imageMap, 
   useClickOutside(statusMenuRef, () => setStatusOpen(false), statusOpen);
   const [statusBusy, setStatusBusy]     = useState(false);
   const [statusError, setStatusError]   = useState("");
-  const [listingChangelog, setListingChangelog] = useState<ListingChangeEntry[]>([]);
   // The status the user actually wants — used to auto-reapply when WFM drops us to offline
   const targetStatusRef  = useRef<"online" | "ingame" | "invisible" | null>(null);
   const reconnectingRef  = useRef(false);
 
-  const handleListingChange = useCallback((entry: Omit<ListingChangeEntry, "id" | "reverting" | "reverted">) => {
-    setListingChangelog(prev => [
-      { ...entry, id: `${entry.timestamp}-${Math.random().toString(36).slice(2, 7)}` },
-      ...prev,
-    ].slice(0, 50));
-  }, []);
-
-  const handleUndo = useCallback(async (entry: ListingChangeEntry) => {
-    if (!entry.revertInfo) return;
-    setListingChangelog(prev => prev.map(e => e.id === entry.id ? { ...e, reverting: true } : e));
-    try {
-      const { orderId, itemId, platinum, originalQty, newQty, visible, modRank } = entry.revertInfo;
-      // Add the sold copies back to the listing as it is now: later sales and
-      // price edits since the trade must survive the undo.
-      const sold = originalQty - newQty;
-      const current = (await invokeWfm<WfmManagedOrder[]>("wfm_get_orders") ?? []).find(o => o.id === orderId);
-      if (current) {
-        await invokeWfm("wfm_update_order", { orderId, platinum: current.platinum, quantity: current.quantity + sold, visible: current.visible } satisfies WfmUpdateOrderArgs);
-      } else {
-        await invokeWfm(TAURI_COMMANDS.WFM_CREATE_ORDER, { itemId, orderType: "sell", platinum, quantity: sold, visible, modRank } satisfies WfmCreateOrderArgs);
-      }
-      setListingChangelog(prev => prev.map(e => e.id === entry.id ? { ...e, reverted: true, reverting: false } : e));
-    } catch (err) {
-      console.error("[undo listing]", err);
-      setListingChangelog(prev => prev.map(e => e.id === entry.id ? { ...e, reverting: false } : e));
-    }
-  }, []);
+  const autoStatusRef = useRef(autoStatus);
+  useEffect(() => { autoStatusRef.current = autoStatus; }, [autoStatus]);
 
   const syncStatus = () => {
     invoke<string>("wfm_fetch_status")
       .then(async (s) => {
         if (s !== "online" && s !== "ingame" && s !== "invisible" && s !== "offline") return;
-        if (s === "offline" && targetStatusRef.current && !reconnectingRef.current) {
+        if (s === "offline" && !autoStatusRef.current && targetStatusRef.current && !reconnectingRef.current) {
           // WFM dropped our status — silently reapply the last known target
           reconnectingRef.current = true;
           try {
@@ -1096,7 +764,6 @@ export default function WfmTrading({ wfmLookup: _wfmLookup, wfmItems, imageMap, 
 
       if (resolvedUser) {
         setUsername(resolvedUser);
-        onLoginChange(resolvedUser);
         if (existing) {
           // Returning to the tab — restore the cached status (already updated by wfm_set_status).
           // Avoids an HTTP round-trip and the brief "nothing selected" flash from an async fetch.
@@ -1109,8 +776,10 @@ export default function WfmTrading({ wfmLookup: _wfmLookup, wfmItems, imageMap, 
           // Fresh session start — default to invisible so the user controls when they appear.
           setWfmStatus("invisible");
           targetStatusRef.current = "invisible";
-          invoke(TAURI_COMMANDS.WFM_SET_STATUS, { status: "invisible" }).catch(() => {});
+          await invoke(TAURI_COMMANDS.WFM_SET_STATUS, { status: "invisible" }).catch(() => {});
         }
+        // Last: the seller may go live on this and set the status itself.
+        onLoginChange(resolvedUser);
       }
       setChecking(false);
     })();
@@ -1134,6 +803,8 @@ export default function WfmTrading({ wfmLookup: _wfmLookup, wfmItems, imageMap, 
     return () => { unlisten.then(fn => fn()); };
   }, [tab, onNewWhisper]);
 
+  const itemIdMap = useMemo(() => new Map(wfmItems.map(i => [i.id, i.item_name])), [wfmItems]);
+
   const switchToMessages = () => { setTab("messages"); setUnread(0); };
 
   const logout = () => {
@@ -1143,7 +814,7 @@ export default function WfmTrading({ wfmLookup: _wfmLookup, wfmItems, imageMap, 
   };
 
   if (checking) {
-    return <div className={WFM_LOGIN_WRAP}><div className="wfm-login-loading mt-10">Connecting to warframe.market…</div></div>;
+    return <div className={WFM_LOGIN_WRAP}><div className="mt-10">warframe.market'e bağlanılıyor…</div></div>;
   }
 
   if (!username) {
@@ -1207,13 +878,12 @@ export default function WfmTrading({ wfmLookup: _wfmLookup, wfmItems, imageMap, 
         </div>
       )}
 
-      {/* Both panels stay mounted so MessagesPanel's trade-completed listener
-          fires even when the user is on the Listings tab. */}
       <div className={tab === "listings" ? "contents" : "hidden"}>
-        <ListingsPanel username={username} itemIdMap={new Map(wfmItems.map(i => [i.id, i.item_name]))} wfmItems={wfmItems} imageMap={imageMap} auctionRefreshKey={auctionRefreshKey} changelog={listingChangelog} onUndo={handleUndo} />
+        <ListingsPanel itemIdMap={itemIdMap} wfmItems={wfmItems} imageMap={imageMap} refreshKey={refreshKey} />
       </div>
+      {/* Stays mounted so whispers are collected while the other tab is open. */}
       <div className={tab === "messages" ? "contents" : "hidden"}>
-        <MessagesPanel username={username} wfmItems={wfmItems} recordSales={recordSales} onListingChange={handleListingChange} />
+        <MessagesPanel />
       </div>
     </div>
   );

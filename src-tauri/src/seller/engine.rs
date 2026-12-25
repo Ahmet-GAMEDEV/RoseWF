@@ -1,0 +1,872 @@
+//! The running seller. One worker thread owns every decision and every write, so
+//! a sale, a price change and a button press can never race each other.
+//!
+//! In trial mode it plans and shows, and writes nothing to warframe.market.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use super::catalog::{Catalog, MarketItem};
+use super::listing_key;
+use super::market::LiveMarket;
+use super::planner::{self, Config, Inputs, Listed, Plan, SellLine, SetRecipe};
+use super::reconcile::{self, Action, Limits, LiveOrder, Managed};
+use super::source::{self, GameData, Inventory};
+use crate::game_log::{collect_trade_completion, parse_wfm_whisper, ParsedTrade, ParsedWfmWhisper};
+use crate::log_tail::LogTail;
+use crate::wfm::{NewOrder, Wfm};
+use crate::{paths, platform};
+
+/// New listings per cycle.
+const MAX_CREATES: usize = 10;
+/// Older inventories may only shrink listings, never add to them.
+const INVENTORY_MAX_AGE_HOURS: i64 = 24;
+const STATUS_RENEW: Duration = Duration::from_secs(5 * 3600);
+const STATE_FILE: &str = "trader_state.json";
+const LOG_LINES: usize = 200;
+const SALES_KEPT: usize = 1000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    #[default]
+    Stopped,
+    /// Decide and show, write nothing.
+    Trial,
+    Live,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sale {
+    pub at: DateTime<Utc>,
+    pub player: String,
+    pub items: Vec<String>,
+    pub platinum: i64,
+}
+
+/// Copies sold in game that the inventory file does not show yet.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Pending {
+    /// What the inventory said when the sale happened.
+    baseline: i64,
+    sold: i64,
+    at: DateTime<Utc>,
+}
+
+/// Everything that has to survive a restart.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Store {
+    config: Config,
+    managed: HashMap<String, Managed>,
+    cooldown: HashMap<String, DateTime<Utc>>,
+    pending: HashMap<String, Pending>,
+    sales: Vec<Sale>,
+    was_live: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogLine {
+    pub at: DateTime<Utc>,
+    pub level: &'static str,
+    pub text: String,
+}
+
+/// Someone whispered an offer for one of our items.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Offer {
+    pub at: DateTime<Utc>,
+    pub from: String,
+    pub item: String,
+    pub price: u32,
+    pub accept: bool,
+    pub verdict: String,
+    /// Ready to paste into the game chat.
+    pub reply: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub mode: Mode,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub username: Option<String>,
+    pub game_running: bool,
+    pub last_cycle: Option<DateTime<Utc>>,
+    pub plan: Option<Plan>,
+    pub managed: Vec<Managed>,
+    pub offers: Vec<Offer>,
+    pub sales: Vec<Sale>,
+    pub trades_today: u32,
+    pub log: Vec<LogLine>,
+    pub config: Config,
+}
+
+enum Event {
+    Trade(ParsedTrade),
+    Whisper(ParsedWfmWhisper),
+    /// Delete every listing this app opened.
+    Clear,
+}
+
+#[derive(Default)]
+struct Inner {
+    mode: Mode,
+    store: Store,
+    plan: Option<Plan>,
+    busy: bool,
+    run_now: bool,
+    error: Option<String>,
+    last_cycle: Option<DateTime<Utc>>,
+    next_cycle: Option<Instant>,
+    game_running: bool,
+    events: VecDeque<Event>,
+    offers: VecDeque<Offer>,
+    log: VecDeque<LogLine>,
+}
+
+pub enum Notice {
+    /// Any trade whisper, sent or received, for the messages screen.
+    Whisper(ParsedWfmWhisper),
+    /// Listings on the site changed; lists on screen are stale.
+    ListingsChanged,
+    Offer(Offer),
+    Sale(Sale),
+    Trouble(String),
+}
+
+pub struct Engine {
+    /// Where the state file lives.
+    dir: PathBuf,
+    inner: Mutex<Inner>,
+    wake: Condvar,
+    wfm: Arc<Wfm>,
+    notify: Box<dyn Fn(Notice) + Send + Sync>,
+    /// Held open for as long as the app runs; a second copy cannot open it.
+    _lock: Option<std::fs::File>,
+}
+
+/// What only the worker thread needs.
+struct Worker {
+    market: LiveMarket,
+    catalog: Option<(Instant, Arc<Catalog>)>,
+    game: GameData,
+    status: Option<(String, Instant)>,
+}
+
+/// The game log, with what is left of an unfinished line and trade.
+struct GameLogReader {
+    tail: LogTail,
+    carry: String,
+    trade: String,
+}
+
+impl GameLogReader {
+    fn new(tail: LogTail) -> Self {
+        Self { tail, carry: String::new(), trade: String::new() }
+    }
+}
+
+impl Engine {
+    pub fn new(wfm: Arc<Wfm>, dir: PathBuf, notify: Box<dyn Fn(Notice) + Send + Sync>) -> Arc<Self> {
+        let store: Store = std::fs::read(dir.join(STATE_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let lock = open_lock(&dir);
+        let engine = Self { dir, inner: Mutex::new(Inner { store, ..Default::default() }), wake: Condvar::new(), wfm, notify, _lock: lock };
+        if engine._lock.is_none() {
+            engine.lock().error = Some("Program zaten açık. Bu pencereyi kapatıp diğerini kullan.".into());
+        }
+        Arc::new(engine)
+    }
+
+    pub fn spawn(self: &Arc<Self>) {
+        let engine = self.clone();
+        std::thread::spawn(move || engine.work());
+        let engine = self.clone();
+        std::thread::spawn(move || engine.watch_game_log());
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn log(&self, level: &'static str, text: impl Into<String>) {
+        let text = text.into();
+        match level {
+            "error" => tracing::error!("{text}"),
+            _ => tracing::info!("{text}"),
+        }
+        let mut inner = self.lock();
+        inner.log.push_front(LogLine { at: Utc::now(), level, text });
+        inner.log.truncate(LOG_LINES);
+    }
+
+    fn save(&self, inner: &Inner) {
+        if self._lock.is_none() {
+            return;
+        }
+        if let Ok(json) = serde_json::to_vec_pretty(&inner.store) {
+            if let Err(e) = paths::atomic_write(&self.dir.join(STATE_FILE), &json) {
+                tracing::error!("durum kaydedilemedi: {e}");
+            }
+        }
+    }
+
+    // ── Controls ─────────────────────────────────────────────────────────────
+
+    pub fn snapshot(&self) -> Snapshot {
+        let username = self.wfm.identity().map(|(name, _)| name);
+        let inner = self.lock();
+        let mut managed: Vec<Managed> = inner.store.managed.values().cloned().collect();
+        managed.sort_by(|a, b| a.name.cmp(&b.name));
+        Snapshot {
+            mode: inner.mode,
+            busy: inner.busy,
+            error: inner.error.clone(),
+            username,
+            game_running: inner.game_running,
+            last_cycle: inner.last_cycle,
+            plan: inner.plan.clone(),
+            managed,
+            offers: inner.offers.iter().cloned().collect(),
+            sales: inner.store.sales.iter().rev().take(50).cloned().collect(),
+            trades_today: trades_on(&inner.store.sales, Utc::now()),
+            log: inner.log.iter().cloned().collect(),
+            config: inner.store.config.clone(),
+        }
+    }
+
+    pub fn set_mode(&self, mode: Mode) -> Result<(), String> {
+        if mode != Mode::Stopped && self._lock.is_none() {
+            return Err("Program zaten açık; ikinci kopya satış yapamaz.".into());
+        }
+        if mode == Mode::Live && self.wfm.identity().is_none() {
+            return Err("Canlı mod için önce warframe.market hesabına giriş yap (İlanlar ve mesajlar sekmesi).".into());
+        }
+        let previous = {
+            let mut inner = self.lock();
+            let previous = std::mem::replace(&mut inner.mode, mode);
+            inner.error = None;
+            inner.run_now = mode != Mode::Stopped;
+            inner.store.was_live = mode == Mode::Live;
+            self.save(&inner);
+            previous
+        };
+        if previous != mode {
+            self.log("info", match mode {
+                Mode::Stopped => "Durduruldu. Açık ilanlar yerinde duruyor.",
+                Mode::Trial => "Deneme modu başladı: karar veriyor, hiçbir ilan açmıyor.",
+                Mode::Live => "Canlı mod başladı: ilanları açıp güncelleyecek.",
+            });
+        }
+        self.wake.notify_all();
+        Ok(())
+    }
+
+    /// Continue live selling after a restart, if the user asked for that.
+    pub fn resume(&self) -> bool {
+        let wanted = {
+            let inner = self.lock();
+            inner.store.was_live && inner.store.config.resume_on_start && inner.mode == Mode::Stopped
+        };
+        wanted && self.set_mode(Mode::Live).is_ok()
+    }
+
+    pub fn run_now(&self) {
+        self.lock().run_now = true;
+        self.wake.notify_all();
+    }
+
+    pub fn set_config(&self, config: Config) {
+        let mut inner = self.lock();
+        inner.store.config = config.sanitized();
+        inner.run_now = inner.mode != Mode::Stopped;
+        self.save(&inner);
+        drop(inner);
+        self.wake.notify_all();
+    }
+
+    pub fn clear_listings(&self) -> Result<(), String> {
+        if self.wfm.identity().is_none() {
+            return Err("Önce warframe.market hesabına giriş yap.".into());
+        }
+        // Otherwise a live cycle would put them straight back.
+        self.set_mode(Mode::Stopped)?;
+        self.lock().events.push_back(Event::Clear);
+        self.wake.notify_all();
+        Ok(())
+    }
+
+    pub fn dismiss_offer(&self, index: usize) {
+        self.lock().offers.remove(index);
+    }
+
+    /// Called when the window closes, so nobody whispers to an empty chair.
+    pub fn shutdown(&self) {
+        let (live, auto) = {
+            let inner = self.lock();
+            (inner.mode == Mode::Live, inner.store.config.auto_status)
+        };
+        if live && auto {
+            let _ = self.wfm.set_status("invisible");
+        }
+    }
+
+    // ── Worker ───────────────────────────────────────────────────────────────
+
+    fn work(self: Arc<Self>) {
+        let mut worker =
+            Worker { market: LiveMarket::new(self.wfm.clone()), catalog: None, game: GameData::default(), status: None };
+        let mut was_live = false;
+        loop {
+            let (event, mode, due) = {
+                let mut inner = self.lock();
+                loop {
+                    let timed = inner.mode != Mode::Stopped && inner.next_cycle.is_none_or(|t| Instant::now() >= t);
+                    let due = inner.mode != Mode::Stopped && (inner.run_now || timed);
+                    if !inner.events.is_empty() || due || (was_live && inner.mode != Mode::Live) {
+                        break (inner.events.pop_front(), inner.mode, due);
+                    }
+                    inner = self.wake.wait_timeout(inner, Duration::from_secs(5)).unwrap_or_else(|e| e.into_inner()).0;
+                }
+            };
+            if was_live && mode != Mode::Live {
+                worker.status = None;
+                if self.lock().store.config.auto_status {
+                    let _ = self.wfm.set_status("invisible");
+                }
+            }
+            was_live = mode == Mode::Live;
+            if let Some(event) = event {
+                match event {
+                    Event::Trade(trade) => self.on_trade(&mut worker, trade, mode),
+                    Event::Whisper(w) => self.on_whisper(w),
+                    Event::Clear => self.on_clear(),
+                }
+                continue;
+            }
+            if due {
+                self.run_cycle(&mut worker, mode);
+            }
+        }
+    }
+
+    fn run_cycle(&self, worker: &mut Worker, mode: Mode) {
+        {
+            let mut inner = self.lock();
+            inner.busy = true;
+            inner.run_now = false;
+        }
+        let result = self.cycle(worker, mode);
+        self.finish_cycle(result, mode);
+    }
+
+    fn finish_cycle(&self, result: Result<(), String>, mode: Mode) {
+        let mut inner = self.lock();
+        inner.busy = false;
+        inner.last_cycle = Some(Utc::now());
+        let minutes = inner.store.config.cycle_minutes;
+        // After a failure try again sooner, but not in a tight loop.
+        let wait = if result.is_ok() { minutes * 60 } else { 120 };
+        inner.next_cycle = Some(Instant::now() + Duration::from_secs(wait));
+        let Err(e) = result else {
+            inner.error = None;
+            return;
+        };
+        let expired = e.contains("HTTP 401") || e.contains("Not logged in");
+        let text = if expired { "warframe.market oturumu sona erdi, tekrar giriş yap.".to_string() } else { e };
+        let repeated = inner.error.as_deref() == Some(text.as_str());
+        inner.error = Some(text.clone());
+        if expired && inner.mode == Mode::Live {
+            inner.mode = Mode::Stopped;
+        }
+        drop(inner);
+        if !repeated {
+            self.log("error", text.clone());
+            if mode == Mode::Live {
+                (self.notify)(Notice::Trouble(text));
+            }
+        }
+    }
+
+    fn catalog(&self, worker: &mut Worker) -> Result<Arc<Catalog>, String> {
+        if let Some((at, catalog)) = &worker.catalog {
+            if at.elapsed() < Duration::from_secs(24 * 3600) {
+                return Ok(catalog.clone());
+            }
+        }
+        let catalog = Arc::new(worker.market.load_catalog()?);
+        worker.catalog = Some((Instant::now(), catalog.clone()));
+        Ok(catalog)
+    }
+
+    fn load_account(&self, worker: &mut Worker) -> Result<(Arc<Catalog>, Inventory), String> {
+        let dir = paths::frameforge_dir();
+        if !worker.game.is_current(&dir) {
+            worker.game = GameData::load(&dir)?;
+        }
+        Ok((self.catalog(worker)?, source::load_inventory(&dir)?))
+    }
+
+    fn cycle(&self, worker: &mut Worker, mode: Mode) -> Result<(), String> {
+        let game_running = platform::find_warframe_pid().is_some();
+        self.lock().game_running = game_running;
+        let (catalog, inventory) = self.load_account(worker)?;
+        worker.market.refresh_mirror()?;
+        worker.market.me = self.wfm.identity().map(|(name, _)| name);
+        let now = Utc::now();
+
+        // Listings first: if these cannot be read there is nothing safe to do live.
+        let orders = match mode {
+            Mode::Live => {
+                let raw = self.authed(|w| w.my_orders())?;
+                Some(reconcile::parse_my_orders(&raw, &catalog))
+            }
+            _ => None,
+        };
+
+        let config = self.lock().store.config.clone();
+        let amounts = stock_by_key(&inventory, &worker.game, &catalog, &config);
+        let (listed, sold) = {
+            let mut inner = self.lock();
+            inner.store.pending.retain(|key, p| still_pending(p, amounts.get(key).copied(), now));
+            let sold: HashMap<String, i64> = inner.store.pending.iter().map(|(k, p)| (k.clone(), p.sold)).collect();
+            let listed: HashMap<String, Listed> = inner
+                .store
+                .managed
+                .values()
+                .map(|m| (m.key.clone(), Listed { hours: (now - m.listed_at).num_minutes() as f64 / 60.0 }))
+                .collect();
+            (listed, sold)
+        };
+        let plan = planner::plan(
+            &Inputs { inventory: &inventory, game: &worker.game, catalog: &catalog, config: &config, listed: &listed, sold: &sold },
+            &mut worker.market,
+            now,
+        );
+        let total: u32 = plan.sell.iter().map(|l| l.price * l.quantity).sum();
+        for note in &plan.notes {
+            self.log("warn", note.clone());
+        }
+        self.lock().plan = Some(plan.clone());
+
+        let Some(orders) = orders else {
+            self.log("info", format!("Deneme: {} ilan açardım, toplam {total}p.", plan.sell.len()));
+            return Ok(());
+        };
+        self.apply(&plan, &orders, now)?;
+        if config.auto_status {
+            self.update_status(worker, game_running, &config)?;
+        }
+        Ok(())
+    }
+
+    /// Carry out the difference between plan and site. Live mode only.
+    fn apply(&self, plan: &Plan, orders: &[LiveOrder], now: DateTime<Utc>) -> Result<(), String> {
+        let age = (now - plan.inventory_at).num_hours();
+        let may_grow = age < INVENTORY_MAX_AGE_HOURS;
+        if !may_grow {
+            self.log("warn", format!("Envanter {age} saatlik. FrameForge'u açıp taratana kadar yeni ilan açmıyorum."));
+        }
+        let outcome = {
+            let mut inner = self.lock();
+            let store = &mut inner.store;
+            store.cooldown.retain(|_, t| (now - *t).num_hours() < 24);
+            let outcome = reconcile::reconcile(
+                &plan.sell,
+                &plan.unknown,
+                orders,
+                &store.managed,
+                &store.cooldown,
+                now,
+                Limits { max_creates: MAX_CREATES, may_grow },
+            );
+            for id in &outcome.vanished {
+                if let Some(m) = store.managed.remove(id) {
+                    store.cooldown.insert(m.key, now);
+                }
+            }
+            for id in &outcome.released {
+                store.managed.remove(id);
+            }
+            self.save(&inner);
+            outcome
+        };
+        if !outcome.released.is_empty() {
+            self.log("info", format!("{} ilanı elle değiştirmişsin, onlara artık karışmıyorum.", outcome.released.len()));
+        }
+        let lines: HashMap<&str, &SellLine> = plan.sell.iter().map(|l| (l.key.as_str(), l)).collect();
+        let (mut created, mut updated, mut deleted) = (0, 0, 0);
+        for action in outcome.actions {
+            // The stop button takes effect between two writes, not after all of them.
+            if self.lock().mode != Mode::Live {
+                break;
+            }
+            match action {
+                Action::Create { key } => {
+                    let Some(line) = lines.get(key.as_str()) else { continue };
+                    let order = new_order(line);
+                    match self.authed(|w| w.create_order(&order)) {
+                        Ok(answer) => {
+                            let Some(id) = answer["id"].as_str() else {
+                                return Err(format!("{}: ilan açıldı ama numarası gelmedi", line.name));
+                            };
+                            self.remember(id, line, now);
+                            created += 1;
+                        }
+                        Err(e) if e.contains("HTTP 401") => return Err(e),
+                        Err(e) if e.to_lowercase().contains("limit") => {
+                            self.log("warn", format!("warframe.market ilan sınırına takıldı, bu turda yeni ilan yok ({e})"));
+                            break;
+                        }
+                        Err(e) => self.log("error", format!("{} ilana konamadı: {e}", line.name)),
+                    }
+                }
+                Action::Update { order_id, key, price, quantity } => {
+                    match self.authed(|w| w.update_order(&order_id, price, quantity, true)) {
+                        Ok(_) => {
+                            let mut inner = self.lock();
+                            if let Some(m) = inner.store.managed.get_mut(&order_id) {
+                                (m.price, m.quantity) = (price, quantity);
+                            }
+                            self.save(&inner);
+                            updated += 1;
+                        }
+                        Err(e) if e.contains("HTTP 401") => return Err(e),
+                        Err(e) => self.log("error", format!("{key} güncellenemedi: {e}")),
+                    }
+                }
+                Action::Delete { order_id, key } => match self.authed(|w| w.delete_order(&order_id)) {
+                    Ok(()) => {
+                        self.forget(&order_id);
+                        deleted += 1;
+                    }
+                    Err(e) if e.contains("HTTP 401") => return Err(e),
+                    Err(e) => self.log("error", format!("{key} kaldırılamadı: {e}")),
+                },
+            }
+        }
+        if created + updated + deleted > 0 {
+            self.log("info", format!("{created} ilan açıldı, {updated} güncellendi, {deleted} kaldırıldı."));
+            (self.notify)(Notice::ListingsChanged);
+        }
+        Ok(())
+    }
+
+    fn remember(&self, id: &str, line: &SellLine, now: DateTime<Utc>) {
+        let mut inner = self.lock();
+        inner.store.managed.insert(
+            id.to_string(),
+            Managed {
+                key: line.key.clone(),
+                name: line.name.clone(),
+                slug: line.slug.clone(),
+                price: line.price,
+                quantity: line.quantity,
+                visible: true,
+                listed_at: now,
+            },
+        );
+        self.save(&inner);
+    }
+
+    fn forget(&self, id: &str) {
+        let mut inner = self.lock();
+        inner.store.managed.remove(id);
+        self.save(&inner);
+    }
+
+    /// Run a logged-in call, renewing the token once if it has expired.
+    fn authed<T>(&self, call: impl Fn(&Wfm) -> Result<T, String>) -> Result<T, String> {
+        match call(&self.wfm) {
+            Err(e) if e.contains("HTTP 401") => {
+                self.wfm.refresh().map_err(|_| e)?;
+                call(&self.wfm)
+            }
+            other => other,
+        }
+    }
+
+    /// Be reachable exactly when a trade is possible.
+    fn update_status(&self, worker: &mut Worker, game_running: bool, config: &Config) -> Result<(), String> {
+        let today = trades_on(&self.lock().store.sales, Utc::now());
+        let out_of_trades = config.daily_trades > 0 && today >= config.daily_trades;
+        let want = if game_running && !out_of_trades { "ingame" } else { "invisible" };
+        let current = self.authed(|w| w.fetch_status())?;
+        let fresh = worker.status.as_ref().is_some_and(|(s, at)| s == want && at.elapsed() < STATUS_RENEW);
+        if fresh && current == want {
+            return Ok(());
+        }
+        self.wfm.set_status(want)?;
+        if worker.status.as_ref().map(|s| s.0.as_str()) != Some(want) {
+            self.log("info", match (want, out_of_trades) {
+                ("ingame", _) => "Durum: oyunda. Alıcılar sana yazabilir.".to_string(),
+                (_, true) => format!("Bugünkü {today} takas hakkın doldu, görünmez oldun."),
+                _ => "Warframe kapalı, görünmez oldun.".to_string(),
+            });
+        }
+        worker.status = Some((want.to_string(), Instant::now()));
+        Ok(())
+    }
+
+    // ── Events from the game ─────────────────────────────────────────────────
+
+    /// Follow EE.log from its current end: trades and whispers as they happen.
+    fn watch_game_log(self: Arc<Self>) {
+        let mut reader = GameLogReader::new(LogTail::from_end(paths::ee_log()));
+        loop {
+            self.read_game_log(&mut reader);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    fn read_game_log(&self, reader: &mut GameLogReader) {
+        while let Some(chunk) = reader.tail.read() {
+            if chunk.restarted {
+                reader.trade.clear();
+                reader.carry.clear();
+            }
+            reader.carry.push_str(&chunk.text);
+            let Some(end) = reader.carry.rfind('\n') else { continue };
+            let lines: String = reader.carry.drain(..=end).collect();
+            let mut events = Vec::new();
+            for line in lines.lines().filter(|l| l.to_lowercase().contains("(warframe.market)")) {
+                events.push(Event::Whisper(parse_wfm_whisper(line)));
+            }
+            match collect_trade_completion(&lines, &mut reader.trade) {
+                (true, Some(trade)) => events.push(Event::Trade(trade)),
+                (true, None) => self.log("warn", "Bir takas bitti ama ayrıntısı okunamadı."),
+                _ => {}
+            }
+            if !events.is_empty() {
+                self.lock().events.extend(events);
+                self.wake.notify_all();
+            }
+        }
+    }
+
+    fn on_trade(&self, worker: &mut Worker, trade: ParsedTrade, mode: Mode) {
+        let sale = Sale {
+            at: Utc::now(),
+            player: trade.with_player.clone(),
+            items: trade.offered_items.iter().map(|(n, q)| if *q > 1 { format!("{n} ×{q}") } else { n.clone() }).collect(),
+            platinum: trade.received_plat - trade.offered_plat,
+        };
+        if trade.trade_type == "sale" {
+            self.log("sale", format!("Satıldı: {} → {} ({}p)", sale.items.join(", "), sale.player, sale.platinum));
+        }
+        {
+            // Purchases use up a daily trade too, so every trade is counted.
+            let mut inner = self.lock();
+            inner.store.sales.push(sale.clone());
+            let extra = inner.store.sales.len().saturating_sub(SALES_KEPT);
+            inner.store.sales.drain(..extra);
+            self.save(&inner);
+        }
+        if trade.trade_type == "sale" {
+            (self.notify)(Notice::Sale(sale));
+        }
+        if trade.offered_items.is_empty() {
+            return;
+        }
+        if let Err(e) = self.settle_trade(worker, &trade, mode) {
+            self.log("error", format!("Satış sonrası ilan güncellenemedi: {e}"));
+        }
+        if mode != Mode::Stopped {
+            self.lock().run_now = true;
+        }
+    }
+
+    /// Take what was just handed over out of the stock and off the site.
+    fn settle_trade(&self, worker: &mut Worker, trade: &ParsedTrade, mode: Mode) -> Result<(), String> {
+        let (catalog, inventory) = self.load_account(worker)?;
+        let config = self.lock().store.config.clone();
+        let offered: Vec<(String, i64)> = trade
+            .offered_items
+            .iter()
+            .filter_map(|(name, n)| Some((traded_key(name, &catalog)?, *n)))
+            .collect();
+        let amounts = stock_by_key(&inventory, &worker.game, &catalog, &config);
+        {
+            let now = Utc::now();
+            let mut inner = self.lock();
+            for (key, n) in &offered {
+                let baseline = amounts.get(key).copied().unwrap_or(0);
+                let p = inner.store.pending.entry(key.clone()).or_insert(Pending { baseline, sold: 0, at: now });
+                if p.baseline != baseline {
+                    *p = Pending { baseline, sold: 0, at: now };
+                }
+                p.sold += n;
+                p.at = now;
+            }
+            self.save(&inner);
+        }
+        if mode != Mode::Live || trade.trade_type != "sale" {
+            return Ok(());
+        }
+        let orders = reconcile::parse_my_orders(&self.authed(|w| w.my_orders())?, &catalog);
+        let sets = set_parts_by_key(&planner::prime_sets(&inventory, &worker.game, &catalog), &catalog);
+        self.close_sold(&offered, &orders, &sets)
+    }
+
+    fn close_sold(
+        &self,
+        offered: &[(String, i64)],
+        orders: &[LiveOrder],
+        sets: &HashMap<String, Vec<(String, i64)>>,
+    ) -> Result<(), String> {
+        for (id, n) in reconcile::match_sale(offered, orders, sets) {
+            self.authed(|w| w.close_order(&id, n))?;
+            let mut inner = self.lock();
+            let left = inner.store.managed.get_mut(&id).map(|m| {
+                m.quantity = m.quantity.saturating_sub(n);
+                m.quantity
+            });
+            // Sold out: WFM removes the listing, and that is not a user deletion.
+            if left == Some(0) {
+                inner.store.managed.remove(&id);
+            }
+            self.save(&inner);
+        }
+        (self.notify)(Notice::ListingsChanged);
+        Ok(())
+    }
+
+    fn on_whisper(&self, w: ParsedWfmWhisper) {
+        (self.notify)(Notice::Whisper(w.clone()));
+        // Only people who want to buy from us; our own messages are not offers.
+        let (true, "sell", Some(item)) = (w.incoming, w.direction, w.item) else { return };
+        let price = w.price.unwrap_or(0) as u32;
+        let offer = {
+            let inner = self.lock();
+            let line = inner.plan.as_ref().and_then(|p| p.sell.iter().chain(&p.waiting).find(|l| is_about(&item, l)));
+            judge_offer(&w.from, &item, price, line.map(|l| l.price), Utc::now())
+        };
+        self.log("offer", format!("{} → {} için {}p teklif etti. {}", offer.from, offer.item, offer.price, offer.verdict));
+        {
+            let mut inner = self.lock();
+            inner.offers.push_front(offer.clone());
+            inner.offers.truncate(30);
+        }
+        (self.notify)(Notice::Offer(offer));
+    }
+
+    fn on_clear(&self) {
+        let ids: Vec<String> = self.lock().store.managed.keys().cloned().collect();
+        let mut removed = 0;
+        for id in ids {
+            match self.authed(|w| w.delete_order(&id)) {
+                Ok(()) => removed += 1,
+                Err(e) if e.contains("HTTP 404") => {}
+                Err(e) => {
+                    self.log("error", format!("İlan kaldırılamadı: {e}"));
+                    continue;
+                }
+            }
+            self.forget(&id);
+        }
+        self.log("info", format!("Botun açtığı {removed} ilan kaldırıldı."));
+        (self.notify)(Notice::ListingsChanged);
+    }
+}
+
+/// `None` when another copy of the app already runs.
+fn open_lock(dir: &Path) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    options.open(dir.join("running.lock")).ok()
+}
+
+/// Warframe's trade allowance resets at midnight UTC.
+fn trades_on(sales: &[Sale], now: DateTime<Utc>) -> u32 {
+    sales.iter().filter(|s| s.at.date_naive() == now.date_naive()).count() as u32
+}
+
+/// A sale stays subtracted until the inventory file itself shows a change.
+fn still_pending(p: &Pending, current: Option<i64>, now: DateTime<Utc>) -> bool {
+    current.unwrap_or(0) == p.baseline && (now - p.at).num_hours() < 24
+}
+
+fn stock_by_key(inv: &Inventory, game: &GameData, catalog: &Catalog, cfg: &Config) -> HashMap<String, i64> {
+    planner::holdings(inv, game, catalog, &[], cfg).values().map(|h| (h.key(), h.free)).collect()
+}
+
+fn set_parts_by_key(sets: &[SetRecipe], catalog: &Catalog) -> HashMap<String, Vec<(String, i64)>> {
+    let key = |item: &MarketItem| listing_key(&item.slug, None, None);
+    sets.iter()
+        .filter_map(|s| {
+            let set = catalog.by_ref(&s.product)?;
+            let parts: Option<Vec<_>> = s.parts.iter().map(|(p, n)| Some((key(catalog.by_ref(p)?), *n))).collect();
+            Some((key(set), parts?))
+        })
+        .collect()
+}
+
+/// Listing key for an item name from the trade window, e.g. "Primed Flow (R3)".
+fn traded_key(name: &str, catalog: &Catalog) -> Option<String> {
+    let (base, rank) = match name.rsplit_once(" (R") {
+        Some((base, r)) => (base, r.trim_end_matches(')').parse::<u32>().ok()),
+        None => (name, None),
+    };
+    let (item, subtype) = catalog.resolve_trade_name(base)?;
+    let rank = item.max_rank.map(|_| rank.unwrap_or(0));
+    Some(listing_key(&item.slug, rank, subtype.as_deref()))
+}
+
+fn new_order(line: &SellLine) -> NewOrder {
+    NewOrder {
+        item_id: line.item_id.clone(),
+        order_type: "sell".into(),
+        platinum: line.price,
+        quantity: line.quantity,
+        visible: true,
+        rank: line.rank,
+        subtype: line.subtype.clone(),
+        per_trade: line.bulk.then_some(1),
+    }
+}
+
+/// Does a whisper's item name mean this listing? The site writes the rank or
+/// subtype behind the name: "Flow (rank 0)", "Meso V20 Relic (intact)".
+fn is_about(whispered: &str, line: &SellLine) -> bool {
+    let (whispered, name) = (whispered.trim().to_lowercase(), line.name.to_lowercase());
+    let Some(rest) = whispered.strip_prefix(&name) else { return false };
+    let detail = rest.trim().trim_start_matches('(').trim_end_matches(')');
+    if let Some(rank) = detail.strip_prefix("rank ") {
+        return rank.parse().ok() == line.rank;
+    }
+    detail.is_empty() || line.subtype.as_deref() == Some(detail)
+}
+
+/// Accept the asking price, or up to 10 % below it; counter anything lower.
+fn judge_offer(from: &str, item: &str, price: u32, asking: Option<u32>, now: DateTime<Utc>) -> Offer {
+    let (accept, verdict, reply) = match asking {
+        Some(ask) if price >= ask => (true, format!("Kabul et, istediğin fiyat ({ask}p)."), format!("/w {from} Hi! Sure, inviting you now.")),
+        Some(ask) if f64::from(price) >= 0.9 * f64::from(ask) => {
+            (true, format!("Kabul et, fiyatına yakın ({ask}p)."), format!("/w {from} Hi! OK for {price}p, inviting you now."))
+        }
+        Some(ask) => (false, format!("Düşük, {ask}p iste."), format!("/w {from} Hi! I can do {ask}p.")),
+        None => (false, "Bu eşya satış planımda yok, kararı sen ver.".to_string(), format!("/w {from} Hi! Sorry, not for sale right now.")),
+    };
+    Offer { at: now, from: from.into(), item: item.into(), price, accept, verdict, reply }
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;

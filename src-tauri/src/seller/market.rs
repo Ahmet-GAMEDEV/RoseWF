@@ -1,0 +1,332 @@
+//! Market data for the planner, cheapest source first: one bulk file to discard
+//! the hopeless items, per-item sale statistics for the rest, and the live order
+//! book only for what might actually be listed. Everything is cached, because
+//! warframe.market asks clients not to fetch what they already have.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use chrono::{DateTime, Utc};
+
+use super::catalog::{Catalog, MarketItem};
+use super::listing_key;
+use crate::paths;
+use crate::wfm::Wfm;
+
+/// FrameForge's twice-daily price mirror (public, relics.run data).
+const MIRROR_URL: &str = "https://raw.githubusercontent.com/WyrmStudios/FrameForgePricing/main/price_history_latest.json";
+const CATALOG_TTL: Duration = Duration::from_secs(24 * 3600);
+const MIRROR_TTL: Duration = Duration::from_secs(6 * 3600);
+const STATS_TTL: Duration = Duration::from_secs(12 * 3600);
+const BOOK_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// What an item really sells for, from completed trades.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sales {
+    pub value: f64,
+    /// Units sold in the last seven days.
+    pub weekly: f64,
+}
+
+/// Yesterday's closed sales from the bulk mirror.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quick {
+    pub median: f64,
+    pub volume: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bid {
+    pub price: f64,
+    pub user: String,
+    pub in_game: bool,
+}
+
+/// Live orders of online users, best first, per single unit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Book {
+    pub asks: Vec<f64>,
+    pub bids: Vec<Bid>,
+}
+
+pub trait MarketData {
+    fn quick(&self, item: &MarketItem, rank: Option<u32>, subtype: Option<&str>) -> Option<Quick>;
+    /// `Ok(None)` means "never sells"; `Err` means "could not find out".
+    fn sales(&mut self, item: &MarketItem, rank: Option<u32>, subtype: Option<&str>) -> Result<Option<Sales>, String>;
+    fn book(&mut self, item: &MarketItem, rank: Option<u32>, subtype: Option<&str>) -> Result<Book, String>;
+}
+
+struct MirrorRecord {
+    quick: Quick,
+    rank: Option<u32>,
+    subtype: Option<String>,
+}
+
+pub struct LiveMarket {
+    wfm: Arc<Wfm>,
+    /// Our own name, so we never undercut ourselves.
+    pub me: Option<String>,
+    mirror: HashMap<String, Vec<MirrorRecord>>,
+    mirror_at: Option<Instant>,
+    books: HashMap<String, (Instant, Book)>,
+}
+
+impl LiveMarket {
+    pub fn new(wfm: Arc<Wfm>) -> Self {
+        Self { wfm, me: None, mirror: HashMap::new(), mirror_at: None, books: HashMap::new() }
+    }
+
+    pub fn load_catalog(&self) -> Result<Catalog, String> {
+        let raw = cached_json("market_items.json", CATALOG_TTL, || self.wfm.items_raw())?;
+        let catalog = Catalog::from_json(&raw);
+        if catalog.is_empty() {
+            return Err("warframe.market eşya listesi boş geldi".into());
+        }
+        Ok(catalog)
+    }
+
+    pub fn refresh_mirror(&mut self) -> Result<(), String> {
+        if self.mirror_at.is_some_and(|t| t.elapsed() < MIRROR_TTL) {
+            return Ok(());
+        }
+        let raw = cached_json("price_mirror.json", MIRROR_TTL, || {
+            ureq::get(MIRROR_URL)
+                .timeout(Duration::from_secs(30))
+                .call()
+                .map_err(|e| format!("Fiyat aynası indirilemedi: {e}"))?
+                .into_json::<serde_json::Value>()
+                .map_err(|e| format!("Fiyat aynası okunamadı: {e}"))
+        })?;
+        self.mirror = parse_mirror(&raw);
+        self.mirror_at = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Forget the order books, so the next cycle sees fresh competition.
+    pub fn forget_books(&mut self) {
+        self.books.clear();
+    }
+}
+
+impl MarketData for LiveMarket {
+    fn quick(&self, item: &MarketItem, rank: Option<u32>, subtype: Option<&str>) -> Option<Quick> {
+        self.mirror
+            .get(&item.name.to_lowercase())?
+            .iter()
+            .find(|r| (rank.is_none() || r.rank == rank) && (subtype.is_none() || r.subtype.as_deref() == subtype))
+            .map(|r| r.quick)
+    }
+
+    fn sales(&mut self, item: &MarketItem, rank: Option<u32>, subtype: Option<&str>) -> Result<Option<Sales>, String> {
+        let raw = match cached_json(&format!("stats/{}.json", item.slug), STATS_TTL, || self.wfm.sales_statistics(&item.slug)) {
+            Ok(raw) => raw,
+            Err(e) if e.starts_with("HTTP 404") => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        Ok(parse_sales(&raw, rank, subtype, Utc::now()))
+    }
+
+    fn book(&mut self, item: &MarketItem, rank: Option<u32>, subtype: Option<&str>) -> Result<Book, String> {
+        let key = listing_key(&item.slug, rank, subtype);
+        if let Some((at, book)) = self.books.get(&key) {
+            if at.elapsed() < BOOK_TTL {
+                return Ok(book.clone());
+            }
+        }
+        let raw = self.wfm.top_orders(&item.slug, rank, subtype)?;
+        let book = parse_book(&raw, rank, subtype, self.me.as_deref());
+        self.books.insert(key, (Instant::now(), book.clone()));
+        Ok(book)
+    }
+}
+
+/// Read a cached JSON file, or fetch and store it when missing or too old. An
+/// expired copy is still better than nothing when the network fails.
+fn cached_json(
+    name: &str,
+    ttl: Duration,
+    fetch: impl FnOnce() -> Result<serde_json::Value, String>,
+) -> Result<serde_json::Value, String> {
+    let path = paths::data_dir().join("cache").join(name);
+    let read = || std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let age = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| SystemTime::now().duration_since(t).ok());
+    if age.is_some_and(|a| a < ttl) {
+        if let Some(v) = read() {
+            return Ok(v);
+        }
+    }
+    match fetch() {
+        Ok(v) => {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = paths::atomic_write(&path, v.to_string().as_bytes());
+            Ok(v)
+        }
+        Err(e) if age.is_some_and(|a| a < ttl * 4) => read().ok_or(e),
+        Err(e) => Err(e),
+    }
+}
+
+fn parse_mirror(raw: &serde_json::Value) -> HashMap<String, Vec<MirrorRecord>> {
+    let mut out = HashMap::new();
+    for (name, records) in raw.as_object().into_iter().flatten() {
+        let list: Vec<MirrorRecord> = records
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["order_type"] == "closed")
+            .filter_map(|r| {
+                Some(MirrorRecord {
+                    quick: Quick { median: r["median"].as_f64()?, volume: r["volume"].as_f64().unwrap_or(0.0) },
+                    rank: r["mod_rank"].as_u64().map(|n| n as u32),
+                    subtype: r["subtype"].as_str().map(String::from),
+                })
+            })
+            .collect();
+        if !list.is_empty() {
+            out.insert(name.to_lowercase(), list);
+        }
+    }
+    out
+}
+
+/// Volume-weighted median price and total volume of a set of buckets.
+fn weighted<'a>(rows: impl Iterator<Item = &'a serde_json::Value>) -> (Option<f64>, f64) {
+    let (mut sum, mut volume) = (0.0, 0.0);
+    for r in rows {
+        if let (Some(m), Some(v)) = (r["median"].as_f64(), r["volume"].as_f64()) {
+            sum += m * v;
+            volume += v;
+        }
+    }
+    ((volume > 0.0).then(|| sum / volume), volume)
+}
+
+/// The realistic price at exactly this rank and refinement. Recent sales win when
+/// there are enough of them, but never lift the price above the weekly level.
+fn parse_sales(raw: &serde_json::Value, rank: Option<u32>, subtype: Option<&str>, now: DateTime<Utc>) -> Option<Sales> {
+    let matches = |r: &&serde_json::Value| {
+        let rank_ok = match (rank, r["mod_rank"].as_u64()) {
+            (Some(want), Some(got)) => u64::from(want) == got,
+            _ => true,
+        };
+        let sub_ok = match (subtype, r["subtype"].as_str()) {
+            (Some(want), Some(got)) => want == got,
+            _ => true,
+        };
+        rank_ok && sub_ok
+    };
+    let within = |r: &&serde_json::Value, days: i64| {
+        r["datetime"]
+            .as_str()
+            .and_then(|d| DateTime::parse_from_rfc3339(d).ok())
+            .is_some_and(|d| (now - d.with_timezone(&Utc)).num_days() <= days)
+    };
+    let days = raw["90days"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let hours = raw["48hours"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let (week, weekly) = weighted(days.iter().filter(matches).filter(|r| within(r, 7)));
+    let (month, _) = weighted(days.iter().filter(matches).filter(|r| within(r, 30)));
+    let (recent, recent_volume) = weighted(hours.iter().filter(matches));
+    let value = match (recent.filter(|_| recent_volume >= 5.0), week) {
+        (Some(r), Some(w)) if weekly >= 5.0 => r.min(w),
+        (Some(r), _) => r,
+        (None, w) => w.or(month)?,
+    };
+    Some(Sales { value, weekly })
+}
+
+fn parse_book(raw: &serde_json::Value, rank: Option<u32>, subtype: Option<&str>, me: Option<&str>) -> Book {
+    let orders = |side: &str| -> Vec<Bid> {
+        raw[side]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| rank.is_none() || o["rank"].as_u64().unwrap_or(0) == u64::from(rank.unwrap_or(0)))
+            .filter(|o| match (subtype, o["subtype"].as_str()) {
+                (Some(want), Some(got)) => want == got,
+                _ => true,
+            })
+            .filter_map(|o| {
+                let user = o["user"]["ingameName"].as_str().unwrap_or("").to_string();
+                if me.is_some_and(|m| m.eq_ignore_ascii_case(&user)) {
+                    return None;
+                }
+                // `platinum` is the price of a whole bundle of `perTrade` units.
+                let bundle = o["perTrade"].as_f64().filter(|n| *n >= 1.0).unwrap_or(1.0);
+                Some(Bid { price: o["platinum"].as_f64()? / bundle, user, in_game: o["user"]["status"] == "ingame" })
+            })
+            .collect()
+    };
+    let mut asks: Vec<f64> = orders("sell").into_iter().map(|o| o.price).collect();
+    asks.sort_by(f64::total_cmp);
+    let mut bids = orders("buy");
+    bids.sort_by(|a, b| b.price.total_cmp(&a.price));
+    Book { asks, bids }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn now() -> DateTime<Utc> {
+        "2026-12-25T12:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn sales_are_read_at_the_requested_rank_only() {
+        let raw = json!({ "48hours": [], "90days": [
+            { "datetime": "2026-12-24T00:00:00.000+00:00", "volume": 27, "median": 312.5, "mod_rank": 5 },
+            { "datetime": "2026-12-24T00:00:00.000+00:00", "volume": 130, "median": 12.0, "mod_rank": 0 },
+        ]});
+        assert_eq!(parse_sales(&raw, Some(0), None, now()), Some(Sales { value: 12.0, weekly: 130.0 }));
+        assert_eq!(parse_sales(&raw, Some(5), None, now()).unwrap().value, 312.5);
+    }
+
+    #[test]
+    fn a_short_spike_does_not_raise_the_price_above_the_week() {
+        let raw = json!({
+            "48hours": [{ "datetime": "2026-12-25T01:00:00.000+00:00", "volume": 6, "median": 40.0 }],
+            "90days": [{ "datetime": "2026-12-22T00:00:00.000+00:00", "volume": 50, "median": 10.0 }],
+        });
+        assert_eq!(parse_sales(&raw, None, None, now()).unwrap().value, 10.0);
+    }
+
+    #[test]
+    fn old_sales_give_a_price_but_no_volume() {
+        let raw = json!({ "48hours": [], "90days": [
+            { "datetime": "2026-12-05T00:00:00.000+00:00", "volume": 3, "median": 20.0 },
+        ]});
+        assert_eq!(parse_sales(&raw, None, None, now()), Some(Sales { value: 20.0, weekly: 0.0 }));
+        assert_eq!(parse_sales(&json!({}), None, None, now()), None);
+    }
+
+    #[test]
+    fn book_prices_are_per_unit_and_skip_our_own_order() {
+        let raw = json!({
+            "sell": [
+                { "platinum": 30, "perTrade": 6, "user": { "ingameName": "A", "status": "ingame" } },
+                { "platinum": 4, "user": { "ingameName": "Me", "status": "ingame" } },
+                { "platinum": 7, "user": { "ingameName": "B", "status": "online" } },
+            ],
+            "buy": [{ "platinum": 3, "user": { "ingameName": "C", "status": "ingame" } }],
+        });
+        let book = parse_book(&raw, None, None, Some("me"));
+        assert_eq!(book.asks, vec![5.0, 7.0]);
+        assert_eq!(book.bids, vec![Bid { price: 3.0, user: "C".into(), in_game: true }]);
+    }
+
+    #[test]
+    fn the_mirror_keeps_closed_sales_only() {
+        let raw = json!({ "Arcane Reaper": [
+            { "order_type": "closed", "median": 12.0, "volume": 130, "mod_rank": 0 },
+            { "order_type": "sell", "median": 340.0, "volume": 157, "mod_rank": 5 },
+        ]});
+        assert_eq!(parse_mirror(&raw)["arcane reaper"].len(), 1);
+    }
+}

@@ -1,0 +1,273 @@
+import { useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import type { Mode, SellerConfig, SellerState, SellLine } from "./types";
+import SellerSettings from "./SellerSettings";
+
+const MODES: { id: Mode; label: string; hint: string }[] = [
+  { id: "stopped", label: "Durdur", hint: "Hiçbir şey yapmaz. Açık ilanlar yerinde kalır." },
+  { id: "trial", label: "Deneme", hint: "Ne yapacağına karar verir ve gösterir, ilan açmaz." },
+  { id: "live", label: "Canlı", hint: "İlanları kendisi açar, fiyatlarını günceller ve kaldırır." },
+];
+
+const KINDS: Record<SellLine["kind"], string> = {
+  set: "Set", primePart: "Prime parça", mod: "Mod", arcane: "Arcane", relic: "Relic", riven: "Riven", other: "Diğer",
+};
+
+const BTN = "cursor-pointer rounded-5 border border-border bg-white/4 px-2.5 py-1 text-12 text-foreground hover:bg-white/10 disabled:cursor-default disabled:opacity-50";
+const TH = "sticky top-0 bg-surface px-2 py-1.5 text-left text-11 font-semibold text-muted";
+const TD = "border-t border-border/40 px-2 py-1.5 align-top";
+const NUM = "text-right tabular-nums";
+
+type Tab = "sell" | "waiting" | "ducats" | "kept" | "sales" | "log" | "settings";
+
+function time(iso: string) {
+  const d = new Date(iso);
+  const clock = d.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString()
+    ? clock
+    : `${d.toLocaleDateString("tr-TR", { day: "numeric", month: "short" })} ${clock}`;
+}
+
+function detail(l: SellLine) {
+  const parts = [KINDS[l.kind]];
+  if (l.rank != null) parts.push(`seviye ${l.rank}`);
+  if (l.subtype) parts.push(l.subtype);
+  return parts.join(" · ");
+}
+
+function Table({ head, children, empty }: { head: ReactNode; children: ReactNode[]; empty: string }) {
+  if (children.length === 0) return <p className="p-6 text-center text-muted">{empty}</p>;
+  return (
+    <table className="w-full border-collapse text-12">
+      <thead><tr>{head}</tr></thead>
+      <tbody>{children}</tbody>
+    </table>
+  );
+}
+
+export default function SellerView({ state, onChanged }: { state: SellerState; onChanged: () => void }) {
+  const [tab, setTab] = useState<Tab>("sell");
+  const [confirming, setConfirming] = useState<"live" | "clear" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState<number | null>(null);
+  const { plan, config } = state;
+
+  const run = (command: string, args?: Record<string, unknown>) => {
+    setError(null);
+    setConfirming(null);
+    return invoke(command, args).catch(e => setError(String(e))).finally(onChanged);
+  };
+  const saveConfig = (next: SellerConfig) => run("seller_set_config", { config: next });
+  const toggleLock = (slug: string) => saveConfig({
+    ...config,
+    locked: config.locked.includes(slug) ? config.locked.filter(s => s !== slug) : [...config.locked, slug],
+  });
+  const chooseMode = (mode: Mode) => {
+    if (mode === "live" && state.mode !== "live") setConfirming("live");
+    else void run("seller_set_mode", { mode });
+  };
+
+  const total = (lines: SellLine[]) => lines.reduce((sum, l) => sum + l.price * l.quantity, 0);
+  const listed = new Set(state.managed.map(m => m.key));
+  const ducats = plan?.ducats.reduce((sum, d) => sum + d.ducats * d.quantity, 0) ?? 0;
+  const shownError = error ?? state.error;
+
+  const lockButton = (slug: string, name: string) => {
+    const locked = config.locked.includes(slug);
+    return (
+      <button className={BTN} onClick={() => toggleLock(slug)} aria-label={`${name}: ${locked ? "kilidi aç" : "kilitle"}`}
+        title={locked ? "Bot bu eşyaya tekrar karar verebilir" : "Bot bu eşyaya hiç dokunmasın"}>
+        {locked ? "Kilidi aç" : "Kilitle"}
+      </button>
+    );
+  };
+
+  const sellTable = (lines: SellLine[], empty: string) => (
+    <Table empty={empty} head={<>
+      <th className={TH}>Eşya</th><th className={`${TH} ${NUM}`}>Adet</th><th className={`${TH} ${NUM}`}>Fiyat</th>
+      <th className={`${TH} ${NUM}`} title="Son satışların ortalaması">Gerçek satış</th>
+      <th className={`${TH} ${NUM}`}>Haftalık</th><th className={TH}>Neden</th><th className={TH} />
+    </>}>
+      {lines.map(l => (
+        <tr key={l.key}>
+          <td className={TD}>
+            <div className="font-semibold">{l.name}{listed.has(l.key) && <span className="ml-1.5 text-10 text-success">ilanda</span>}</div>
+            <div className="text-11 text-muted">{detail(l)}</div>
+          </td>
+          <td className={`${TD} ${NUM}`}>{l.quantity}</td>
+          <td className={`${TD} ${NUM} font-semibold text-price-platinum`}>{l.price}p</td>
+          <td className={`${TD} ${NUM} text-muted`}>{l.value.toFixed(1)}p</td>
+          <td className={`${TD} ${NUM} text-muted`}>{Math.round(l.weekly)}</td>
+          <td className={`${TD} text-muted`}>
+            {l.reason}
+            {l.buyer && <div className="text-success">{l.buyer.user} şu an {l.buyer.price}p veriyor</div>}
+          </td>
+          <td className={`${TD} text-right`}>{lockButton(l.slug, l.name)}</td>
+        </tr>
+      ))}
+    </Table>
+  );
+
+  const tabs: [Tab, string][] = [
+    ["sell", `Satılacak${plan ? ` (${plan.sell.length})` : ""}`],
+    ["waiting", `Sırada${plan ? ` (${plan.waiting.length})` : ""}`],
+    ["ducats", `Dukat${plan ? ` (${ducats})` : ""}`],
+    ["kept", "Tutulan"],
+    ["sales", "Satışlar"],
+    ["log", "Kayıt"],
+    ["settings", "Ayarlar"],
+  ];
+
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-3 p-3">
+      <section className="flex flex-wrap items-center gap-3 rounded-8 border border-border bg-surface p-3">
+        <div className="flex overflow-hidden rounded-6 border border-border" role="group" aria-label="Çalışma modu">
+          {MODES.map(m => (
+            <button key={m.id} title={m.hint} aria-pressed={state.mode === m.id} onClick={() => chooseMode(m.id)}
+              className={`cursor-pointer px-3.5 py-1.5 text-13 font-semibold ${state.mode === m.id
+                ? m.id === "live" ? "bg-success text-background" : m.id === "trial" ? "bg-accent text-background" : "bg-white/12 text-foreground"
+                : "text-muted hover:bg-white/6"}`}>
+              {m.label}
+            </button>
+          ))}
+        </div>
+        <p className="min-w-60 flex-1 text-12 text-muted">
+          {MODES.find(m => m.id === state.mode)?.hint}
+          <br />
+          {plan ? <>Envanter {time(plan.inventoryAt)} · </> : null}
+          {state.lastCycle ? <>son karar {time(state.lastCycle)} · </> : null}
+          Warframe {state.gameRunning ? "açık" : "kapalı"} · bugün {state.tradesToday}
+          {config.dailyTrades > 0 ? `/${config.dailyTrades}` : ""} takas
+        </p>
+        <div className="flex gap-2">
+          <button className={BTN} disabled={state.mode === "stopped" || state.busy} onClick={() => run("seller_run_now")}>
+            {state.busy ? "Hesaplıyor…" : "Şimdi hesapla"}
+          </button>
+          {state.managed.length > 0 && (
+            <button className={BTN} onClick={() => setConfirming("clear")}>Botun ilanlarını kaldır</button>
+          )}
+        </div>
+      </section>
+
+      {confirming === "live" && (
+        <section className="flex flex-wrap items-center gap-3 rounded-8 border border-warning/60 bg-warning/10 p-3" role="alertdialog" aria-label="Canlı modu onayla">
+          <p className="min-w-60 flex-1 text-12">
+            Bot warframe.market hesabında herkesin göreceği ilanlar açacak
+            {plan ? `: şu anki plana göre ${plan.sell.length} ilan, toplam ${total(plan.sell)}p` : ""}. Senin elle açtığın
+            ilanlara dokunmaz. Oyundaki takası yine sen yaparsın.
+          </p>
+          <button className={`${BTN} !border-success/60 text-success`} onClick={() => run("seller_set_mode", { mode: "live" })}>Canlı satışı başlat</button>
+          <button className={BTN} onClick={() => setConfirming(null)}>Vazgeç</button>
+        </section>
+      )}
+      {confirming === "clear" && (
+        <section className="flex flex-wrap items-center gap-3 rounded-8 border border-danger/60 bg-danger/10 p-3" role="alertdialog" aria-label="İlanları kaldırmayı onayla">
+          <p className="min-w-60 flex-1 text-12">Botun açtığı {state.managed.length} ilan silinecek ve bot duracak. Kendi ilanların kalır.</p>
+          <button className={`${BTN} !border-danger/60 text-danger`} onClick={() => run("seller_clear_listings")}>{state.managed.length} ilanı kaldır</button>
+          <button className={BTN} onClick={() => setConfirming(null)}>Vazgeç</button>
+        </section>
+      )}
+      {shownError && <p className="rounded-6 border border-danger/50 bg-danger/10 px-3 py-2 text-12 text-danger" role="alert">{shownError}</p>}
+
+      {state.offers.length > 0 && (
+        <section className="rounded-8 border border-border bg-surface p-3">
+          <h2 className="mb-2 text-13 font-semibold">Alıcılar</h2>
+          <ul className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+            {state.offers.map((o, i) => (
+              <li key={`${o.at}${o.from}`} className="flex flex-wrap items-center gap-2 text-12">
+                <span className="text-muted">{time(o.at)}</span>
+                <span className="font-semibold">{o.from}</span>
+                <span>{o.item}, {o.price}p</span>
+                <span className={`flex-1 ${o.accept ? "text-success" : "text-warning"}`}>{o.verdict}</span>
+                <button className={BTN} onClick={() => navigator.clipboard.writeText(o.reply).then(() => {
+                  setCopied(i);
+                  setTimeout(() => setCopied(null), 1500);
+                })}>{copied === i ? "Kopyalandı" : "Cevabı kopyala"}</button>
+                <button className={BTN} onClick={() => run("seller_dismiss_offer", { index: i })}>Kapat</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="flex min-h-0 flex-1 flex-col rounded-8 border border-border bg-surface">
+        <nav className="flex flex-wrap gap-1 border-b border-border px-2 pt-2" role="tablist">
+          {tabs.map(([id, label]) => (
+            <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+              className={`cursor-pointer border-b-2 px-2.5 py-1.5 text-12 font-semibold ${tab === id ? "border-accent text-foreground" : "border-transparent text-muted hover:text-foreground"}`}>
+              {label}
+            </button>
+          ))}
+          {plan && (tab === "sell" || tab === "waiting") && (
+            <span className="ml-auto self-center pr-2 text-12 text-muted">
+              Toplam <strong className="text-price-platinum">{total(plan[tab])}p</strong>
+            </span>
+          )}
+        </nav>
+        <div className="min-h-0 flex-1 overflow-y-auto" role="tabpanel">
+          {!plan && ["sell", "waiting", "ducats", "kept"].includes(tab) && (
+            <p className="p-6 text-center text-muted">
+              {state.busy ? "Envanterine ve piyasaya bakıyor, bir dakika kadar sürebilir…" : "Henüz plan yok. Deneme moduna geçince burada görünür."}
+            </p>
+          )}
+          {plan && tab === "sell" && sellTable(plan.sell, "Şu an satmaya değer bir şey yok.")}
+          {plan && tab === "waiting" && sellTable(plan.waiting, "Sırada bekleyen yok, hepsi ilanda.")}
+          {plan && tab === "ducats" && (
+            <Table empty="Dukata çevrilecek parça yok." head={<>
+              <th className={TH}>Parça</th><th className={`${TH} ${NUM}`}>Adet</th><th className={`${TH} ${NUM}`}>Dukat</th><th className={TH} />
+            </>}>
+              {plan.ducats.map(d => (
+                <tr key={d.slug}>
+                  <td className={`${TD} font-semibold`}>{d.name}</td>
+                  <td className={`${TD} ${NUM}`}>{d.quantity}</td>
+                  <td className={`${TD} ${NUM} text-ducat`}>{d.ducats * d.quantity}</td>
+                  <td className={`${TD} text-right`}>{lockButton(d.slug, d.name)}</td>
+                </tr>
+              ))}
+            </Table>
+          )}
+          {plan && tab === "kept" && (
+            <Table empty="Ayrılan eşya yok." head={<>
+              <th className={TH}>Eşya</th><th className={`${TH} ${NUM}`}>Adet</th><th className={TH}>Neden</th><th className={TH} />
+            </>}>
+              {plan.kept.map(k => (
+                <tr key={`${k.slug}${k.reason}`}>
+                  <td className={`${TD} font-semibold`}>{k.name}</td>
+                  <td className={`${TD} ${NUM}`}>{k.quantity}</td>
+                  <td className={`${TD} text-muted`}>{k.reason}</td>
+                  <td className={`${TD} text-right`}>{config.locked.includes(k.slug) && lockButton(k.slug, k.name)}</td>
+                </tr>
+              ))}
+            </Table>
+          )}
+          {tab === "sales" && (
+            <Table empty="Program açıkken yaptığın takaslar burada listelenir." head={<>
+              <th className={TH}>Zaman</th><th className={TH}>Verdiğin</th><th className={TH}>Oyuncu</th><th className={`${TH} ${NUM}`}>Platin</th>
+            </>}>
+              {state.sales.map(s => (
+                <tr key={`${s.at}${s.player}`}>
+                  <td className={`${TD} text-muted`}>{time(s.at)}</td>
+                  <td className={TD}>{s.items.join(", ") || "–"}</td>
+                  <td className={TD}>{s.player}</td>
+                  <td className={`${TD} ${NUM} ${s.platinum >= 0 ? "text-success" : "text-danger"}`}>{s.platinum > 0 ? "+" : ""}{s.platinum}p</td>
+                </tr>
+              ))}
+            </Table>
+          )}
+          {tab === "log" && (
+            <ul className="p-2 text-12">
+              {state.log.length === 0 && <li className="p-4 text-center text-muted">Henüz kayıt yok.</li>}
+              {state.log.map((l, i) => (
+                <li key={`${l.at}${i}`} className="flex gap-2 px-1 py-0.5">
+                  <span className="shrink-0 text-muted tabular-nums">{time(l.at)}</span>
+                  <span className={l.level === "error" ? "text-danger" : l.level === "warn" ? "text-warning" : l.level === "sale" ? "text-success" : ""}>{l.text}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {tab === "settings" && <SellerSettings config={config} onSave={saveConfig} />}
+        </div>
+      </section>
+    </div>
+  );
+}

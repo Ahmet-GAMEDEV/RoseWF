@@ -1,5 +1,4 @@
-import { useContext, useState, useRef, useEffect, type ReactNode } from "react";
-import { ImgCacheDirContext } from "./ImgCacheDir";
+import { useState, useRef, useEffect, type ReactNode } from "react";
 import { warframeStatImageUrl } from "./constants/urls";
 
 function BlueprintIcon() {
@@ -29,8 +28,6 @@ interface Props {
 }
 
 export default function ItemImg({ imageName, category = "?", size = 32, className = "img", fallbackClassName = "img-fallback", fallbackText, fallback }: Props) {
-  const baseUrl = useContext(ImgCacheDirContext);
-  const [localFailed, setLocalFailed] = useState(false);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
@@ -39,7 +36,6 @@ export default function ItemImg({ imageName, category = "?", size = 32, classNam
   const imageStyle = { width: size, height: size, flexShrink: 0 as const };
 
   useEffect(() => {
-    setLocalFailed(false);
     setFailed(false);
     setLoaded(false);
     setRetryCount(0);
@@ -64,14 +60,11 @@ export default function ItemImg({ imageName, category = "?", size = 32, classNam
   if (imageName.startsWith("http") || imageName.startsWith("/")) {
     return <img ref={ref} className={imageClassName} style={imageStyle} src={imageName} alt="" loading="lazy" onError={() => setFailed(true)} onLoad={() => setLoaded(true)} />;
   }
-  const useLocal = Boolean(baseUrl) && !localFailed;
-  const src = useLocal ? `${baseUrl}/${imageName}` : warframeStatImageUrl(imageName);
+  const src = warframeStatImageUrl(imageName);
   return (
-    <img key={`${imageName}:${useLocal ? "local" : "cdn"}:${retryCount}`} ref={ref} className={imageClassName} style={imageStyle} src={src} alt="" loading="lazy"
+    <img key={`${imageName}:${retryCount}`} ref={ref} className={imageClassName} style={imageStyle} src={src} alt="" loading="lazy"
       onError={() => {
-        if (useLocal) {
-          setLocalFailed(true);
-        } else if (retryCount < 2) {
+        if (retryCount < 2) {
           retryTimer.current = setTimeout(() => setRetryCount(count => count + 1), 500 * (retryCount + 1));
         } else {
           setFailed(true);

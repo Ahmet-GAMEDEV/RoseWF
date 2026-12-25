@@ -1,0 +1,22 @@
+//! The automatic seller: decides what to sell, for how much, and keeps the
+//! warframe.market listings in line with those decisions.
+//!
+//! * `source`    reads the inventory FrameForge already captured (read-only)
+//! * `catalog`   maps game items to warframe.market items
+//! * `market`    prices: bulk mirror, sale statistics, live order book
+//! * `planner`   pure decision rules, no network or disk
+//! * `reconcile` pure diff between the plan and the listings that exist
+//! * `engine`    the loop that ties them together and is the only writer
+
+pub mod catalog;
+pub mod engine;
+pub mod market;
+pub mod planner;
+pub mod reconcile;
+pub mod source;
+
+/// Identity of one listing: the same item at another rank or refinement is a
+/// different product with a different price.
+pub fn listing_key(slug: &str, rank: Option<u32>, subtype: Option<&str>) -> String {
+    format!("{}|{}|{}", slug, rank.map(|r| r.to_string()).unwrap_or_default(), subtype.unwrap_or(""))
+}

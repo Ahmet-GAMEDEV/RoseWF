@@ -1,0 +1,330 @@
+use super::*;
+use crate::seller::planner::Kind;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+
+fn now() -> DateTime<Utc> {
+    "2026-12-25T12:00:00Z".parse().unwrap()
+}
+
+// ── A stand-in for warframe.market ───────────────────────────────────────────
+
+#[derive(Default)]
+struct Site {
+    orders: Vec<Value>,
+    /// "METHOD path" of every request, in order.
+    calls: Vec<String>,
+    token: &'static str,
+    next_id: u32,
+}
+
+impl Site {
+    fn answer(&mut self, method: &str, path: &str, token: &str, body: Value) -> (u16, Value) {
+        self.calls.push(format!("{method} {path}"));
+        if path == "/auth/refresh" {
+            return (200, json!({ "data": { "accessToken": "new", "refreshToken": "refresh2" } }));
+        }
+        if token != format!("Bearer {}", self.token) {
+            return (401, json!({ "error": "unauthorized" }));
+        }
+        let id = path.split('/').nth(3).unwrap_or("").to_string();
+        let at = self.orders.iter().position(|o| o["id"] == id.as_str());
+        match (method, path) {
+            ("GET", "/v2/orders/my") => (200, json!({ "data": self.orders })),
+            ("POST", "/v2/order") => {
+                self.next_id += 1;
+                let mut order = body;
+                order["id"] = json!(format!("o{}", self.next_id));
+                self.orders.push(order.clone());
+                (200, json!({ "data": order }))
+            }
+            _ => {
+                let Some(at) = at else { return (404, json!({ "error": "no such order" })) };
+                match method {
+                    "PATCH" => {
+                        for field in ["platinum", "quantity", "visible"] {
+                            self.orders[at][field] = body[field].clone();
+                        }
+                    }
+                    "DELETE" => drop(self.orders.remove(at)),
+                    _ => {
+                        let left = self.orders[at]["quantity"].as_u64().unwrap() - body["quantity"].as_u64().unwrap();
+                        self.orders[at]["quantity"] = json!(left);
+                        if left == 0 {
+                            self.orders.remove(at);
+                        }
+                    }
+                }
+                (200, json!({ "data": {} }))
+            }
+        }
+    }
+}
+
+fn serve(site: Arc<Mutex<Site>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut lines = Vec::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                lines.push(line.trim().to_string());
+            }
+            let Some(first) = lines.first() else { continue };
+            let mut request = first.split(' ');
+            let (method, path) = (request.next().unwrap(), request.next().unwrap());
+            let header = |name: &str| {
+                lines.iter().find_map(|l| l.split_once(": ").filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_string()))
+            };
+            let mut body = vec![0; header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0)];
+            reader.read_exact(&mut body).unwrap();
+            let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let (status, answer) =
+                site.lock().unwrap().answer(method, path, &header("authorization").unwrap_or_default(), body);
+            let text = answer.to_string();
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            );
+        }
+    });
+    address
+}
+
+struct Rig {
+    engine: Arc<Engine>,
+    site: Arc<Mutex<Site>>,
+    catalog: Catalog,
+    dir: PathBuf,
+}
+
+impl Rig {
+    /// An engine in live mode, logged in to a site that accepts `token`.
+    fn new(name: &str, token: &'static str) -> Self {
+        let dir = std::env::temp_dir().join(format!("trader-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let site = Arc::new(Mutex::new(Site { token, ..Default::default() }));
+        let wfm = Arc::new(Wfm::for_test(serve(site.clone())));
+        let engine = Engine::new(wfm, dir.clone(), Box::new(|_| {}));
+        engine.set_mode(Mode::Live).unwrap();
+        let item = |slug: &str, max_rank| MarketItem {
+            id: format!("id-{slug}"), slug: slug.into(), name: slug.into(), game_ref: slug.into(), max_rank, ..Default::default()
+        };
+        let catalog = Catalog::from_items(vec![item("flow", Some(5)), item("part", None), item("mine", None)]);
+        Self { engine, site, catalog, dir }
+    }
+    /// What the site shows now, read the way a live cycle reads it.
+    fn orders(&self) -> Vec<LiveOrder> {
+        reconcile::parse_my_orders(&self.engine.authed(|w| w.my_orders()).unwrap(), &self.catalog)
+    }
+    fn apply(&self, sell: Vec<SellLine>) -> Result<(), String> {
+        self.engine.apply(&plan(sell), &self.orders(), now())
+    }
+    /// (name, platinum, quantity) of every order on the site.
+    fn listed(&self) -> Vec<(String, u64, u64)> {
+        let site = self.site.lock().unwrap();
+        let mut all: Vec<_> = site
+            .orders
+            .iter()
+            .map(|o| (o["itemId"].as_str().unwrap()[3..].to_string(), o["platinum"].as_u64().unwrap(), o["quantity"].as_u64().unwrap()))
+            .collect();
+        all.sort();
+        all
+    }
+    fn writes(&self) -> usize {
+        self.site.lock().unwrap().calls.iter().filter(|c| !c.starts_with("GET")).count()
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn line(slug: &str, rank: Option<u32>, price: u32, quantity: u32) -> SellLine {
+    SellLine {
+        key: listing_key(slug, rank, None), item_id: format!("id-{slug}"), slug: slug.into(), name: slug.into(), kind: Kind::Mod,
+        rank, subtype: None, bulk: false, quantity, price, value: f64::from(price), weekly: 100.0, reason: String::new(),
+        buyer: None, score: 0.0,
+    }
+}
+
+fn plan(sell: Vec<SellLine>) -> Plan {
+    Plan {
+        created_at: now(), inventory_at: now(), sell, waiting: vec![], ducats: vec![], kept: vec![], unknown: HashSet::new(), notes: vec![],
+    }
+}
+
+fn row(name: &str, platinum: u64, quantity: u64) -> (String, u64, u64) {
+    (name.into(), platinum, quantity)
+}
+
+// ── Live mode against that site ──────────────────────────────────────────────
+
+#[test]
+fn live_mode_opens_updates_and_removes_only_its_own_listings() {
+    let rig = Rig::new("lifecycle", "old");
+    rig.site.lock().unwrap().orders.push(
+        json!({ "id": "user1", "type": "sell", "itemId": "id-mine", "platinum": 99, "quantity": 1, "visible": true }),
+    );
+    rig.apply(vec![line("flow", Some(0), 10, 3), line("part", None, 20, 1), line("mine", None, 5, 1)]).unwrap();
+    assert_eq!(rig.listed(), vec![row("flow", 10, 3), row("mine", 99, 1), row("part", 20, 1)]);
+    let sent = rig.site.lock().unwrap().orders.clone();
+    let flow = sent.iter().find(|o| o["itemId"] == "id-flow").unwrap();
+    assert_eq!((flow["type"].as_str(), flow["rank"].as_u64()), (Some("sell"), Some(0)));
+
+    // The same plan again changes nothing.
+    let before = rig.writes();
+    rig.apply(vec![line("flow", Some(0), 10, 3), line("part", None, 20, 1)]).unwrap();
+    assert_eq!(rig.writes(), before);
+
+    // Price follows the plan; what is no longer planned goes; the user's stays.
+    rig.apply(vec![line("flow", Some(0), 8, 2)]).unwrap();
+    assert_eq!(rig.listed(), vec![row("flow", 8, 2), row("mine", 99, 1)]);
+
+    // The listings it opened are still known after a restart.
+    let store: Store = serde_json::from_slice(&std::fs::read(rig.dir.join(STATE_FILE)).unwrap()).unwrap();
+    assert_eq!(store.managed.values().map(|m| (m.slug.as_str(), m.price, m.quantity)).collect::<Vec<_>>(), vec![("flow", 8, 2)]);
+
+    rig.engine.on_clear();
+    assert_eq!(rig.listed(), vec![row("mine", 99, 1)]);
+}
+
+#[test]
+fn a_sale_closes_the_listing_and_a_sold_out_item_may_be_listed_again() {
+    let rig = Rig::new("sale", "old");
+    rig.apply(vec![line("flow", Some(0), 10, 3)]).unwrap();
+    let sold = |n| [(listing_key("flow", Some(0), None), n)];
+    rig.engine.close_sold(&sold(1), &rig.orders(), &HashMap::new()).unwrap();
+    assert_eq!(rig.listed(), vec![row("flow", 10, 2)]);
+    // Our own bookkeeping agrees, so the next cycle sees no manual edit.
+    let before = rig.writes();
+    rig.apply(vec![line("flow", Some(0), 10, 2)]).unwrap();
+    assert_eq!(rig.writes(), before);
+
+    rig.engine.close_sold(&sold(2), &rig.orders(), &HashMap::new()).unwrap();
+    assert_eq!(rig.listed(), vec![]);
+    rig.apply(vec![line("flow", Some(0), 10, 1)]).unwrap();
+    assert_eq!(rig.listed(), vec![row("flow", 10, 1)], "selling out is not the user deleting the listing");
+}
+
+#[test]
+fn an_expired_token_is_renewed_and_a_dead_session_stops_the_seller() {
+    let rig = Rig::new("token", "new");
+    rig.apply(vec![line("flow", Some(0), 10, 1)]).unwrap();
+    assert_eq!(rig.listed().len(), 1);
+
+    rig.site.lock().unwrap().token = "revoked";
+    let failed = rig.engine.authed(|w| w.my_orders()).map(|_| ());
+    rig.engine.finish_cycle(failed, Mode::Live);
+    let state = rig.engine.snapshot();
+    assert_eq!(state.mode, Mode::Stopped);
+    assert!(state.error.unwrap().contains("tekrar giriş yap"));
+}
+
+#[test]
+fn nothing_is_written_once_stopped_or_from_an_old_inventory() {
+    let rig = Rig::new("stopped", "old");
+    let orders = rig.orders();
+    rig.engine.set_mode(Mode::Stopped).unwrap();
+    rig.engine.apply(&plan(vec![line("flow", Some(0), 10, 1)]), &orders, now()).unwrap();
+    assert_eq!(rig.writes(), 0);
+
+    rig.engine.set_mode(Mode::Live).unwrap();
+    let old = Plan { inventory_at: now() - chrono::Duration::hours(30), ..plan(vec![line("flow", Some(0), 10, 1)]) };
+    rig.engine.apply(&old, &orders, now()).unwrap();
+    assert_eq!(rig.writes(), 0);
+}
+
+#[test]
+fn a_second_copy_of_the_app_cannot_sell() {
+    let rig = Rig::new("second", "old");
+    let second = Engine::new(Arc::new(Wfm::for_test("http://127.0.0.1:9".into())), rig.dir.clone(), Box::new(|_| {}));
+    assert!(second.set_mode(Mode::Live).is_err());
+}
+
+// ── The game's log ───────────────────────────────────────────────────────────
+
+#[test]
+fn whispers_in_the_game_log_become_judged_offers() {
+    let rig = Rig::new("log", "old");
+    rig.engine.lock().plan = Some(plan(vec![line("flow", Some(0), 20, 1)]));
+    let path = rig.dir.join("EE.log");
+    std::fs::write(&path, "Net [Info]: IRC in: :Old!x@y PRIVMSG Me :Hi! I want to buy: \"flow (rank 0)\" for 1 platinum. (warframe.market)\n").unwrap();
+    let mut reader = GameLogReader::new(LogTail::from_end(path.clone()));
+    rig.engine.read_game_log(&mut reader);
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    // Written in two pieces, as the game may do.
+    write!(file, "Net [Info]: IRC in: :Bob!x@y PRIVMSG Me :Hi! I want to buy: \"flow (ra").unwrap();
+    rig.engine.read_game_log(&mut reader);
+    writeln!(file, "nk 0)\" for 20 platinum. (warframe.market)").unwrap();
+    rig.engine.read_game_log(&mut reader);
+    let events: Vec<Event> = rig.engine.lock().events.drain(..).collect();
+    for event in events {
+        if let Event::Whisper(w) = event {
+            rig.engine.on_whisper(w);
+        }
+    }
+    let offers = rig.engine.snapshot().offers;
+    assert_eq!(offers.len(), 1, "only what was written after the app started");
+    assert!(offers[0].from == "Bob" && offers[0].accept);
+}
+
+#[test]
+fn a_whisper_is_matched_by_rank_and_subtype() {
+    let flow = line("flow", Some(0), 10, 1);
+    assert!(is_about("Flow (rank 0)", &flow) && is_about("flow", &flow));
+    assert!(!is_about("Flow (rank 5)", &flow), "a maxed copy is a different listing");
+    assert!(!is_about("Flow State (rank 0)", &flow));
+    let relic = SellLine { name: "Meso V20 Relic".into(), subtype: Some("intact".into()), ..line("meso", None, 20, 1) };
+    assert!(is_about("Meso V20 Relic (intact)", &relic) && !is_about("Meso V20 Relic (radiant)", &relic));
+    let riven = SellLine { name: "Pistol Riven Mod (Veiled)".into(), ..line("riven", None, 10, 1) };
+    assert!(is_about("Pistol Riven Mod (Veiled)", &riven));
+}
+
+// ── Small rules ──────────────────────────────────────────────────────────────
+
+#[test]
+fn offers_are_judged_against_our_price() {
+    let judge = |price, ask| judge_offer("Bob", "Flow", price, ask, now());
+    assert!(judge(30, Some(30)).accept);
+    assert!(judge(27, Some(30)).accept);
+    let low = judge(20, Some(30));
+    assert!(!low.accept && low.reply == "/w Bob Hi! I can do 30p.");
+    assert!(!judge(30, None).accept);
+}
+
+#[test]
+fn a_sale_counts_until_the_inventory_catches_up() {
+    let p = Pending { baseline: 5, sold: 2, at: now() };
+    assert!(still_pending(&p, Some(5), now()));
+    assert!(!still_pending(&p, Some(3), now()), "FrameForge has seen the sale");
+    assert!(!still_pending(&p, Some(5), now() + chrono::Duration::hours(25)));
+}
+
+#[test]
+fn the_trade_allowance_resets_at_midnight_utc() {
+    let sale = |at: &str| Sale { at: at.parse().unwrap(), player: String::new(), items: vec![], platinum: 1 };
+    let sales = [sale("2026-12-24T23:59:00Z"), sale("2026-12-25T00:01:00Z"), sale("2026-12-25T11:00:00Z")];
+    assert_eq!(trades_on(&sales, now()), 2);
+}
+
+#[test]
+fn traded_names_map_to_listing_keys() {
+    let item = |slug: &str, name: &str, max_rank| MarketItem { slug: slug.into(), name: name.into(), max_rank, ..Default::default() };
+    let c = Catalog::from_items(vec![item("flow", "Flow", Some(5)), item("a_bp", "A Prime Blueprint", None)]);
+    assert_eq!(traded_key("Flow (R3)", &c).as_deref(), Some("flow|3|"));
+    assert_eq!(traded_key("Flow", &c).as_deref(), Some("flow|0|"));
+    assert_eq!(traded_key("A Prime", &c).as_deref(), Some("a_bp||"));
+    assert_eq!(traded_key("Unheard Of", &c), None);
+}
