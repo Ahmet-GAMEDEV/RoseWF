@@ -2,9 +2,10 @@ import { memo, useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
+import { formatMemoryMb } from "../shared/memoryGuard";
 import { STRATEGIES } from "./format";
 import { BTN } from "./tableTools";
-import type { MissionStatusMode, Offer, OfferAutoCopy, SellerConfig, Strategy } from "./types";
+import type { MemoryInfo, MissionStatusMode, Offer, OfferAutoCopy, SellerConfig, Strategy } from "./types";
 
 type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes" | "risingMarginPct";
 type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart" | "autoCopyThankYou" | "minimizeToTray" | "soundAlerts" | "flashTaskbar" | "autoCloseBuyOrders";
@@ -74,7 +75,47 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: SellerConfig) => void }) {
+/** Read when the settings open and on the button; never on a timer. */
+function MemoryPanel({ onTrimUiMemory }: { onTrimUiMemory?: () => void }) {
+  const [info, setInfo] = useState<MemoryInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ text: string; failed: boolean } | null>(null);
+  useEffect(() => { invoke<MemoryInfo>("app_memory_info").then(setInfo).catch(() => {}); }, []);
+
+  const trim = async () => {
+    setBusy(true);
+    setResult(null);
+    try {
+      // Read again: the size on screen may be minutes old.
+      const before = await invoke<MemoryInfo>("app_memory_info");
+      onTrimUiMemory?.();
+      const after = await invoke<MemoryInfo>("app_trim_memory");
+      setInfo(after);
+      setResult({ text: `Temizlendi: ${formatMemoryMb(before.rssBytes)} → ${formatMemoryMb(after.rssBytes)}`, failed: false });
+    } catch (e) {
+      setResult({ text: `Bellek temizlenemedi: ${e}`, failed: true });
+    }
+    setBusy(false);
+  };
+
+  const cached = (held: boolean | undefined) => (held == null ? "—" : held ? "bellekte" : "boş");
+  return (
+    <div className="flex flex-col items-start gap-1 border-t border-border pt-3">
+      <span className="font-semibold">Bellek Yönetimi</span>
+      <span className="text-muted">
+        Ana süreç: <strong className="tabular-nums text-foreground">{formatMemoryMb(info?.rssBytes)}</strong>
+        {" "}· Oyun verisi: {cached(info?.holdingGameData)} · Eşya kataloğu: {cached(info?.holdingCatalog)}
+      </span>
+      <button type="button" className={BTN} disabled={busy} onClick={trim}>🧹 Belleği Temizle</button>
+      {result && <span className={result.failed ? "text-danger" : "text-success"} role={result.failed ? "alert" : "status"}>{result.text}</span>}
+      <span className="text-muted">Tepsiye küçülünce kendiliğinden temizlenir; satış ve bildirimler sürer. Pencereyi çizen WebView2 süreçleri bu sayıya dahil değildir.</span>
+    </div>
+  );
+}
+
+function SellerSettings({ config, onSave, onTrimUiMemory }: {
+  config: SellerConfig; onSave: (c: SellerConfig) => void; onTrimUiMemory?: () => void;
+}) {
   const [draft, setDraft] = useState(() => numbers(config));
   // Values the backend clamped, or changed elsewhere, show up here again.
   useEffect(() => setDraft(numbers(config)), [JSON.stringify(numbers(config))]);
@@ -189,6 +230,7 @@ function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: 
               onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}
               className={INPUT} />
           </label>
+          <MemoryPanel onTrimUiMemory={onTrimUiMemory} />
         </Group>
       </div>
       <p className="text-muted">Kilitli eşya: {config.locked.length || "yok"}{config.locked.length > 0 && ". Kilidi Tutulan sekmesinden açabilirsin."}</p>
@@ -197,7 +239,8 @@ function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: 
 }
 
 // Every new snapshot brings a new config object, so compare what is in it.
-export default memo(SellerSettings, (a, b) => a.onSave === b.onSave && JSON.stringify(a.config) === JSON.stringify(b.config));
+export default memo(SellerSettings, (a, b) =>
+  a.onSave === b.onSave && a.onTrimUiMemory === b.onTrimUiMemory && JSON.stringify(a.config) === JSON.stringify(b.config));
 
 function numbers(c: SellerConfig): Record<string, string> {
   return Object.fromEntries(NUMBERS.map(f => [f.key, String(f.get(c))]));

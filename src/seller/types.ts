@@ -125,6 +125,14 @@ export interface TradeCompleted { player: string; items: string[]; platinum: num
 export interface LogLine { id: number; at: string; level: string; text: string }
 export interface Managed { key: string; name: string; slug: string; price: number; quantity: number; visible: boolean; listedAt: string; repricedAt?: string | null }
 
+/** Answer of `app_memory_info` and `app_trim_memory`: the app's main process only. */
+export interface MemoryInfo {
+  rssBytes: number | null;
+  mode: Mode;
+  holdingGameData: boolean;
+  holdingCatalog: boolean;
+}
+
 export interface SellerState {
   version: number;
   mode: Mode;

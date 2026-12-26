@@ -522,6 +522,31 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`69` modül, `375.85 kB` JS / `113.98 kB` gzip)
 
+---
+
+### [Product Director P7 · Öncelik #3] Aşırı Rust & Arka Plan Sıfıra Yakın RAM Optimizasyonu
+- **Durum:** Tamamlandı
+- **Commit:** `perf(memory): add OS working-set trimming, deep idle cache release, UI eviction, and memory panel` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **OS Bellek Budama & Ölçüm (`Cargo.toml`, `platform/windows.rs`, `platform/unix.rs`, `platform/mod.rs`):**
+     - Mevcut `windows-sys`'e yalnızca `Win32_System_Threading` + `Win32_System_ProcessStatus` eklendi (sıfır yeni crate!).
+     - Windows: `trim_process_memory()` (`SetProcessWorkingSetSizeEx` + `K32EmptyWorkingSet`) ve `memory_usage_bytes()` (`K32GetProcessMemoryInfo`) **yalnızca `GetCurrentProcess()`** üzerinde çalışır.
+     - Linux: `malloc_trim(0)` + `/proc/self/statm` (`parse_statm_rss_bytes`, `checked_mul` taşma korumalı).
+  2. **Rust Engine Derin Boşta Tahliyesi (`engine.rs`, `lib.rs`):**
+     - `Mode::Stopped` olunca `Worker::release_idle_memory()` artık `market`'a ek olarak `game` (`items_cache` + `recipes_cache`, ~15–25 MB) ve `catalog`'u (~3–5 MB) da bellekten bırakıp `trim_process_memory()` çağırıyor; tekrar `Live`/`Trial` başlarsa diskten temiz yükleniyor.
+     - `Engine::trim_memory()`: `offers`/`log`/`events` `shrink_to_fit()` + `Event::TrimMemory` (`Live`/`Trial` iken aktif ilanlara dokunmadan sadece `forget_books` + OS trim).
+     - Tepsiye gizlenmede (`CloseRequested`) WebView2 düşük bellek + `window-hidden` olayı + `engine.trim_memory()` + `trim_process_memory()` otomatik tetikleniyor; `app_memory_info` ve `app_trim_memory` komutları eklendi.
+  3. **Frontend Ağır State Tahliyesi & Bellek Paneli (`memoryGuard.ts`, `useIdleEvictor.ts`, `useWindowHidden.ts`, `App.tsx`, `SellerSettings.tsx`):**
+     - `MarketIntelView` sekmeden çıkılınca 2 dk sonra, pencere gizlenince **15 sn sonra** otomatik unmount edilerek ağır rapor + SVG DOM'u GC'ye veriliyor; gizliyken kullanılmayan `items` listesi de 15 sn sonra boşaltılıyor.
+     - Ayarlar'da arka plan poll'suz canlı **Bellek Yönetimi** paneli ve tek tık **"🧹 Belleği Temizle"** butonu (`X MB → Y MB`).
+- **Supervisor Denetimi:** Tüm 16 dosya incelendi; Windows çapraz derleme (`x86_64-pc-windows-gnu` `cargo check` + `clippy`) ve 339 test 0 hata / 0 uyarıyla geçti.
+- **Doğrulama çıktıları:**
+  - `npm test` → **74 passed, 0 failed** (+8 yeni `memoryGuard` testi)
+  - `cargo test` → **265 passed, 0 failed** (+6 yeni Rust testi; **toplam 339 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`72` modül, `378.82 kB` JS / `114.98 kB` gzip)
+
+
 
 
 

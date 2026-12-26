@@ -116,8 +116,8 @@ function Table({ head, children, empty }: { head: ReactNode; children: ReactNode
   );
 }
 
-export default function SellerView({ state, onChanged, onInspect }: {
-  state: SellerState; onChanged: () => void; onInspect?: (item: InspectedItem) => void;
+export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory }: {
+  state: SellerState; onChanged: () => void; onInspect?: (item: InspectedItem) => void; onTrimUiMemory?: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("sell");
   const [confirming, setConfirming] = useState<"live" | "clear" | null>(null);
@@ -453,7 +453,7 @@ export default function SellerView({ state, onChanged, onInspect }: {
               ))}
             </ul>
           )}
-          {tab === "settings" && <SellerSettings config={config} onSave={saveConfig} />}
+          {tab === "settings" && <SellerSettings config={config} onSave={saveConfig} onTrimUiMemory={onTrimUiMemory} />}
         </div>
       </section>
     </div>

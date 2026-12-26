@@ -274,6 +274,8 @@ enum Event {
     Activity(GameActivity),
     /// Delete every listing this app opened.
     Clear,
+    /// Give back what memory the current mode can do without.
+    TrimMemory,
 }
 
 #[derive(Default)]
@@ -407,6 +409,9 @@ pub struct Engine {
     notify: Box<dyn Fn(Notice) + Send + Sync>,
     /// The OS clipboard; tests stand in their own.
     clipboard: Box<Clipboard>,
+    /// What the worker holds in memory, readable without waiting for it.
+    holding_game_data: AtomicBool,
+    holding_catalog: AtomicBool,
     /// Held open for as long as the app runs; a second copy cannot open it.
     _lock: Option<std::fs::File>,
 }
@@ -418,6 +423,26 @@ struct Worker {
     game: GameData,
     status: Option<(String, Instant)>,
     watch: Watch,
+}
+
+impl Worker {
+    fn holds_game_data(&self) -> bool {
+        !self.game.items.is_empty() || !self.game.recipes.is_empty()
+    }
+
+    /// Whether there is anything [`Self::release_idle_memory`] would free.
+    fn holds_idle_memory(&self) -> bool {
+        self.market.holds_idle_memory() || self.catalog.is_some() || self.holds_game_data()
+    }
+
+    /// Drop everything only a running seller needs. The next cycle, or a trade
+    /// made while stopped, loads it again.
+    fn release_idle_memory(&mut self) {
+        self.market.release_idle_memory();
+        self.catalog = None;
+        self.game = GameData::default();
+        platform::trim_process_memory();
+    }
 }
 
 /// What the light watcher saw last. Forgotten while stopped.
@@ -468,7 +493,7 @@ impl Engine {
     pub fn new(wfm: Arc<Wfm>, dir: PathBuf, notify: Box<dyn Fn(Notice) + Send + Sync>) -> Arc<Self> {
         let store = load_store(&dir);
         let lock = open_lock(&dir);
-        let engine = Self { dir, inner: Mutex::new(Inner { store, version: 1, ..Default::default() }), wake: Condvar::new(), save_lock: Mutex::new(0), unsaved: AtomicBool::new(false), wfm, notify, clipboard: Box::new(platform::copy_to_clipboard), _lock: lock };
+        let engine = Self { dir, inner: Mutex::new(Inner { store, version: 1, ..Default::default() }), wake: Condvar::new(), save_lock: Mutex::new(0), unsaved: AtomicBool::new(false), wfm, notify, clipboard: Box::new(platform::copy_to_clipboard), holding_game_data: AtomicBool::new(false), holding_catalog: AtomicBool::new(false), _lock: lock };
         if engine._lock.is_none() {
             engine.lock().error = Some("Program zaten açık. Bu pencereyi kapatıp diğerini kullan.".into());
         }
@@ -668,6 +693,27 @@ impl Engine {
         }
     }
 
+    /// Whether the game data and the item catalog are in memory right now.
+    pub fn memory_flags(&self) -> (bool, bool) {
+        (self.holding_game_data.load(Ordering::Relaxed), self.holding_catalog.load(Ordering::Relaxed))
+    }
+
+    /// Give back spare memory. What the worker owns is freed by the worker, as
+    /// soon as it is done with what it is doing.
+    pub fn trim_memory(&self) {
+        {
+            let mut inner = self.lock();
+            inner.offers.shrink_to_fit();
+            inner.log.shrink_to_fit();
+            inner.events.shrink_to_fit();
+            // One is enough, however often the window is closed during a long cycle.
+            if !inner.events.iter().any(|e| matches!(e, Event::TrimMemory)) {
+                inner.events.push_back(Event::TrimMemory);
+            }
+        }
+        self.wake.notify_all();
+    }
+
     /// Called when the window closes, so nobody whispers to an empty chair.
     pub fn shutdown(&self) {
         let (live, auto) = {
@@ -684,15 +730,19 @@ impl Engine {
     // ── Worker ───────────────────────────────────────────────────────────────
 
     fn work(self: Arc<Self>) {
-        let mut worker = Worker {
+        self.work_with(Worker {
             market: LiveMarket::new(self.wfm.clone()),
             catalog: None,
             game: GameData::default(),
             status: None,
             watch: Watch::default(),
-        };
+        });
+    }
+
+    fn work_with(&self, mut worker: Worker) {
         let mut was_live = false;
         loop {
+            self.report_memory(&worker);
             let (event, mode, due, watch, mission) = {
                 let mut inner = self.lock();
                 loop {
@@ -702,7 +752,7 @@ impl Engine {
                     let due = active && (inner.run_now || timed);
                     let watch = active && worker.watch.next.is_none_or(|t| now >= t);
                     let mission = active && inner.status_due.is_some_and(|t| now >= t);
-                    let idle = !active && worker.market.holds_idle_memory();
+                    let idle = !active && worker.holds_idle_memory();
                     if !inner.events.is_empty() || due || watch || mission || idle || (was_live && inner.mode != Mode::Live) {
                         break (inner.events.pop_front(), inner.mode, due, watch, mission);
                     }
@@ -723,8 +773,11 @@ impl Engine {
             }
             was_live = mode == Mode::Live;
             if mode == Mode::Stopped {
-                worker.market.release_idle_memory();
                 worker.watch = Watch::default();
+                // Not between queued events: each trade would load it all again.
+                if event.is_none() && worker.holds_idle_memory() {
+                    worker.release_idle_memory();
+                }
             }
             if let Some(event) = event {
                 match event {
@@ -732,6 +785,7 @@ impl Engine {
                     Event::Whisper(w) => self.on_whisper(w),
                     Event::Activity(activity) => self.on_activity(activity),
                     Event::Clear => self.on_clear(),
+                    Event::TrimMemory => self.on_trim_memory(&mut worker, mode),
                 }
                 continue;
             }
@@ -748,6 +802,23 @@ impl Engine {
                 self.run_cycle(&mut worker, mode);
             }
         }
+    }
+
+    fn report_memory(&self, worker: &Worker) {
+        self.holding_game_data.store(worker.holds_game_data(), Ordering::Relaxed);
+        self.holding_catalog.store(worker.catalog.is_some(), Ordering::Relaxed);
+    }
+
+    /// A running seller keeps its plan, game data and catalog, and only gives up
+    /// the order books, which the next cycle fetches again.
+    fn on_trim_memory(&self, worker: &mut Worker, mode: Mode) {
+        if mode == Mode::Stopped {
+            worker.release_idle_memory();
+        } else {
+            worker.market.forget_books();
+            platform::trim_process_memory();
+        }
+        self.report_memory(worker);
     }
 
     fn run_cycle(&self, worker: &mut Worker, mode: Mode) {
@@ -815,7 +886,10 @@ impl Engine {
         if !worker.game.is_current(&dir) {
             worker.game = GameData::load(&dir)?;
         }
-        Ok((self.catalog(worker)?, source::load_inventory(&dir)?))
+        let catalog = self.catalog(worker)?;
+        // Now, not after the cycle: fetching the order books can take minutes.
+        self.report_memory(worker);
+        Ok((catalog, source::load_inventory(&dir)?))
     }
 
     fn cycle(&self, worker: &mut Worker, mode: Mode) -> Result<(), String> {

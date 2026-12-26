@@ -7,7 +7,9 @@ import ItemMarketPopup from "./market/ItemMarketPopup";
 import WfmTrading from "./market/WfmTrading";
 import { keepSame } from "./shared/keepSame";
 import { createPollSchedule } from "./shared/pollSchedule";
+import { useIdleEvictor } from "./shared/useIdleEvictor";
 import { useWindowActive } from "./shared/useWindowActive";
+import { useWindowHidden } from "./shared/useWindowHidden";
 import type { InspectedItem } from "./seller/lines";
 import AnalyticsView from "./seller/AnalyticsView";
 import { opportunityCount } from "./seller/insights";
@@ -95,8 +97,17 @@ export default function App() {
   useEffect(() => {
     if (!wantsItems || itemsRequested.current) return;
     itemsRequested.current = true;
-    invoke<WfmItem[]>("fetch_wfm_items").then(setItems).catch(() => { itemsRequested.current = false; });
+    invoke<WfmItem[]>("fetch_wfm_items")
+      // Dropped if the list was let go of in the meantime.
+      .then(list => { if (itemsRequested.current) setItems(list); })
+      .catch(() => { itemsRequested.current = false; });
   }, [wantsItems]);
+  // Let go of only while hidden; the backend reads them back from its disk cache.
+  const windowHidden = useWindowHidden();
+  useIdleEvictor(wantsItems || !windowHidden, windowHidden, () => {
+    itemsRequested.current = false;
+    setItems(prev => (prev.length ? [] : prev));
+  });
 
   useEffect(() => {
     const unlisten = listen(TAURI_EVENTS.LISTINGS_CHANGED, () => setRefreshKey(k => k + 1));
@@ -118,8 +129,11 @@ export default function App() {
   const closeInspected = useCallback(() => setInspected(null), []);
   const reloadListings = useCallback(() => setRefreshKey(k => k + 1), []);
 
-  // The market guide is mounted on its first visit and then keeps its report.
+  // The market guide is mounted on its first visit and keeps its report until it
+  // has been out of use for a while.
   const [intelOpened, setIntelOpened] = useState(false);
+  useIdleEvictor(page === "intel" || !intelOpened, windowHidden, () => setIntelOpened(false));
+  const trimUiMemory = useCallback(() => { if (page !== "intel") setIntelOpened(false); }, [page]);
 
   const open = (next: Page) => {
     setPage(next);
@@ -175,7 +189,7 @@ export default function App() {
       </header>
       <main className="min-h-0 flex-1">
         <div className={page === "seller" ? "h-full" : "hidden"}>
-          {state && <SellerView state={state} onChanged={refresh} onInspect={setInspected} />}
+          {state && <SellerView state={state} onChanged={refresh} onInspect={setInspected} onTrimUiMemory={trimUiMemory} />}
         </div>
         {page === "opportunities" && state && (
           <OpportunitiesView plan={state.plan} managed={state.managed} mode={state.mode} busy={state.busy} error={state.error}

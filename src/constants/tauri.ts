@@ -14,4 +14,5 @@ export const TAURI_EVENTS = {
   OFFER_RECEIVED: "offer-received",
   WATCHLIST_ALERT: "watchlist-alert",
   WATCHLIST_UPDATED: "watchlist-updated",
+  WINDOW_HIDDEN: "window-hidden",
 } as const;

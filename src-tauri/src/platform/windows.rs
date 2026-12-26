@@ -192,6 +192,41 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     }
 }
 
+// ── Own Memory ─────────────────────────────────────────────────────────────────
+
+/// Hand this process's resident pages back to Windows; those still needed fault
+/// back in when touched. Only ever the current process, never another one.
+pub fn trim_process_memory() -> bool {
+    use windows_sys::Win32::System::{
+        Memory::SetProcessWorkingSetSizeEx, ProcessStatus::K32EmptyWorkingSet, Threading::GetCurrentProcess,
+    };
+    // SAFETY: the pseudo handle of the current process is always valid and needs
+    // no closing. Both limits at the maximum mean "trim now, set no limit".
+    unsafe {
+        let process = GetCurrentProcess();
+        let resized = SetProcessWorkingSetSizeEx(process, usize::MAX, usize::MAX, 0) != 0;
+        let emptied = K32EmptyWorkingSet(process) != 0;
+        resized || emptied
+    }
+}
+
+/// Working set of this process.
+pub fn memory_usage_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: the struct is plain numbers, so zeroes are valid, and the API writes
+    // at most `size` bytes of it. The pseudo handle is always valid.
+    unsafe {
+        let mut counters: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        counters.cb = size;
+        let ok = K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) != 0;
+        ok.then_some(counters.WorkingSetSize as u64)
+    }
+}
+
 // ── File Identity ──────────────────────────────────────────────────────────────
 
 /// Identity of an open file: volume serial plus file index. Two launches write

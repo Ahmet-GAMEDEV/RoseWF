@@ -731,6 +731,14 @@ fn offline_worker() -> Worker {
     }
 }
 
+/// An offline worker holding all three kinds of memory a stopped seller gives up.
+fn loaded_worker() -> Worker {
+    let mut worker = offline_worker();
+    worker.game.recipes.insert("part".into(), vec![]);
+    worker.market.cache_book("part", Default::default());
+    worker
+}
+
 #[test]
 fn an_item_for_item_trade_counts_but_is_no_sale() {
     let rig = Rig::new("swap", "old");
@@ -1250,4 +1258,75 @@ fn the_snapshot_summarizes_more_sales_than_it_lists() {
     assert_eq!((snapshot.sales_summary.total_count, snapshot.sales_summary.total_plat), (60, 120));
     // The export reads them all.
     assert_eq!(rig.engine.all_sales().len(), 60);
+}
+
+// ── Memory ───────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_worker_releases_everything_it_can_load_again() {
+    let mut worker = loaded_worker();
+    worker.release_idle_memory();
+    assert!(!worker.holds_idle_memory());
+    assert!(worker.catalog.is_none() && worker.game.recipes.is_empty());
+    assert_eq!(worker.market.cached_books(), 0);
+
+    // Each kind counts on its own.
+    let empty = || Worker { catalog: None, ..offline_worker() };
+    assert!(!empty().holds_idle_memory());
+    assert!(offline_worker().holds_idle_memory());
+    let mut game = empty();
+    game.game.recipes.insert("part".into(), vec![]);
+    assert!(game.holds_idle_memory());
+    let mut market = empty();
+    market.market.cache_book("part", Default::default());
+    assert!(market.holds_idle_memory());
+}
+
+#[test]
+fn a_stopped_seller_frees_its_memory_without_being_asked() {
+    let rig = Rig::new("idle-memory", "good");
+    rig.engine.set_mode(Mode::Stopped).unwrap();
+    let worker = loaded_worker();
+    rig.engine.report_memory(&worker);
+    assert_eq!(rig.engine.memory_flags(), (true, true));
+    let engine = rig.engine.clone();
+    std::thread::spawn(move || engine.work_with(worker));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rig.engine.memory_flags() != (false, false) {
+        assert!(Instant::now() < deadline, "still holding {:?}", rig.engine.memory_flags());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn trimming_a_live_seller_keeps_what_it_works_with() {
+    let rig = Rig::new("trim-live", "old");
+    rig.apply(vec![line("part", None, 10, 1)]).unwrap();
+    rig.engine.lock().set_plan(Arc::new(plan(vec![line("part", None, 10, 1)])));
+    rig.engine.lock().events.push_back(Event::Activity(GameActivity::InMission));
+    let before = rig.engine.snapshot();
+    let writes = rig.writes();
+
+    rig.engine.trim_memory();
+    rig.engine.trim_memory();
+    {
+        let inner = rig.engine.lock();
+        // The waiting event is still first, and one trim is queued, not two.
+        assert_eq!(inner.events.len(), 2);
+        assert!(matches!(inner.events[0], Event::Activity(GameActivity::InMission)));
+        assert!(matches!(inner.events[1], Event::TrimMemory));
+    }
+    let mut worker = loaded_worker();
+    rig.engine.on_trim_memory(&mut worker, Mode::Live);
+    assert_eq!(worker.market.cached_books(), 0);
+    assert_eq!(rig.engine.memory_flags(), (true, true));
+
+    let after = rig.engine.snapshot();
+    assert_eq!((after.mode, after.version, after.managed.len()), (Mode::Live, before.version, 1));
+    assert!(after.plan.is_some());
+    assert_eq!(after.log.len(), before.log.len());
+    assert_eq!(rig.writes(), writes, "nothing was sent to the site");
+
+    rig.engine.on_trim_memory(&mut worker, Mode::Stopped);
+    assert_eq!(rig.engine.memory_flags(), (false, false));
 }

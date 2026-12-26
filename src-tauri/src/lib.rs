@@ -118,6 +118,40 @@ fn seller_dismiss_offer(state: State<AppState>, id: u64) {
     state.engine.dismiss_offer(id);
 }
 
+// ─── Memory commands ──────────────────────────────────────────────────────────
+
+/// Memory of this process alone; WebView2 draws the window in its own processes.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryInfo {
+    rss_bytes: Option<u64>,
+    mode: Mode,
+    holding_game_data: bool,
+    holding_catalog: bool,
+}
+
+fn memory_info(engine: &Engine) -> MemoryInfo {
+    let (holding_game_data, holding_catalog) = engine.memory_flags();
+    MemoryInfo { rss_bytes: platform::memory_usage_bytes(), mode: engine.mode(), holding_game_data, holding_catalog }
+}
+
+#[tauri::command]
+fn app_memory_info(state: State<AppState>) -> MemoryInfo {
+    memory_info(&state.engine)
+}
+
+#[tauri::command]
+fn app_trim_memory(app: tauri::AppHandle, state: State<AppState>) -> MemoryInfo {
+    state.engine.trim_memory();
+    if let Some(window) = app.get_webview_window("main") {
+        if !window.is_visible().unwrap_or(true) {
+            set_webview_low_memory(&window, true);
+        }
+    }
+    platform::trim_process_memory();
+    memory_info(&state.engine)
+}
+
 // ─── Price watch commands ─────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -449,6 +483,8 @@ pub fn run() {
             seller_dismiss_offer,
             seller_all_sales,
             seller_test_notification,
+            app_memory_info,
+            app_trim_memory,
             watchlist_list,
             watchlist_add,
             watchlist_update,
@@ -493,6 +529,9 @@ pub fn run() {
                     if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
                         set_webview_low_memory(&webview, true);
                     }
+                    let _ = window.app_handle().emit("window-hidden", ());
+                    window.state::<AppState>().engine.trim_memory();
+                    platform::trim_process_memory();
                 }
             }
             tauri::WindowEvent::Destroyed => {
