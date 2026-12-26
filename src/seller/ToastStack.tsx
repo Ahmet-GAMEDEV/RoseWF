@@ -72,7 +72,9 @@ function TradeBody({ trade }: { trade: TradeCompleted }) {
   return (
     <>
       <div className={`font-bold ${trade.platinum >= 0 ? "text-price-platinum" : "text-danger"}`}>{signed(trade.platinum)}</div>
-      {trade.items.length > 0 && <p className="break-words">Verdiğin: {trade.items.join(", ")}</p>}
+      {trade.items.length > 0 && (
+        <p className="break-words">{trade.platinum < 0 ? "Aldığın" : "Verdiğin"}: {trade.items.join(", ")}</p>
+      )}
       {trade.thankYou && (
         <div><CopyButton label="Teşekkür kopyala" text={trade.thankYou} /></div>
       )}

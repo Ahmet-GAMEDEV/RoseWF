@@ -103,8 +103,8 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
   - `relics.run` `mod_rank=0` vs `max_rank` farkından 1000 Endo başına en yüksek platin getiren modlar, Arcane R0×21 vs R5 arbitrajı ve 10 Loid 200 Vosfor paketi (geometrik geri dönüşüm dahil) EV analizi.
 - [ ] **P8. [Öncelik #1] Otomatik Alım Emri Piyasa Yapıcısı (`Auto-Buyer / Spread Flipper`):**
   - Çift yönlü tam otomatik Market Maker: sıkı bütçe/slot/düşen-bıçak/tavan korumasıyla likit makaslı eşyalara WTB açma, manuel WTB dokunulmazlığı, Deneme modu ve `P5` ile kapalı döngü alım→satış otomasyonu.
-- [ ] **P9. [Öncelik #2] FIFO Al-Sat Kâr/Zarar (P&L) Defteri, Oturum `p/Saat` & Portföy Likidite Analitiği:**
-  - `engine.rs` alım kayıt düzeltmesi (`received_items`), FIFO lot eşleştirme (gerçekleşen kâr, ROI %, açık maliyet lotları), oturum `p/saat` ve portföy likidite dağılımı.
+- [x] **P9. [Öncelik #2] FIFO Al-Sat Kâr/Zarar (P&L) Defteri, Oturum `p/Saat` & Portföy Likidite Analitiği:**
+  - *Tamamlandı:* `engine.rs` alım (`purchase`) takaslarında `received_items` kayıt düzeltmesi (+1 Rust testi) ve `ToastStack` `"Aldığın"` etiketi, saf `fifoLedger.ts` (FIFO kısmi lot eşleştirme, ağırlıklı ROI %, açık alım lotları, çoklu paket atlama, oturum `p/saat`, 3 kovalı portföy likiditesi + anında alıcı nakdi) ve `AnalyticsView.tsx` yeni panelleri eklendi; 353 test (266 Rust + 87 frontend), Linux & Windows clippy 0 uyarı.
 
 
 

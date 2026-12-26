@@ -546,6 +546,26 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`72` modül, `378.82 kB` JS / `114.98 kB` gzip)
 
+---
+
+### [Product Director P9 · Öncelik #2] FIFO Al-Sat Kâr/Zarar (P&L) Defteri, Oturum `p/Saat` & Portföy Likidite Analitiği
+- **Durum:** Tamamlandı
+- **Commit:** `feat(analytics): add FIFO flip P&L ledger, session plat/hour, portfolio liquidity, and purchase item tracking` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Backend Alım Kaydı Düzeltmesi (`src-tauri/src/seller/engine.rs`, `engine_tests.rs`, `ToastStack.tsx`):**
+     - `on_trade` içinde `trade_type == "purchase" && offered_items.is_empty()` olduğunda artık `received_items` kaydediliyor; böylece alım takasları FIFO defterinde, CSV dışa aktarmada ve bildirimlerde (`"Aldığın:"`) gerçek eşya adıyla görünür.
+  2. **Saf Analitik Motoru (`src/seller/fifoLedger.ts`, `fifoLedger.test.ts`):**
+     - `buildFifoLedger()`: Tek eşya türlü alım/satımları FIFO sırasıyla (kısmi lot bölünmesi dahil) eşleştirir; ağırlıklı ortalama ROI %, kârlı flip oranı, adet ağırlıklı bekleme süresi, açık maliyet lotları ve dürüst paket atlama (`skippedBundles`) sayacı üretir.
+     - `computeSessionStats()` (5 dk sonrası net `p/saat`) ve `computePortfolioLiquidity()` (`Hızlı Nakit ≥35/hf`, `Orta 10–34/hf`, `Yavaş <10/hf` + anında alıcı nakdi).
+  3. **UI (`src/seller/AnalyticsView.tsx`):**
+     - Oturum şeridi, 3 renkli **Portföy Likidite Dağılımı** stacked barı ve 4 KPI + 2 sekmeli (`Eşleşen Flipler` / `Açık Alım Lotları`) **FIFO Al-Sat Kâr/Zarar Defteri** eklendi.
+- **Doğrulama çıktıları:**
+  - `npm test` → **87 passed, 0 failed** (+13 yeni `fifoLedger` testi)
+  - `cargo test` → **266 passed, 0 failed** (+1 yeni Rust testi; **toplam 353 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`73` modül, `388.78 kB` JS / `118.30 kB` gzip)
+
+
 
 
 

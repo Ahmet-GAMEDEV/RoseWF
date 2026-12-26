@@ -1330,3 +1330,16 @@ fn trimming_a_live_seller_keeps_what_it_works_with() {
     rig.engine.on_trim_memory(&mut worker, Mode::Stopped);
     assert_eq!(rig.engine.memory_flags(), (false, false));
 }
+
+#[test]
+fn a_purchase_records_received_items_for_fifo_ledger() {
+    let rig = Rig::new("purchase-items", "old");
+    let mut bought = trade("purchase", &[], 60, 0);
+    bought.received_items = vec![("Arcane Energize".into(), 2)];
+    rig.engine.on_trade(&mut offline_worker(), bought, Mode::Trial);
+    let saved = rig.engine.all_sales();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].platinum, -60);
+    assert_eq!(saved[0].items, vec!["Arcane Energize ×2"]);
+}
+

@@ -1,13 +1,30 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useWindowActive } from "../shared/useWindowActive";
 import { Empty, Kpi, Panel } from "./cards";
 import { downloadCsv, planToCsv, salesToCsv } from "./exportCsv";
-import { BTN } from "./tableTools";
+import { buildFifoLedger, computePortfolioLiquidity, computeSessionStats, type MatchedFlip, type OpenLot } from "./fifoLedger";
+import { BTN, NUM, TH } from "./tableTools";
 import { planLines } from "./insights";
 import { KINDS, lineValue, signed, totalValue } from "./lines";
 import type { DailyStat, Plan, Sale, SalesSummary, SellLine, TopSoldItem } from "./types";
 
+/** App.tsx imports this module at launch, so the session starts with the app. */
+const SESSION_START = Date.now();
+
 const tone = (platinum: number) => (platinum >= 0 ? "text-price-platinum" : "text-danger");
+
+/** Unit costs can be fractions; one decimal is plenty. */
+const round1 = (n: number) => Math.round(n * 10) / 10;
+const signedPlat = (platinum: number) => signed(round1(platinum));
+const percentText = (n: number) => {
+  const whole = Math.round(n);
+  return `${whole < 0 ? "-" : ""}%${Math.abs(whole)}`;
+};
+const holdText = (hours: number) =>
+  hours < 1 ? `${Math.round(hours * 60)} dk` : hours < 48 ? `${round1(hours)} sa` : `${round1(hours / 24)} gün`;
+const dateText = (iso: string) => new Date(iso).toLocaleDateString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric" });
+const timeText = (iso: string) => new Date(iso).toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "short" });
 
 /** The series is in UTC days, so it is formatted in UTC too. */
 const dayName = (date: string, month: "2-digit" | "long") =>
@@ -146,8 +163,172 @@ function TradeSummary({ summary: s }: { summary: SalesSummary }) {
   );
 }
 
+/** The clock runs here alone, so that a new minute redraws one line and not the tables. */
+function SessionStrip({ sales }: { sales: Sale[] }) {
+  const active = useWindowActive();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    setNow(Date.now());
+    if (!active) return;
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [active, sales]);
+  const session = useMemo(() => computeSessionStats(sales, SESSION_START, now), [sales, now]);
+  return (
+    <p className="text-12 text-muted tabular-nums" title="Uygulama açıldığından beri. Saatlik hız, ilk 5 dakikadan sonra ve en az bir takasla hesaplanır.">
+      Bu oturum: <strong className={tone(session.netPlat)}>{signed(session.netPlat)}</strong> · {session.tradeCount} takas
+      {session.platPerHour !== null && <> · <strong className={tone(session.platPerHour)}>~{Math.round(session.platPerHour)}p/saat</strong></>}
+    </p>
+  );
+}
+
+function Liquidity({ plan }: { plan: Plan | null }) {
+  const l = useMemo(() => computePortfolioLiquidity(plan), [plan]);
+  if (l.totalPlat === 0) return <Empty>{plan ? "Planda satılacak eşya yok." : "Plan hazır olunca dağılım burada görünür."}</Empty>;
+  const tiers = [
+    { label: "Hızlı Nakit", rule: "haftada 35+ satış", plat: l.fastPlat, count: l.fastCount, pct: l.fastPct, bar: "bg-void-teal", text: "text-void-teal" },
+    { label: "Orta", rule: "haftada 10–35 satış", plat: l.mediumPlat, count: l.mediumCount, pct: l.mediumPct, bar: "bg-orokin", text: "text-orokin" },
+    { label: "Yavaş", rule: "haftada 10'dan az satış", plat: l.slowPlat, count: l.slowCount, pct: l.slowPct, bar: "bg-muted", text: "text-muted" },
+  ];
+  return (
+    <div className="flex flex-col gap-3 tabular-nums">
+      <div className="flex h-3 overflow-hidden rounded-3 bg-white/6" role="img"
+        aria-label={tiers.map(t => `${t.label} ${percentText(t.pct)}`).join(", ")}>
+        {tiers.map(t => t.plat > 0 && (
+          <div key={t.label} className={t.bar} style={{ width: `${t.pct}%` }} title={`${t.label}: ${t.plat}p · ${percentText(t.pct)}`} />
+        ))}
+      </div>
+      <ul className="grid gap-2 sm:grid-cols-3">
+        {tiers.map(t => (
+          <li key={t.label} className="min-w-0 text-12">
+            <div className={`flex items-center gap-1.5 font-semibold ${t.text}`}>
+              <span className={`size-2 shrink-0 rounded-full ${t.bar}`} aria-hidden="true" />{t.label}
+            </div>
+            <div><span className="text-price-platinum">{t.plat}p</span> <span className="text-muted">· {percentText(t.pct)} · {t.count} kalem</span></div>
+            <div className="text-11 text-muted">{t.rule}</div>
+          </li>
+        ))}
+      </ul>
+      <div>
+        <span className="orokin-badge text-void-teal" title="Bekleyen her alıcıya, alıcının fiyatından birer kopya satarsan">
+          Anında alıcıya nakit: {l.instantBuyerPlat}p
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function Stat({ label, value, note, tone: color = "text-foreground", title }: {
+  label: string; value: string; note?: string; tone?: string; title?: string;
+}) {
+  return (
+    <div className="min-w-0 rounded-6 border border-border bg-white/4 px-2.5 py-2" title={title}>
+      <div className="text-11 text-muted">{label}</div>
+      <div className={`truncate text-16 font-bold tabular-nums ${color}`}>{value}</div>
+      {note && <div className="truncate text-11 text-muted">{note}</div>}
+    </div>
+  );
+}
+
+const TD = "px-2 py-1";
+const Head = ({ columns }: { columns: string[] }) => (
+  <thead><tr>{columns.map((c, i) => <th key={c} className={`${TH} ${i ? NUM : ""}`}>{c}</th>)}</tr></thead>
+);
+
+const FlipTable = ({ flips }: { flips: MatchedFlip[] }) => (
+  <table className="w-full min-w-150 text-12">
+    <Head columns={["Eşya", "Adet", "Alış", "Satış", "Net Kâr", "ROI", "Bekleme"]} />
+    <tbody>
+      {flips.map((f, i) => (
+        <tr key={i} className="border-b border-border/40" title={`Alış: ${timeText(f.boughtAt)} · Satış: ${timeText(f.soldAt)}`}>
+          <td className={`${TD} font-semibold`}>{f.item}</td>
+          <td className={`${TD} ${NUM}`}>{f.qty}</td>
+          <td className={`${TD} ${NUM}`}>{round1(f.buyTotal)}p</td>
+          <td className={`${TD} ${NUM}`}>{round1(f.sellTotal)}p</td>
+          <td className={`${TD} ${NUM} font-semibold ${tone(f.netProfit)}`}>{signedPlat(f.netProfit)}</td>
+          <td className={`${TD} ${NUM} ${tone(f.netProfit)}`}>{percentText(f.roiPct)}</td>
+          <td className={`${TD} ${NUM} text-muted`}>{holdText(f.holdHours)}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+);
+
+const LotTable = ({ lots }: { lots: OpenLot[] }) => (
+  <table className="w-full min-w-120 text-12">
+    <Head columns={["Eşya", "Adet", "Birim Maliyet", "Toplam Maliyet", "Tarih"]} />
+    <tbody>
+      {lots.map((l, i) => (
+        <tr key={i} className="border-b border-border/40">
+          <td className={`${TD} font-semibold`}>{l.item}</td>
+          <td className={`${TD} ${NUM}`}>{l.qty}</td>
+          <td className={`${TD} ${NUM}`}>{round1(l.unitCost)}p</td>
+          <td className={`${TD} ${NUM} text-price-platinum`}>{round1(l.totalCost)}p</td>
+          <td className={`${TD} ${NUM} text-muted`} title={timeText(l.boughtAt)}>{dateText(l.boughtAt)}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+);
+
+function FlipLedger({ sales }: { sales: Sale[] }) {
+  const ledger = useMemo(() => buildFifoLedger(sales), [sales]);
+  const [tab, setTab] = useState<"flips" | "lots">("flips");
+  const { flips, openLots } = ledger;
+  const skipped = ledger.skippedBundles > 0 && (
+    <p className="mt-2 text-11 text-muted">
+      {ledger.skippedBundles} platinli takas hesaba katılmadı: paket takaslarda ve eşyası kayıtlı olmayanlarda eşya başına fiyat bilinemez.
+    </p>
+  );
+  if (flips.length === 0 && openLots.length === 0) {
+    return <><Empty>Aynı eşyayı alıp sattığında FIFO net kârın burada otomatik hesaplanır.</Empty>{skipped}</>;
+  }
+  const tabs = [["flips", `Eşleşen Flipler (${flips.length})`], ["lots", `Açık Alım Lotları (${openLots.length})`]] as const;
+  const some = flips.length > 0;
+  return (
+    <>
+      <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+        <Stat label="Gerçekleşen Net Flip Kârı" value={some ? signedPlat(ledger.realizedProfit) : "–"} tone={some ? tone(ledger.realizedProfit) : undefined}
+          note={some ? `${round1(ledger.totalCost)}p alış → ${round1(ledger.totalRevenue)}p satış` : "Henüz eşleşme yok"} />
+        <Stat label="Ortalama ROI" value={some ? percentText(ledger.avgRoiPct) : "–"} tone={some ? tone(ledger.avgRoiPct) : undefined}
+          note={some ? `Ortalama bekleme ${holdText(ledger.avgHoldHours)}` : undefined} title="Toplam kâr / toplam alış maliyeti" />
+        <Stat label="Kârlı Flip Oranı" value={some ? percentText(ledger.winRatePct) : "–"}
+          note={some ? `${ledger.winCount} kârlı · ${ledger.lossCount} zararlı` : undefined} />
+        <Stat label="Açık Alım Maliyeti" value={`${round1(ledger.openCostTotal)}p`} tone="text-orokin-bright"
+          note={`${openLots.length} lot satılmayı bekliyor`} title="Alınıp henüz satılmamış kopyaların maliyeti" />
+      </div>
+      <div className="mt-3 flex flex-wrap gap-1 border-b border-border" role="tablist" aria-label="Flip defteri">
+        {tabs.map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+            className={`cursor-pointer border-b-2 px-2.5 py-1.5 text-12 font-semibold ${tab === id ? "border-orokin text-orokin-bright" : "border-transparent text-muted hover:text-foreground"}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="max-h-80 overflow-auto" role="tabpanel">
+        {tab === "flips"
+          ? some ? <FlipTable flips={flips} /> : <Empty>Aldığın bir eşyayı sattığında eşleşme burada görünür.</Empty>
+          : openLots.length > 0 ? <LotTable lots={openLots} /> : <Empty>Satılmayı bekleyen alımın yok.</Empty>}
+      </div>
+      {skipped}
+    </>
+  );
+}
+
 function AnalyticsView({ plan, salesSummary: s }: { plan: Plan | null; salesSummary: SalesSummary }) {
   const lines = useMemo(() => planLines(plan), [plan]);
+  const [sales, setSales] = useState<Sale[] | null>(null);
+  const [salesError, setSalesError] = useState<string | null>(null);
+  // `s` only changes identity when its numbers do (App's keepSame). Its totalCount
+  // alone is not enough: that stops at the 1000 trades the backend keeps.
+  useEffect(() => {
+    let current = true;
+    invoke<Sale[]>("seller_all_sales").then(
+      all => { if (current) { setSales(all); setSalesError(null); } },
+      e => { if (current) setSalesError(String(e)); },
+    );
+    return () => { current = false; };
+  }, [s]);
   const [exportError, setExportError] = useState<string | null>(null);
   const exportSales = () => {
     setExportError(null);
@@ -163,7 +344,10 @@ function AnalyticsView({ plan, salesSummary: s }: { plan: Plan | null; salesSumm
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-        <TradeSummary summary={s} />
+        <div className="flex flex-col gap-0.5">
+          {sales && <SessionStrip sales={sales} />}
+          <TradeSummary summary={s} />
+        </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={BTN} disabled={s.totalCount === 0} onClick={exportSales}>Takasları CSV indir</button>
           <button type="button" className={BTN} disabled={lines.length === 0}
@@ -197,6 +381,15 @@ function AnalyticsView({ plan, salesSummary: s }: { plan: Plan | null; salesSumm
             </tbody>
           </table>
         </details>
+      </Panel>
+
+      <Panel title="FIFO Al-Sat Kâr/Zarar Defteri (Flip P&L)" hint="Her satış, aynı eşyanın en eski alımıyla eşleşir" className="shrink-0">
+        {salesError && <p className="mb-2 text-12 text-danger" role="alert">Takas geçmişi alınamadı: {salesError}</p>}
+        {sales ? <FlipLedger sales={sales} /> : !salesError && <Empty>Takas geçmişi yükleniyor…</Empty>}
+      </Panel>
+
+      <Panel title="Portföy Likidite Dağılımı" hint="Satılacak + sırada, haftalık satış hızına göre" className="shrink-0">
+        <Liquidity plan={plan} />
       </Panel>
 
       <div className="grid shrink-0 gap-3 md:grid-cols-2">

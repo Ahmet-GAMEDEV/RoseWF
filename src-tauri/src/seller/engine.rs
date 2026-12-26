@@ -1268,10 +1268,15 @@ impl Engine {
     }
 
     fn on_trade(&self, worker: &mut Worker, trade: ParsedTrade, mode: Mode) {
+        let recorded_items = if trade.trade_type == "purchase" && trade.offered_items.is_empty() {
+            &trade.received_items
+        } else {
+            &trade.offered_items
+        };
         let mut sale = Sale {
             at: Utc::now(),
             player: trade.with_player.clone(),
-            items: trade.offered_items.iter().map(|(n, q)| if *q > 1 { format!("{n} ×{q}") } else { n.clone() }).collect(),
+            items: recorded_items.iter().map(|(n, q)| if *q > 1 { format!("{n} ×{q}") } else { n.clone() }).collect(),
             platinum: trade.received_plat - trade.offered_plat,
             thank_you: None,
         };
