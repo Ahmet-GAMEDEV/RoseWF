@@ -2,10 +2,14 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
-import type { BuyConfig, BuyLine, DucatLine, KeepLine, Managed, Mode, Sale, SalesSummary, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
+import { useWindowActive } from "../shared/useWindowActive";
+import type { BuyConfig, BuyLine, DucatLine, KeepLine, Managed, Mode, Offer, OfferStage, Sale, SalesSummary, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
 import { busyWhisper, buyerWhisper, detail, inviteWhisper, ItemName, KINDS, signed, STRATEGIES, totalValue, TrendBadge, type InspectedItem } from "./lines";
 import SellerSettings from "./SellerSettings";
 import { BTN, CopyButton, NUM, PLAIN_VIEW, SortHeader, TH, Toolbar, useRows, type Columns, type View } from "./tableTools";
+import {
+  formatOfferAge, groupOffersByBuyer, nextActionableOffer, OFFER_STAGE_LABEL, offerStage, queueStats,
+} from "./whisperQueue";
 
 const MODES: { id: Mode; label: string; hint: string; active: string }[] = [
   { id: "stopped", label: "Durdur", hint: "Hiçbir şey yapmaz. Açık ilanlar yerinde kalır.", active: "bg-white/12 text-foreground" },
@@ -161,6 +165,133 @@ function BuyPanel({ lines, managed, config, onInspect }: {
   );
 }
 
+const STAGE_TONE: Record<OfferStage, string> = {
+  new: "text-orokin-bright",
+  invited: "text-void-teal",
+  busy: "text-info",
+  countered: "text-warning",
+  done: "text-muted",
+};
+
+const URGENCY_TONE = {
+  fresh: "text-muted",
+  warn: "text-warning",
+  stale: "text-danger font-bold",
+};
+
+/** Smart whisper queue: groups multi-item buyers, tracks wait urgency and stages. */
+function WhisperQueuePanel({ offers, onStage, onDismiss, onNextInvite }: {
+  offers: Offer[];
+  onStage: (id: number, stage: OfferStage) => void;
+  onDismiss: (id: number) => void;
+  onNextInvite: () => void;
+}) {
+  const windowActive = useWindowActive();
+  const hasPending = offers.some(o => offerStage(o) !== "done");
+  const [nowMs, setNowMs] = useState(Date.now);
+  useEffect(() => {
+    if (!windowActive || !hasPending) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [windowActive, hasPending]);
+
+  const groups = useMemo(() => groupOffersByBuyer(offers, nowMs), [offers, nowMs]);
+  const stats = useMemo(() => queueStats(offers, nowMs), [offers, nowMs]);
+  const nextUp = useMemo(() => nextActionableOffer(offers), [offers]);
+
+  const copyAndStage = (text: string, ids: number[], stage: OfferStage) => {
+    navigator.clipboard.writeText(text).catch(() => {});
+    for (const id of ids) onStage(id, stage);
+  };
+
+  return (
+    <section className="orokin-card p-3" aria-label="Alıcı fısıltı kuyruğu">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <h2 className="text-13 font-bold text-orokin-bright">Alıcı Kuyruğu</h2>
+        <span className="orokin-badge text-foreground">{stats.pending} bekleyen · {stats.pendingPlat}p</span>
+        {stats.invited > 0 && <span className="orokin-badge text-void-teal">{stats.invited} davetli</span>}
+        {stats.stale > 0 && <span className="orokin-badge text-danger">{stats.stale} geciken (&gt;4 dk)</span>}
+        {nextUp && (
+          <button type="button" onClick={onNextInvite}
+            title={`En uzun bekleyen kabul edilebilir alıcıya /invite kopyala (${nextUp.from})`}
+            className="ml-auto cursor-pointer rounded-6 border border-void-teal/60 bg-void-teal/15 px-2.5 py-1 text-11 font-bold text-void-teal hover:bg-void-teal/25">
+            Sıradakini davet et (/invite {nextUp.from})
+          </button>
+        )}
+      </div>
+      <ul className="flex max-h-56 flex-col gap-2 overflow-y-auto">
+        {groups.map(group => {
+          const pendingIds = group.offers.filter(o => offerStage(o) !== "done").map(o => o.id);
+          return (
+            <li key={group.player}
+              className={`rounded-6 border p-2 text-12 ${group.allDone ? "border-border/40 opacity-65" : group.urgency === "stale" ? "border-danger/50 bg-danger/5" : "border-border/70 bg-background/40"}`}>
+              <div className="mb-1 flex flex-wrap items-center gap-2">
+                <span className="font-bold text-orokin-bright">{group.player}</span>
+                <span className="orokin-badge text-price-platinum">{group.bundleSummary}</span>
+                {!group.allDone && (
+                  <span className={`text-11 tabular-nums ${URGENCY_TONE[group.urgency]}`}>
+                    bekliyor: {formatOfferAge(group.maxAgeSec)}
+                  </span>
+                )}
+                {group.offers.length > 1 && !group.allDone && (
+                  <button type="button" className={`${BTN} ml-auto`}
+                    onClick={() => copyAndStage(group.bundleInvite, pendingIds, "invited")}>
+                    Toplu /invite ({group.pendingCount})
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-col gap-1">
+                {group.offers.map(o => {
+                  const stage = offerStage(o);
+                  return (
+                    <div key={o.id} className="flex flex-wrap items-center gap-1.5 border-t border-border/30 pt-1 first:border-t-0 first:pt-0">
+                      <span className="text-11 text-muted">{time(o.at)}</span>
+                      <span className={`orokin-badge ${STAGE_TONE[stage]}`}>{OFFER_STAGE_LABEL[stage]}</span>
+                      <span className="font-semibold">{o.item}</span>
+                      <span className="font-bold text-price-platinum">{o.price}p</span>
+                      {o.listedPrice != null && o.diffPct != null && (
+                        <span className={`orokin-badge ${o.diffPct < 0 ? "text-warning" : "text-success"}`}>
+                          ilan {o.listedPrice}p · {o.diffPct > 0 ? "+" : ""}{o.diffPct}%
+                        </span>
+                      )}
+                      <TrendBadge line={o} />
+                      <span className={`flex-1 ${o.accept ? "text-success" : "text-warning"}`}>{o.verdict}</span>
+                      <button type="button" className={BTN}
+                        onClick={() => copyAndStage(inviteWhisper(o.from), [o.id], "invited")}>
+                        Davet
+                      </button>
+                      <CopyButton label="Cevap" text={o.reply} />
+                      <button type="button" className={BTN} title="Görevdeyim mesajını kopyala ve işaretle"
+                        onClick={() => copyAndStage(busyWhisper(o.from), [o.id], "busy")}>
+                        2 dk
+                      </button>
+                      {o.counterReply && (
+                        <button type="button" className={`${BTN} border-warning/60 text-warning`}
+                          title="Karşı teklif fısıltısını kopyala ve işaretle"
+                          onClick={() => copyAndStage(o.counterReply!, [o.id], "countered")}>
+                          Karşı teklif
+                        </button>
+                      )}
+                      {stage !== "done" && (
+                        <button type="button" className={BTN} title="Tamamlandı işaretle"
+                          onClick={() => onStage(o.id, "done")}>
+                          Bitti
+                        </button>
+                      )}
+                      <button type="button" className={BTN} onClick={() => onDismiss(o.id)}>Kapat</button>
+                    </div>
+                  );
+                })}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 function Table({ head, children, empty }: { head: ReactNode; children: ReactNode[]; empty: string }) {
   if (children.length === 0) return <p className="p-6 text-center text-muted">{empty}</p>;
   return (
@@ -177,7 +308,6 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
   const [tab, setTab] = useState<Tab>("sell");
   const [confirming, setConfirming] = useState<"live" | "clear" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState<number | null>(null);
   const { plan, config } = state;
   const [lastTrade, setLastTrade] = useState<(TradeCompleted & { thankYou: string }) | null>(null);
   const [thankYouCopy, setThankYouCopy] = useState<"copied" | "failed" | null>(null);
@@ -384,32 +514,12 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
       )}
 
       {state.offers.length > 0 && (
-        <section className="orokin-card p-3">
-          <h2 className="mb-2 text-13 font-bold text-orokin-bright">Alıcılar</h2>
-          <ul className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
-            {state.offers.map(o => (
-              <li key={o.id} className="flex flex-wrap items-center gap-2 text-12">
-                <span className="text-muted">{time(o.at)}</span>
-                <span className="font-semibold">{o.from}</span>
-                <span>{o.item}, {o.price}p</span>
-                {o.listedPrice != null && o.diffPct != null && (
-                  <span className={`orokin-badge ${o.diffPct < 0 ? "text-warning" : "text-success"}`}>
-                    ilan {o.listedPrice}p · {o.diffPct > 0 ? "+" : ""}{o.diffPct}%
-                  </span>
-                )}
-                <TrendBadge line={o} />
-                <span className={`flex-1 ${o.accept ? "text-success" : "text-warning"}`}>{o.verdict}</span>
-                <CopyButton label="Davet kopyala" text={inviteWhisper(o.from)} />
-                <button className={BTN} onClick={() => navigator.clipboard.writeText(o.reply).then(() => {
-                  setCopied(o.id);
-                  setTimeout(() => setCopied(null), 1500);
-                })}>{copied === o.id ? "Kopyalandı" : "Cevabı kopyala"}</button>
-                <CopyButton label="2 dk" title="Görevdeyim mesajını kopyala" text={busyWhisper(o.from)} />
-                <button className={BTN} onClick={() => run("seller_dismiss_offer", { id: o.id })}>Kapat</button>
-              </li>
-            ))}
-          </ul>
-        </section>
+        <WhisperQueuePanel
+          offers={state.offers}
+          onStage={(id, stage) => run("seller_set_offer_stage", { id, stage })}
+          onDismiss={id => run("seller_dismiss_offer", { id })}
+          onNextInvite={() => run("seller_copy_next_invite")}
+        />
       )}
 
       {(config.autoBuy.enabled || buys.length > 0 || state.managedBuys.length > 0) && (

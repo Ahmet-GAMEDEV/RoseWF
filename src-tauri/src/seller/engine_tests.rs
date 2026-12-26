@@ -1524,3 +1524,63 @@ fn a_purchase_records_received_items_for_fifo_ledger() {
     assert_eq!(saved[0].items, vec!["Arcane Energize ×2"]);
 }
 
+#[test]
+fn lowball_offer_produces_counter_reply_and_normal_offer_does_not() {
+    let now = Utc::now();
+    let low = judge_offer("LowBuyer", "Flow", 10, Some(25), Some(24.0), now);
+    assert!(!low.accept);
+    assert_eq!(low.stage, OfferStage::New);
+    assert_eq!(low.counter_reply.as_deref(), Some("/w LowBuyer Hi! My listing is 25p, I can do 25p."));
+
+    let ok = judge_offer("GoodBuyer", "Flow", 25, Some(25), Some(24.0), now);
+    assert!(ok.accept);
+    assert_eq!(ok.counter_reply, None);
+
+    let unlisted = judge_offer("Random", "Unknown", 10, None, None, now);
+    assert!(!unlisted.accept);
+    assert_eq!(unlisted.counter_reply, None);
+}
+
+#[test]
+fn copy_next_invite_picks_oldest_acceptable_and_marks_buyers_bundle_invited() {
+    let mut rig = Rig::new("next-invite", "old");
+    let copied = fake_clipboard(&mut rig);
+    sell_flow(&rig);
+    let low = offer_from(&rig, "LowBall", 5);
+    let first = offer_from(&rig, "Ann", 20);
+    let second_ann = offer_from(&rig, "ann", 22);
+    let later = offer_from(&rig, "Bob", 20);
+    assert_eq!((low.stage, first.stage, second_ann.stage, later.stage), (OfferStage::New, OfferStage::New, OfferStage::New, OfferStage::New));
+
+    // Picks Ann (oldest acceptable), skips LowBall, copies /invite Ann, marks BOTH of Ann's offers Invited.
+    let picked = rig.engine.copy_next_invite().unwrap().expect("should pick Ann");
+    assert_eq!(picked.id, first.id);
+    assert_eq!(picked.stage, OfferStage::Invited);
+    assert_eq!(*copied.lock().unwrap(), vec!["/invite Ann"]);
+
+    let snap = rig.engine.snapshot();
+    for o in &snap.offers {
+        if o.from.eq_ignore_ascii_case("ann") {
+            assert_eq!(o.stage, OfferStage::Invited);
+        } else {
+            assert_eq!(o.stage, OfferStage::New);
+        }
+    }
+
+    // Second call skips Ann (already Invited) and picks Bob.
+    let next = rig.engine.copy_next_invite().unwrap().expect("should pick Bob");
+    assert_eq!(next.id, later.id);
+    assert_eq!(*copied.lock().unwrap(), vec!["/invite Ann", "/invite Bob"]);
+
+    // Third call has nobody left to invite (only LowBall is New + !accept).
+    assert!(rig.engine.copy_next_invite().unwrap().is_none());
+
+    // set_offer_stage updates stage and bumps snapshot version.
+    let v_before = rig.engine.snapshot().version;
+    rig.engine.set_offer_stage(low.id, OfferStage::Countered);
+    let after = rig.engine.snapshot();
+    assert!(after.version > v_before);
+    assert_eq!(after.offers.iter().find(|o| o.id == low.id).unwrap().stage, OfferStage::Countered);
+}
+
+

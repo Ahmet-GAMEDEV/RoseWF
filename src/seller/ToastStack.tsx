@@ -63,6 +63,9 @@ function OfferBody({ offer }: { offer: Offer }) {
         <CopyButton label="Davet kopyala" text={inviteWhisper(offer.from)} />
         <CopyButton label="Cevabı kopyala" text={offer.reply} />
         <CopyButton label="2 dk" title="Görevdeyim mesajını kopyala" text={busyWhisper(offer.from)} />
+        {offer.counterReply && (
+          <CopyButton label="Karşı teklif" title="Karşı teklif fısıltısını kopyala" text={offer.counterReply} />
+        )}
       </div>
     </>
   );

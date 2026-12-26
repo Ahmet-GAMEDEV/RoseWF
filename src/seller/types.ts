@@ -120,6 +120,8 @@ export interface NearSetLine {
   built: boolean;
 }
 
+export type OfferStage = "new" | "invited" | "busy" | "countered" | "done";
+
 export interface Offer {
   id: number;
   at: string;
@@ -135,6 +137,8 @@ export interface Offer {
   trendPct?: number | null;
   trend?: "falling" | "stable" | "rising" | null;
   autoCopied?: "invite" | "reply" | "busy" | null;
+  stage?: OfferStage;
+  counterReply?: string | null;
 }
 
 export interface Sale { at: string; player: string; items: string[]; platinum: number; thankYou?: string | null }

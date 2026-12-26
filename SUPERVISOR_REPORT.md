@@ -656,6 +656,27 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`78` modül, `451.78 kB` JS / `133.86 kB` gzip)
 
+---
+
+### [Product Director P11 · Öncelik #1] Akıllı Fısıltı Kuyruğu & Karşı Teklif Komuta Merkezi (`Smart Whisper Queue`)
+- **Durum:** Tamamlandı *(Frontend çekirdek + Toast: Claude Opus; Rust backend & `SellerView` entegrasyonu: Claude kotası dolduğu için Supervisor tarafından tamamlandı)*
+- **Commit:** `feat(queue): add Smart Whisper Queue buyer grouping, stages, next-invite and counter-offers` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Rust Kuyruk & Karşı Teklif Motoru (`src-tauri/src/seller/engine.rs`, `lib.rs`, `engine_tests.rs`):**
+     - `OfferStage` (`New`, `Invited`, `Busy`, `Countered`, `Done`) ve `Offer.counter_reply` (düşük teklifte tek satır temizlenmiş `/w <alıcı> Hi! My listing is <ask>p, I can do <ask>p.`).
+     - `on_whisper()` otomatik pano kopyalamasına göre (`invite`→`Invited`, `busy`→`Busy`) başlangıç aşamasını senkronize eder.
+     - `Engine::set_offer_stage()` ve `Engine::copy_next_invite()` (en eski `New + accept` teklifi bulur, `/invite <alıcı>` panoya yazar, aynı alıcının tüm açık tekliflerini `Invited` yapar) + Tauri komutları `seller_set_offer_stage`, `seller_copy_next_invite`.
+  2. **Saf Kuyruk Mantığı & UI (`src/seller/whisperQueue.ts`, `whisperQueue.test.ts`, `ToastStack.tsx`, `SellerView.tsx`, `types.ts`):**
+     - `groupOffersByBuyer` (büyük/küçük harf bağımsız alıcı paketleme, kabul edilebilir > düşük > bitti + en uzun bekleyen önce), `offerUrgency` (90 sn uyarı, 240 sn kırmızı gecikme), `nextActionableOffer`, `queueStats`.
+     - `ToastStack.tsx`: düşük teklifte tek tık **"Karşı teklif"** butonu.
+     - `SellerView.tsx`: alıcı-gruplu `WhisperQueuePanel`, üstte canlı kuyruk KPI'ları + tek tık **"Sıradakini davet et"**, toplu `/invite`, aşama rozetleri ve yalnızca pencere aktif + bekleyen teklif varken çalışan 15 sn sıfır-wakeup sayaç.
+- **Doğrulama çıktıları:**
+  - `cargo test` → **321 passed, 0 failed** (+2 yeni Rust testi)
+  - `npm test` → **131 passed, 0 failed** (+12 yeni `whisperQueue` testi; **toplam 452 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`79` modül, `456.52 kB` JS / `135.44 kB` gzip)
+
+
 
 
 

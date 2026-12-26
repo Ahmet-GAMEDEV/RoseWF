@@ -213,6 +213,18 @@ pub struct LogLine {
     pub text: String,
 }
 
+/// Where a buyer's whisper stands in the trade queue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OfferStage {
+    #[default]
+    New,
+    Invited,
+    Busy,
+    Countered,
+    Done,
+}
+
 /// Someone whispered an offer for one of our items.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -239,6 +251,12 @@ pub struct Offer {
     /// What was put on the clipboard by itself: "invite", "reply" or "busy".
     #[serde(default)]
     pub auto_copied: Option<String>,
+    /// Progress of this offer in the whisper queue.
+    #[serde(default)]
+    pub stage: OfferStage,
+    /// One-click counter-offer whisper for lowball offers.
+    #[serde(default)]
+    pub counter_reply: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -704,6 +722,53 @@ impl Engine {
         if inner.offers.len() != before {
             inner.bump();
         }
+    }
+
+    /// Update the queue stage of one offer (New, Invited, Busy, Countered, Done).
+    pub fn set_offer_stage(&self, id: u64, stage: OfferStage) {
+        let mut inner = self.lock();
+        if let Some(offer) = inner.offers.iter_mut().find(|o| o.id == id) {
+            if offer.stage != stage {
+                offer.stage = stage;
+                inner.bump();
+            }
+        }
+    }
+
+    /// Copy `/invite <player>` for the oldest untouched acceptable offer and mark
+    /// every pending offer from that buyer as `Invited`. Never injects game input.
+    pub fn copy_next_invite(&self) -> Result<Option<Offer>, String> {
+        let next = {
+            let inner = self.lock();
+            inner
+                .offers
+                .iter()
+                .filter(|o| o.stage == OfferStage::New && o.accept)
+                .min_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)))
+                .cloned()
+        };
+        let Some(mut offer) = next else {
+            return Ok(None);
+        };
+        let buyer = planner::single_line(&offer.from);
+        if buyer.is_empty() || buyer == "Unknown" {
+            return Err("Alıcı adı geçersiz.".into());
+        }
+        let invite = format!("/invite {buyer}");
+        (self.clipboard)(&invite)?;
+        let buyer_key = buyer.to_lowercase();
+        {
+            let mut inner = self.lock();
+            for o in &mut inner.offers {
+                if o.stage != OfferStage::Done && o.from.trim().eq_ignore_ascii_case(&buyer_key) {
+                    o.stage = OfferStage::Invited;
+                }
+            }
+            inner.bump();
+        }
+        offer.stage = OfferStage::Invited;
+        self.log("info", format!("Sıradaki davet panoya kopyalandı: {invite}"));
+        Ok(Some(offer))
     }
 
     /// Whether the game data and the item catalog are in memory right now.
@@ -1640,6 +1705,11 @@ impl Engine {
         };
         self.log("offer", format!("{} → {} için {}p teklif etti. {}", offer.from, offer.item, offer.price, offer.verdict));
         offer.auto_copied = self.copy_for_offer(&offer);
+        match offer.auto_copied.as_deref() {
+            Some("invite") => offer.stage = OfferStage::Invited,
+            Some("busy") => offer.stage = OfferStage::Busy,
+            _ => {}
+        }
         {
             let mut inner = self.lock();
             inner.next_offer_id += 1;
@@ -1915,11 +1985,18 @@ fn judge_offer(from: &str, item: &str, price: u32, asking: Option<u32>, value: O
         }
         None => (false, "Bu eşya satış planımda yok, kararı sen ver.".to_string(), format!("/w {from} Hi! Sorry, not for sale right now.")),
     };
+    let buyer = planner::single_line(from);
+    let counter_reply = (!accept)
+        .then_some(asking)
+        .flatten()
+        .filter(|_| !buyer.is_empty() && buyer != "Unknown")
+        .map(|ask| format!("/w {buyer} Hi! My listing is {ask}p, I can do {ask}p."));
     // The id is given when the offer joins the list.
     Offer {
         id: 0, at: now, from: from.into(), item: item.into(), price,
         listed_price: asking, market_value: value, diff_pct, accept, verdict, reply,
         trend_pct: None, trend: None, auto_copied: None,
+        stage: OfferStage::New, counter_reply,
     }
 }
 

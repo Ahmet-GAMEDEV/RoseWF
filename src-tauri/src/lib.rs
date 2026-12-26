@@ -118,6 +118,16 @@ fn seller_dismiss_offer(state: State<AppState>, id: u64) {
     state.engine.dismiss_offer(id);
 }
 
+#[tauri::command]
+fn seller_set_offer_stage(state: State<AppState>, id: u64, stage: seller::engine::OfferStage) {
+    state.engine.set_offer_stage(id, stage);
+}
+
+#[tauri::command]
+fn seller_copy_next_invite(state: State<AppState>) -> Result<Option<Offer>, String> {
+    state.engine.copy_next_invite()
+}
+
 // ─── Memory commands ──────────────────────────────────────────────────────────
 
 /// Memory of this process alone; WebView2 draws the window in its own processes.
@@ -197,6 +207,8 @@ fn sample_offer() -> Offer {
         trend_pct: Some(18.5),
         trend: Some(Trend::Rising),
         auto_copied: None,
+        stage: seller::engine::OfferStage::New,
+        counter_reply: None,
     }
 }
 
@@ -481,6 +493,8 @@ pub fn run() {
             seller_set_config,
             seller_clear_listings,
             seller_dismiss_offer,
+            seller_set_offer_stage,
+            seller_copy_next_invite,
             seller_all_sales,
             seller_test_notification,
             app_memory_info,
