@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -220,6 +221,10 @@ pub struct Snapshot {
     pub last_cycle: Option<DateTime<Utc>>,
     #[serde(serialize_with = "shared_plan")]
     pub plan: Option<Arc<Plan>>,
+    /// Grows with every new plan.
+    pub plan_version: u64,
+    /// `plan` is left out because the caller already holds `plan_version`.
+    pub plan_unchanged: bool,
     pub managed: Vec<Managed>,
     pub offers: Vec<Offer>,
     pub sales: Vec<Sale>,
@@ -246,6 +251,9 @@ struct Inner {
     mode: Mode,
     store: Store,
     plan: Option<Arc<Plan>>,
+    plan_version: u64,
+    /// Numbers the state snapshots taken for saving.
+    save_seq: u64,
     busy: bool,
     run_now: bool,
     /// The next cycle must not reuse cached order books.
@@ -268,6 +276,22 @@ impl Inner {
     /// Call after changing anything a `Snapshot` shows.
     fn bump(&mut self) {
         self.version += 1;
+    }
+
+    fn set_plan(&mut self, plan: Arc<Plan>) {
+        self.plan = Some(plan);
+        self.plan_version += 1;
+        self.bump();
+    }
+
+    /// A snapshot without the plan, if the caller holds version `since_plan` of it.
+    fn snapshot_for(&self, since_plan: Option<u64>) -> Snapshot {
+        let mut snapshot = self.snapshot();
+        if since_plan == Some(self.plan_version) {
+            snapshot.plan = None;
+            snapshot.plan_unchanged = true;
+        }
+        snapshot
     }
 
     fn observe(&mut self, username: Option<String>) {
@@ -293,6 +317,8 @@ impl Inner {
             game_running: self.game_running,
             last_cycle: self.last_cycle,
             plan: self.plan.clone(),
+            plan_version: self.plan_version,
+            plan_unchanged: false,
             managed,
             offers: self.offers.iter().cloned().collect(),
             sales: self.store.sales.iter().rev().take(50).cloned().collect(),
@@ -322,6 +348,11 @@ pub struct Engine {
     dir: PathBuf,
     inner: Mutex<Inner>,
     wake: Condvar,
+    /// The number of the snapshot last written to the state file. Held while
+    /// writing, and never together with `inner`.
+    save_lock: Mutex<u64>,
+    /// The last write failed, so the file is behind.
+    unsaved: AtomicBool,
     wfm: Arc<Wfm>,
     notify: Box<dyn Fn(Notice) + Send + Sync>,
     /// Held open for as long as the app runs; a second copy cannot open it.
@@ -353,7 +384,7 @@ impl Engine {
     pub fn new(wfm: Arc<Wfm>, dir: PathBuf, notify: Box<dyn Fn(Notice) + Send + Sync>) -> Arc<Self> {
         let store = load_store(&dir);
         let lock = open_lock(&dir);
-        let engine = Self { dir, inner: Mutex::new(Inner { store, version: 1, ..Default::default() }), wake: Condvar::new(), wfm, notify, _lock: lock };
+        let engine = Self { dir, inner: Mutex::new(Inner { store, version: 1, ..Default::default() }), wake: Condvar::new(), save_lock: Mutex::new(0), unsaved: AtomicBool::new(false), wfm, notify, _lock: lock };
         if engine._lock.is_none() {
             engine.lock().error = Some("Program zaten açık. Bu pencereyi kapatıp diğerini kullan.".into());
         }
@@ -383,15 +414,46 @@ impl Engine {
         inner.bump();
     }
 
-    fn save(&self, inner: &Inner) {
-        if self._lock.is_none() {
+    /// First half of saving, under the `inner` lock: number and serialize the
+    /// state. Pass the result to [`Self::flush_save`] after dropping the lock.
+    #[must_use]
+    fn prepare_save(&self, inner: &mut Inner) -> Option<(u64, Vec<u8>)> {
+        self._lock.as_ref()?;
+        inner.save_seq += 1;
+        match serde_json::to_vec(&inner.store) {
+            Ok(json) => Some((inner.save_seq, json)),
+            Err(e) => {
+                tracing::error!("durum kaydedilemedi: {e}");
+                None
+            }
+        }
+    }
+
+    /// Second half, without the `inner` lock. A snapshot older than the one
+    /// already written is dropped, so threads may arrive here in any order.
+    fn flush_save(&self, prepared: Option<(u64, Vec<u8>)>) {
+        let Some((seq, json)) = prepared else { return };
+        let mut last = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if seq <= *last {
             return;
         }
-        if let Ok(json) = serde_json::to_vec_pretty(&inner.store) {
-            if let Err(e) = paths::atomic_write(&self.dir.join(STATE_FILE), &json) {
+        match paths::atomic_write(&self.dir.join(STATE_FILE), &json) {
+            Ok(()) => {
+                *last = seq;
+                self.unsaved.store(false, Ordering::Relaxed);
+            }
+            Err(e) => {
+                self.unsaved.store(true, Ordering::Relaxed);
                 tracing::error!("durum kaydedilemedi: {e}");
             }
         }
+    }
+
+    /// Save what `inner` holds, releasing it before touching the disk.
+    fn save(&self, mut inner: MutexGuard<'_, Inner>) {
+        let prepared = self.prepare_save(&mut inner);
+        drop(inner);
+        self.flush_save(prepared);
     }
 
     // ── Controls ─────────────────────────────────────────────────────────────
@@ -409,11 +471,19 @@ impl Engine {
 
     /// `None` when the caller, who holds version `since`, is up to date. Nothing
     /// of the state is copied then.
-    pub fn snapshot_if_changed(&self, since: u64) -> Option<Snapshot> {
+    pub fn snapshot_if_changed(&self, since: u64, since_plan: Option<u64>) -> Option<Snapshot> {
         let username = self.username();
         let mut inner = self.lock();
         inner.observe(username);
-        (inner.version != since).then(|| inner.snapshot())
+        (inner.version != since).then(|| inner.snapshot_for(since_plan))
+    }
+
+    /// Like [`Self::snapshot`], without a plan the caller already holds.
+    pub fn snapshot_since_plan(&self, since_plan: Option<u64>) -> Snapshot {
+        let username = self.username();
+        let mut inner = self.lock();
+        inner.observe(username);
+        inner.snapshot_for(since_plan)
     }
 
     pub fn mode(&self) -> Mode {
@@ -438,16 +508,16 @@ impl Engine {
         if mode == Mode::Live && self.wfm.identity().is_none() {
             return Err("Canlı mod için önce warframe.market hesabına giriş yap (İlanlar ve mesajlar sekmesi).".into());
         }
-        let previous = {
+        let (previous, prepared) = {
             let mut inner = self.lock();
             let previous = std::mem::replace(&mut inner.mode, mode);
             inner.error = None;
             inner.run_now = mode != Mode::Stopped;
             inner.store.was_live = mode == Mode::Live;
             inner.bump();
-            self.save(&inner);
-            previous
+            (previous, self.prepare_save(&mut inner))
         };
+        self.flush_save(prepared);
         if previous != mode {
             self.log("info", match mode {
                 Mode::Stopped => "Durduruldu. Açık ilanlar yerinde duruyor.",
@@ -483,8 +553,7 @@ impl Engine {
         inner.store.config = config.sanitized();
         inner.bump();
         inner.run_now = inner.mode != Mode::Stopped;
-        self.save(&inner);
-        drop(inner);
+        self.save(inner);
         self.wake.notify_all();
     }
 
@@ -517,6 +586,8 @@ impl Engine {
         if live && auto {
             let _ = self.wfm.set_status("invisible");
         }
+        // Do not let the process exit in the middle of a write.
+        drop(self.save_lock.lock());
     }
 
     // ── Worker ───────────────────────────────────────────────────────────────
@@ -657,7 +728,9 @@ impl Engine {
         let amounts = stock_by_key(&inventory, &worker.game, &catalog, &config);
         let (listed, sold) = {
             let mut inner = self.lock();
+            let before = inner.store.pending.len();
             inner.store.pending.retain(|key, p| still_pending(p, amounts.get(key).copied(), now));
+            let pruned = inner.store.pending.len() != before;
             let sold: HashMap<String, i64> = inner.store.pending.iter().map(|(k, p)| (k.clone(), p.sold)).collect();
             let listed: HashMap<String, Listed> = inner
                 .store
@@ -665,6 +738,9 @@ impl Engine {
                 .values()
                 .map(|m| (m.key.clone(), listed_state(m, now)))
                 .collect();
+            let prepared = if pruned { self.prepare_save(&mut inner) } else { None };
+            drop(inner);
+            self.flush_save(prepared);
             (listed, sold)
         };
         let plan = Arc::new(planner::plan(
@@ -676,11 +752,7 @@ impl Engine {
         for note in &plan.notes {
             self.log("warn", note.clone());
         }
-        {
-            let mut inner = self.lock();
-            inner.plan = Some(plan.clone());
-            inner.bump();
-        }
+        self.lock().set_plan(plan.clone());
 
         let Some(orders) = orders else {
             self.log("info", format!("Deneme: {} ilan açardım, toplam {total}p.", plan.sell.len()));
@@ -700,9 +772,10 @@ impl Engine {
         if !may_grow {
             self.log("warn", format!("Envanter {age} saatlik. FrameForge'u açıp taratana kadar yeni ilan açmıyorum."));
         }
-        let outcome = {
+        let (outcome, prepared) = {
             let mut inner = self.lock();
             let store = &mut inner.store;
+            let cooling = store.cooldown.len();
             store.cooldown.retain(|_, t| (now - *t).num_hours() < 24);
             let outcome = reconcile::reconcile(
                 &plan.sell,
@@ -713,6 +786,7 @@ impl Engine {
                 now,
                 Limits { max_creates: MAX_CREATES, may_grow },
             );
+            let expired = store.cooldown.len() != cooling;
             for id in &outcome.vanished {
                 if let Some(m) = store.managed.remove(id) {
                     store.cooldown.insert(m.key, now);
@@ -721,12 +795,16 @@ impl Engine {
             for id in &outcome.released {
                 store.managed.remove(id);
             }
-            if !outcome.vanished.is_empty() || !outcome.released.is_empty() {
+            let dropped = !outcome.vanished.is_empty() || !outcome.released.is_empty();
+            if dropped {
                 inner.bump();
             }
-            self.save(&inner);
-            outcome
+            // Most cycles change nothing here; a failed write is retried.
+            let changed = expired || dropped || self.unsaved.load(Ordering::Relaxed);
+            let prepared = if changed { self.prepare_save(&mut inner) } else { None };
+            (outcome, prepared)
         };
+        self.flush_save(prepared);
         if !outcome.released.is_empty() {
             self.log("info", format!("{} ilanı elle değiştirmişsin, onlara artık karışmıyorum.", outcome.released.len()));
         }
@@ -768,7 +846,7 @@ impl Engine {
                                 (m.price, m.quantity) = (price, quantity);
                             }
                             inner.bump();
-                            self.save(&inner);
+                            self.save(inner);
                             updated += 1;
                         }
                         Err(e) if e.contains("HTTP 401") => return Err(e),
@@ -808,14 +886,14 @@ impl Engine {
             },
         );
         inner.bump();
-        self.save(&inner);
+        self.save(inner);
     }
 
     fn forget(&self, id: &str) {
         let mut inner = self.lock();
         inner.store.managed.remove(id);
         inner.bump();
-        self.save(&inner);
+        self.save(inner);
     }
 
     /// Run a logged-in call, renewing the token once if it has expired.
@@ -898,7 +976,7 @@ impl Engine {
         if trade.trade_type == "sale" {
             self.log("sale", format!("Satıldı: {} → {} ({}p)", sale.items.join(", "), sale.player, sale.platinum));
         }
-        let auto_copy;
+        let (auto_copy, prepared);
         {
             // Purchases use up a daily trade too, so every trade is counted.
             let mut inner = self.lock();
@@ -908,8 +986,9 @@ impl Engine {
             let extra = inner.store.sales.len().saturating_sub(SALES_KEPT);
             inner.store.sales.drain(..extra);
             inner.bump();
-            self.save(&inner);
+            prepared = self.prepare_save(&mut inner);
         }
+        self.flush_save(prepared);
         if trade.trade_type == "sale" {
             (self.notify)(Notice::Sale(sale.clone()));
         }
@@ -949,7 +1028,7 @@ impl Engine {
                 p.sold += n;
                 p.at = now;
             }
-            self.save(&inner);
+            self.save(inner);
         }
         if mode != Mode::Live || trade.trade_type != "sale" {
             return Ok(());
@@ -977,7 +1056,7 @@ impl Engine {
                 inner.store.managed.remove(&id);
             }
             inner.bump();
-            self.save(&inner);
+            self.save(inner);
         }
         (self.notify)(Notice::ListingsChanged);
         Ok(())

@@ -14,6 +14,7 @@ use tauri::State;
 
 use crate::credentials;
 use crate::seller::catalog::{lenient, parse_item_list};
+use crate::seller::market::{load_item_stats, load_market_items, StatBucket};
 use crate::wfm::{NewOrder, Wfm, WfmItem, WfmRivenAttribute};
 use crate::AppState;
 
@@ -81,10 +82,14 @@ pub(crate) async fn wfm_get_item_orders(
     blocking(state.wfm.clone(), move |wfm| wfm.item_orders(&url_name, mod_rank, subtype.as_deref())).await
 }
 
-/// Fetch 90-day price statistics for an item (daily medians for the chart).
+/// 90-day price statistics for an item (daily medians for the chart), from the
+/// cache the seller uses.
 #[tauri::command]
-pub(crate) async fn wfm_get_item_statistics(state: State<'_, AppState>, url_name: String) -> Result<serde_json::Value, String> {
-    blocking(state.wfm.clone(), move |wfm| wfm.item_statistics(&url_name)).await
+pub(crate) async fn wfm_get_item_statistics(state: State<'_, AppState>, url_name: String) -> Result<Vec<StatBucket>, String> {
+    blocking(state.wfm.clone(), move |wfm| {
+        Ok(load_item_stats(&wfm, &url_name)?.map_or_else(Vec::new, |stats| stats.days))
+    })
+    .await
 }
 
 /// Clear the session, in memory and on disk: a saved token would otherwise log
@@ -307,7 +312,17 @@ pub(crate) async fn wfm_set_auction_visible(state: State<'_, AppState>, auction_
 /// The warframe.market item list, for names and slugs in the UI.
 #[tauri::command]
 pub(crate) async fn fetch_wfm_items(state: State<'_, AppState>) -> Result<Vec<WfmItem>, String> {
-    blocking(state.wfm.clone(), |wfm| parse_wfm_items(&wfm.items_raw_bytes()?)).await
+    blocking(state.wfm.clone(), |wfm| {
+        load_market_items(&wfm, |bytes| {
+            let items = parse_wfm_items(bytes)?;
+            // An empty list must not be cached for a day.
+            if items.is_empty() {
+                return Err("warframe.market eşya listesi boş geldi".into());
+            }
+            Ok(items)
+        })
+    })
+    .await
 }
 
 fn parse_wfm_items(bytes: &[u8]) -> Result<Vec<WfmItem>, String> {

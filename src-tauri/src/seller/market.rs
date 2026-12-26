@@ -6,12 +6,12 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
 use serde::de::{MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::catalog::{lenient, Catalog, MarketItem};
 use super::listing_key;
@@ -23,6 +23,8 @@ const MIRROR_URL: &str = "https://raw.githubusercontent.com/WyrmStudios/FrameFor
 const CATALOG_TTL: Duration = Duration::from_secs(24 * 3600);
 const MIRROR_TTL: Duration = Duration::from_secs(6 * 3600);
 const STATS_TTL: Duration = Duration::from_secs(12 * 3600);
+/// Statistics files not rewritten for this long are deleted.
+const STATS_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 const BOOK_TTL: Duration = Duration::from_secs(30 * 60);
 /// Well above what one plan asks for (`max_listings` + 15 and the open ones).
 const MAX_CACHED_BOOKS: usize = 256;
@@ -87,24 +89,20 @@ impl LiveMarket {
     }
 
     pub fn load_catalog(&self) -> Result<Catalog, String> {
-        cached_bytes(
-            "market_items.json",
-            CATALOG_TTL,
-            || self.wfm.items_raw_bytes(),
-            |bytes| {
-                let catalog = Catalog::from_bytes(bytes).map_err(|e| format!("warframe.market eşya listesi okunamadı: {e}"))?;
-                if catalog.is_empty() {
-                    return Err("warframe.market eşya listesi boş geldi".into());
-                }
-                Ok(catalog)
-            },
-        )
+        load_market_items(&self.wfm, |bytes| {
+            let catalog = Catalog::from_bytes(bytes).map_err(|e| format!("warframe.market eşya listesi okunamadı: {e}"))?;
+            if catalog.is_empty() {
+                return Err("warframe.market eşya listesi boş geldi".into());
+            }
+            Ok(catalog)
+        })
     }
 
     pub fn refresh_mirror(&mut self) -> Result<(), String> {
         if self.mirror_at.is_some_and(|t| t.elapsed() < MIRROR_TTL) {
             return Ok(());
         }
+        prune_old_stats(&cache_dir().join("stats"), STATS_MAX_AGE);
         let wfm = self.wfm.clone();
         let fetch = move || {
             wfm.get_bytes(MIRROR_URL, Duration::from_secs(30))
@@ -167,12 +165,8 @@ impl MarketData for LiveMarket {
     }
 
     fn sales(&mut self, item: &MarketItem, rank: Option<u32>, subtype: Option<&str>) -> Result<Option<Sales>, String> {
-        let raw = match cached_json(&format!("stats/{}.json", item.slug), STATS_TTL, || self.wfm.sales_statistics(&item.slug)) {
-            Ok(raw) => raw,
-            Err(e) if e.starts_with("HTTP 404") => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        Ok(parse_sales(&raw, rank, subtype, Utc::now()))
+        let stats = load_item_stats(&self.wfm, &item.slug)?;
+        Ok(stats.and_then(|stats| parse_sales(&stats, rank, subtype, Utc::now())))
     }
 
     fn book(&mut self, item: &MarketItem, rank: Option<u32>, subtype: Option<&str>) -> Result<Book, String> {
@@ -198,7 +192,107 @@ fn cached_bytes<T>(
     fetch: impl FnOnce() -> Result<Vec<u8>, String>,
     parse: impl Fn(&[u8]) -> Result<T, String>,
 ) -> Result<T, String> {
-    cached_at(paths::data_dir().join("cache").join(name), ttl, fetch, parse)
+    cached_at(cache_dir().join(name), ttl, fetch, parse)
+}
+
+fn cache_dir() -> PathBuf {
+    paths::data_dir().join("cache")
+}
+
+/// The warframe.market item list, shared by the seller and the UI so it is
+/// downloaded once. `parse` picks what the caller keeps.
+pub(crate) fn load_market_items<T>(wfm: &Wfm, parse: impl Fn(&[u8]) -> Result<T, String>) -> Result<T, String> {
+    load_market_items_in(&cache_dir(), wfm, parse)
+}
+
+fn load_market_items_in<T>(cache: &Path, wfm: &Wfm, parse: impl Fn(&[u8]) -> Result<T, String>) -> Result<T, String> {
+    // Both ask at startup: the second waits and reads what the first stored.
+    static LOADING: Mutex<()> = Mutex::new(());
+    let _loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+    cached_at(cache.join("market_items.json"), CATALOG_TTL, || wfm.items_raw_bytes(), parse)
+}
+
+/// One bucket of the sales statistics, with only what is used.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StatBucket {
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub datetime: Option<String>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub median: Option<f64>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f64>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub mod_rank: Option<u64>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ItemStats {
+    #[serde(rename = "90days", default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<StatBucket>,
+    #[serde(rename = "48hours", default, skip_serializing_if = "Vec::is_empty")]
+    pub hours: Vec<StatBucket>,
+    /// warframe.market has no statistics for this item.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_found: bool,
+}
+
+/// The statistics of one item, shared by the seller and the item popup.
+/// `Ok(None)` when the site has none, which is remembered as well.
+pub(crate) fn load_item_stats(wfm: &Wfm, slug: &str) -> Result<Option<ItemStats>, String> {
+    load_item_stats_in(&cache_dir(), wfm, slug)
+}
+
+fn load_item_stats_in(cache: &Path, wfm: &Wfm, slug: &str) -> Result<Option<ItemStats>, String> {
+    // The slug may come from the UI and becomes part of a file name and a URL.
+    if slug.is_empty() || slug.contains(['/', '\\', ':', '?', '#', '\0']) || slug.contains("..") {
+        return Err(format!("geçersiz eşya adı: {slug}"));
+    }
+    let stats = cached_at(
+        cache.join("stats").join(format!("{slug}.json")),
+        STATS_TTL,
+        || fetch_item_stats(wfm, slug),
+        |bytes| serde_json::from_slice::<ItemStats>(bytes).map_err(|e| e.to_string()),
+    )?;
+    Ok((!stats.not_found).then_some(stats))
+}
+
+/// The bytes to cache for one item: the answer cut down to [`ItemStats`].
+fn fetch_item_stats(wfm: &Wfm, slug: &str) -> Result<Vec<u8>, String> {
+    #[derive(Deserialize)]
+    struct Answer {
+        payload: Payload,
+    }
+    #[derive(Deserialize)]
+    struct Payload {
+        statistics_closed: ItemStats,
+    }
+    let stats = match wfm.sales_statistics_bytes(slug) {
+        Ok(bytes) => {
+            let answer: Answer = serde_json::from_slice(&bytes).map_err(|e| format!("Parse: {e}"))?;
+            answer.payload.statistics_closed
+        }
+        Err(e) if e.starts_with("HTTP 404") => ItemStats { not_found: true, ..Default::default() },
+        Err(e) => return Err(e),
+    };
+    serde_json::to_vec(&stats).map_err(|e| e.to_string())
+}
+
+/// Delete statistics files older than `max_age`, so items no longer held do not
+/// pile up.
+fn prune_old_stats(stats_dir: &Path, max_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(stats_dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let modified = entry.metadata().and_then(|m| m.modified()).ok();
+        if modified.and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age > max_age) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn cached_at<T>(
@@ -229,19 +323,6 @@ fn cached_at<T>(
         Err(e) if age.is_some_and(|a| a < ttl * 4) => read(&path).ok_or(e),
         other => other,
     }
-}
-
-fn cached_json(
-    name: &str,
-    ttl: Duration,
-    fetch: impl FnOnce() -> Result<serde_json::Value, String>,
-) -> Result<serde_json::Value, String> {
-    cached_bytes(
-        name,
-        ttl,
-        || fetch().and_then(|v| serde_json::to_vec(&v).map_err(|e| e.to_string())),
-        |bytes| serde_json::from_slice(bytes).map_err(|e| e.to_string()),
-    )
 }
 
 /// One bucket of the price mirror; every other field is skipped unread.
@@ -326,10 +407,10 @@ fn parse_mirror_bytes(bytes: &[u8]) -> Result<HashMap<String, Vec<MirrorRecord>>
 }
 
 /// Volume-weighted median price and total volume of a set of buckets.
-fn weighted<'a>(rows: impl Iterator<Item = &'a serde_json::Value>) -> (Option<f64>, f64) {
+fn weighted<'a>(rows: impl Iterator<Item = &'a StatBucket>) -> (Option<f64>, f64) {
     let (mut sum, mut volume) = (0.0, 0.0);
     for r in rows {
-        if let (Some(m), Some(v)) = (r["median"].as_f64(), r["volume"].as_f64()) {
+        if let (Some(m), Some(v)) = (r.median, r.volume) {
             sum += m * v;
             volume += v;
         }
@@ -339,26 +420,25 @@ fn weighted<'a>(rows: impl Iterator<Item = &'a serde_json::Value>) -> (Option<f6
 
 /// The realistic price at exactly this rank and refinement. Recent sales win when
 /// there are enough of them, but never lift the price above the weekly level.
-fn parse_sales(raw: &serde_json::Value, rank: Option<u32>, subtype: Option<&str>, now: DateTime<Utc>) -> Option<Sales> {
-    let matches = |r: &&serde_json::Value| {
-        let rank_ok = match (rank, r["mod_rank"].as_u64()) {
+fn parse_sales(stats: &ItemStats, rank: Option<u32>, subtype: Option<&str>, now: DateTime<Utc>) -> Option<Sales> {
+    let matches = |r: &&StatBucket| {
+        let rank_ok = match (rank, r.mod_rank) {
             (Some(want), Some(got)) => u64::from(want) == got,
             _ => true,
         };
-        let sub_ok = match (subtype, r["subtype"].as_str()) {
+        let sub_ok = match (subtype, r.subtype.as_deref()) {
             (Some(want), Some(got)) => want == got,
             _ => true,
         };
         rank_ok && sub_ok
     };
-    let within = |r: &&serde_json::Value, days: i64| {
-        r["datetime"]
-            .as_str()
+    let within = |r: &&StatBucket, days: i64| {
+        r.datetime
+            .as_deref()
             .and_then(|d| DateTime::parse_from_rfc3339(d).ok())
             .is_some_and(|d| (now - d.with_timezone(&Utc)).num_days() <= days)
     };
-    let days = raw["90days"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let hours = raw["48hours"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let (days, hours) = (&stats.days, &stats.hours);
     let (week, weekly) = weighted(days.iter().filter(matches).filter(|r| within(r, 7)));
     let (month, _) = weighted(days.iter().filter(matches).filter(|r| within(r, 30)));
     let (recent, recent_volume) = weighted(hours.iter().filter(matches));
@@ -415,6 +495,121 @@ mod tests {
         "2026-12-25T12:00:00Z".parse().unwrap()
     }
 
+    fn parsed(raw: &serde_json::Value) -> ItemStats {
+        serde_json::from_value(raw.clone()).unwrap()
+    }
+
+    /// An empty cache directory of this test's own.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fft-market-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn age_file(path: &Path, age: Duration) {
+        let then = SystemTime::now() - age;
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(then).unwrap();
+    }
+
+    #[test]
+    fn statistics_are_stored_with_only_the_used_fields() {
+        let (base, server) = crate::wfm::tests::answer_in_order(vec![(
+            200,
+            r#"{"payload":{"statistics_closed":{
+                "90days":[{"datetime":"2026-12-24T00:00:00.000+00:00","median":12.5,"volume":4,"mod_rank":0,
+                           "min_price":1,"max_price":99,"avg_price":13,"id":"x","moving_avg":12}],
+                "48hours":[{"datetime":"2026-12-25T00:00:00.000+00:00","median":13,"volume":2,"subtype":"intact","id":"y"}]
+            },"statistics_live":{"90days":[]}}}"#,
+        )]);
+        let (cache, wfm) = (scratch("trimmed"), Wfm::for_test(base));
+        let stats = load_item_stats_in(&cache, &wfm, "flow").unwrap().unwrap();
+        assert!(server.join().unwrap()[0].starts_with("GET /v1/items/flow/statistics "));
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(cache.join("stats/flow.json")).unwrap()).unwrap();
+        assert_eq!(
+            stored,
+            json!({
+                "90days": [{ "datetime": "2026-12-24T00:00:00.000+00:00", "median": 12.5, "volume": 4.0, "mod_rank": 0 }],
+                "48hours": [{ "datetime": "2026-12-25T00:00:00.000+00:00", "median": 13.0, "volume": 2.0, "subtype": "intact" }],
+            })
+        );
+        // The server is gone: this comes from the cache.
+        assert_eq!(load_item_stats_in(&cache, &wfm, "flow"), Ok(Some(stats)));
+        std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[test]
+    fn a_missing_item_is_remembered_and_not_asked_for_again() {
+        let (base, server) = crate::wfm::tests::answer_in_order(vec![(404, "{}")]);
+        let (cache, wfm) = (scratch("not-found"), Wfm::for_test(base));
+        assert_eq!(load_item_stats_in(&cache, &wfm, "gone"), Ok(None));
+        assert_eq!(server.join().unwrap().len(), 1);
+        assert_eq!(std::fs::read(cache.join("stats/gone.json")).unwrap(), br#"{"not_found":true}"#);
+        // A second request would fail: nothing listens any more.
+        assert_eq!(load_item_stats_in(&cache, &wfm, "gone"), Ok(None));
+        std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[test]
+    fn errors_and_unusable_answers_are_not_cached() {
+        let (base, server) = crate::wfm::tests::answer_in_order(vec![(500, "{}"), (200, r#"{"payload":{}}"#)]);
+        let (cache, wfm) = (scratch("errors"), Wfm::for_test(base));
+        assert!(load_item_stats_in(&cache, &wfm, "flow").unwrap_err().starts_with("HTTP 500"));
+        assert!(load_item_stats_in(&cache, &wfm, "flow").unwrap_err().starts_with("Parse"));
+        server.join().unwrap();
+        assert!(!cache.join("stats/flow.json").exists());
+        for slug in ["", "..", "../x", "a/b", r"a\b", "c:x", "a?b"] {
+            assert!(load_item_stats_in(&cache, &wfm, slug).unwrap_err().starts_with("geçersiz"), "{slug:?}");
+        }
+        std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[test]
+    fn a_full_statistics_file_from_before_still_reads() {
+        let cache = scratch("old-format");
+        std::fs::create_dir(cache.join("stats")).unwrap();
+        let old = json!({ "90days": [{ "datetime": "2026-12-24T00:00:00.000+00:00", "median": 9, "volume": 3,
+            "open_price": 8, "donch_top": 12, "id": "x" }], "48hours": [] });
+        std::fs::write(cache.join("stats/flow.json"), old.to_string()).unwrap();
+        let wfm = Wfm::for_test("http://127.0.0.1:9".into());
+        let stats = load_item_stats_in(&cache, &wfm, "flow").unwrap().unwrap();
+        assert_eq!((stats.days[0].median, stats.days[0].volume, stats.not_found), (Some(9.0), Some(3.0), false));
+        std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[test]
+    fn the_item_list_is_downloaded_once_for_both_readers() {
+        let (base, server) =
+            crate::wfm::tests::answer_in_order(vec![(200, r#"{"data":[{"id":"a","slug":"flow","i18n":{"en":{"name":"Flow"}}}]}"#)]);
+        let (cache, wfm) = (scratch("items"), Wfm::for_test(base));
+        std::thread::scope(|scope| {
+            let seller = scope.spawn(|| load_market_items_in(&cache, &wfm, |b| Catalog::from_bytes(b).map_err(|e| e.to_string())));
+            let ui = scope.spawn(|| load_market_items_in(&cache, &wfm, |b| Ok(b.to_vec())));
+            assert!(!seller.join().unwrap().unwrap().is_empty());
+            assert!(ui.join().unwrap().unwrap().starts_with(b"{\"data\""));
+        });
+        assert_eq!(server.join().unwrap().len(), 1);
+        std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[test]
+    fn statistics_older_than_a_week_are_deleted() {
+        let dir = scratch("prune");
+        let day = Duration::from_secs(24 * 3600);
+        for (name, days) in [("old.json", 8), ("recent.json", 6), ("fresh.json", 0), ("old.txt", 8)] {
+            std::fs::write(dir.join(name), "{}").unwrap();
+            age_file(&dir.join(name), day * days);
+        }
+        prune_old_stats(&dir, STATS_MAX_AGE);
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["fresh.json", "old.txt", "recent.json"]);
+        // A missing directory is fine.
+        prune_old_stats(&dir.join("absent"), STATS_MAX_AGE);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_forgotten_book_is_fetched_again() {
         // Nothing listens here, so any request fails.
@@ -460,8 +655,8 @@ mod tests {
             { "datetime": "2026-12-24T00:00:00.000+00:00", "volume": 27, "median": 312.5, "mod_rank": 5 },
             { "datetime": "2026-12-24T00:00:00.000+00:00", "volume": 130, "median": 12.0, "mod_rank": 0 },
         ]});
-        assert_eq!(parse_sales(&raw, Some(0), None, now()), Some(Sales { value: 12.0, weekly: 130.0, trend_pct: 0.0 }));
-        assert_eq!(parse_sales(&raw, Some(5), None, now()).unwrap().value, 312.5);
+        assert_eq!(parse_sales(&parsed(&raw), Some(0), None, now()), Some(Sales { value: 12.0, weekly: 130.0, trend_pct: 0.0 }));
+        assert_eq!(parse_sales(&parsed(&raw), Some(5), None, now()).unwrap().value, 312.5);
     }
 
     #[test]
@@ -470,7 +665,7 @@ mod tests {
             "48hours": [{ "datetime": "2026-12-25T01:00:00.000+00:00", "volume": 6, "median": 40.0 }],
             "90days": [{ "datetime": "2026-12-22T00:00:00.000+00:00", "volume": 50, "median": 10.0 }],
         });
-        assert_eq!(parse_sales(&raw, None, None, now()).unwrap().value, 10.0);
+        assert_eq!(parse_sales(&parsed(&raw), None, None, now()).unwrap().value, 10.0);
     }
 
     #[test]
@@ -478,8 +673,8 @@ mod tests {
         let raw = json!({ "48hours": [], "90days": [
             { "datetime": "2026-12-05T00:00:00.000+00:00", "volume": 3, "median": 20.0 },
         ]});
-        assert_eq!(parse_sales(&raw, None, None, now()), Some(Sales { value: 20.0, weekly: 0.0, trend_pct: 0.0 }));
-        assert_eq!(parse_sales(&json!({}), None, None, now()), None);
+        assert_eq!(parse_sales(&parsed(&raw), None, None, now()), Some(Sales { value: 20.0, weekly: 0.0, trend_pct: 0.0 }));
+        assert_eq!(parse_sales(&ItemStats::default(), None, None, now()), None);
     }
 
     /// The trend of a week at `week` against a month-old price of `older`.
@@ -488,7 +683,7 @@ mod tests {
             { "datetime": "2026-12-22T00:00:00.000+00:00", "median": week.0, "volume": week.1 },
             { "datetime": "2026-11-20T00:00:00.000+00:00", "median": older.0, "volume": older.1 },
         ]});
-        parse_sales(&raw, None, None, now()).unwrap().trend_pct
+        parse_sales(&parsed(&raw), None, None, now()).unwrap().trend_pct
     }
 
     #[test]
@@ -515,7 +710,7 @@ mod tests {
             { "datetime": "2026-12-14T00:00:00.000+00:00", "median": 10.0, "volume": 20 },
             { "datetime": "2026-09-01T00:00:00.000+00:00", "median": 10.0, "volume": 20 },
         ]});
-        assert_eq!(parse_sales(&raw, None, None, now()).unwrap().trend_pct, 0.0);
+        assert_eq!(parse_sales(&parsed(&raw), None, None, now()).unwrap().trend_pct, 0.0);
     }
 
     #[test]

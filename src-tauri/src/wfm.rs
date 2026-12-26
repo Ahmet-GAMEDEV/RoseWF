@@ -648,26 +648,6 @@ impl Wfm {
         Ok(serde_json::Value::Object(book.into_iter().collect()))
     }
 
-    /// 90-day daily price statistics for an item (for the chart).
-    pub fn item_statistics(&self, url_name: &str) -> Result<serde_json::Value, String> {
-        let auth = self.auth_opt();
-        self.wait();
-        let mut req = self.agent
-            .get(&format!("{}/v1/items/{}/statistics", self.base, url_name))
-            .set("language", "en")
-            .set("platform", "pc")
-            .set("User-Agent", USER_AGENT);
-        if let Some(ref h) = auth {
-            req = req.set("Authorization", h);
-        }
-        let json: serde_json::Value = req
-            .call()
-            .map_err(|e| format!("stats: {}", e))?
-            .into_json()
-            .map_err(|e| format!("parse: {}", e))?;
-        Ok(json["payload"]["statistics_closed"]["90days"].clone())
-    }
-
     /// The internal WFM item detail for a slug (needed to create orders). The
     /// caller enriches it further; `Wfm` returns only what the wire gives.
     pub fn item_info(&self, url_name: &str) -> Result<serde_json::Value, String> {
@@ -1039,10 +1019,9 @@ impl Wfm {
         read_body(self.public_response("/v2/items")?)
     }
 
-    /// Closed-sale statistics (48 hours and 90 days) for one item.
-    pub fn sales_statistics(&self, slug: &str) -> Result<serde_json::Value, String> {
-        self.get_public(&format!("/v1/items/{}/statistics", slug))
-            .map(|j| j["payload"]["statistics_closed"].clone())
+    /// Closed-sale statistics (48 hours and 90 days) for one item, unparsed.
+    pub fn sales_statistics_bytes(&self, slug: &str) -> Result<Vec<u8>, String> {
+        read_body(self.public_response(&format!("/v1/items/{}/statistics", slug))?)
     }
 
     /// The best five sell and buy orders of users who are online right now.

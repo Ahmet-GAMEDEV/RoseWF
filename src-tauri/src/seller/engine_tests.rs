@@ -718,10 +718,10 @@ fn a_failed_refresh_reports_the_401_and_does_not_retry() {
 
 /// The new snapshot after a change, having checked that it is reported once.
 fn changed(rig: &Rig, since: &mut u64, what: &str) -> Snapshot {
-    let state = rig.engine.snapshot_if_changed(*since).unwrap_or_else(|| panic!("{what}: not reported"));
+    let state = rig.engine.snapshot_if_changed(*since, None).unwrap_or_else(|| panic!("{what}: not reported"));
     assert!(state.version > *since, "{what}");
     *since = state.version;
-    assert!(rig.engine.snapshot_if_changed(*since).is_none(), "{what}: reported twice");
+    assert!(rig.engine.snapshot_if_changed(*since, None).is_none(), "{what}: reported twice");
     state
 }
 
@@ -733,7 +733,7 @@ fn an_unchanged_state_is_not_sent_again() {
     assert_eq!(rig.engine.snapshot().version, since, "reading changes nothing");
     rig.engine.run_now();
     rig.engine.dismiss_offer(99);
-    assert!(rig.engine.snapshot_if_changed(since).is_none(), "nothing visible happened");
+    assert!(rig.engine.snapshot_if_changed(since, None).is_none(), "nothing visible happened");
 
     rig.engine.set_mode(Mode::Trial).unwrap();
     assert_eq!(changed(&rig, &mut since, "mode").mode, Mode::Trial);
@@ -792,6 +792,119 @@ fn a_snapshot_shares_the_plan_and_serializes_it_in_full() {
     let json = serde_json::to_value(&state).unwrap();
     assert_eq!(json["plan"]["sell"][0]["price"], 20);
     assert_eq!(json["version"], state.version);
+}
+
+#[test]
+fn an_unchanged_plan_is_not_sent_again() {
+    let rig = Rig::new("plan-version", "old");
+    let first = rig.engine.snapshot_if_changed(0, None).unwrap();
+    assert_eq!((first.plan_version, first.plan_unchanged, first.plan.is_none()), (0, false, true));
+
+    rig.engine.lock().set_plan(Arc::new(plan(vec![line("flow", Some(0), 20, 1)])));
+    let planned = rig.engine.snapshot_if_changed(first.version, Some(0)).unwrap();
+    assert_eq!((planned.plan_version, planned.plan_unchanged), (1, false));
+    assert!(planned.plan.is_some());
+
+    // A log line and an offer change the state, not the plan.
+    rig.engine.log("info", "x");
+    whisper(&rig, "flow", 20);
+    let later = rig.engine.snapshot_if_changed(planned.version, Some(1)).unwrap();
+    assert_eq!((later.plan_version, later.plan_unchanged), (1, true));
+    assert!(later.plan.is_none());
+    let json = serde_json::to_value(&later).unwrap();
+    assert_eq!((&json["planVersion"], &json["planUnchanged"], &json["plan"]), (&json!(1), &json!(true), &Value::Null));
+    // A changed username alone does not force the plan through either.
+    assert!(rig.engine.snapshot_since_plan(Some(1)).plan.is_none());
+
+    // A caller without it, and the unconditional snapshot, get the whole plan.
+    assert!(rig.engine.snapshot_if_changed(planned.version, None).unwrap().plan.is_some());
+    let full = rig.engine.snapshot();
+    assert!(full.plan.is_some() && !full.plan_unchanged);
+
+    rig.engine.lock().set_plan(Arc::new(plan(vec![])));
+    let next = rig.engine.snapshot_if_changed(later.version, Some(1)).unwrap();
+    assert_eq!((next.plan_version, next.plan_unchanged), (2, false));
+    assert!(next.plan.is_some());
+}
+
+// ── Saving ───────────────────────────────────────────────────────────────────
+
+fn saved_min_price(rig: &Rig) -> u32 {
+    load_store(&rig.dir).config.min_price
+}
+
+#[test]
+fn an_older_state_never_overwrites_a_newer_one() {
+    let rig = Rig::new("save-order", "old");
+    let prepare = |min_price| {
+        let mut inner = rig.engine.lock();
+        inner.store.config.min_price = min_price;
+        rig.engine.prepare_save(&mut inner)
+    };
+    let (older, newer) = (prepare(11), prepare(12));
+    assert!(older.as_ref().unwrap().0 < newer.as_ref().unwrap().0);
+    assert!(!newer.as_ref().unwrap().1.contains(&b'\n'), "compact JSON");
+    rig.engine.flush_save(newer);
+    rig.engine.flush_save(older);
+    assert_eq!(saved_min_price(&rig), 12);
+}
+
+#[test]
+fn the_state_stays_readable_while_a_write_is_waiting() {
+    let rig = Rig::new("save-unlocked", "old");
+    let writing = rig.engine.save_lock.lock().unwrap();
+    let engine = rig.engine.clone();
+    let saver = std::thread::spawn(move || engine.set_config(Config { min_price: 13, ..Config::default() }));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // The saver is stuck on the file, yet the state can be locked and read.
+    loop {
+        if let Ok(inner) = rig.engine.inner.try_lock() {
+            if inner.store.config.min_price == 13 {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "the state lock is held across the write");
+        std::thread::yield_now();
+    }
+    assert!(!saver.is_finished());
+    drop(writing);
+    saver.join().unwrap();
+    assert_eq!(saved_min_price(&rig), 13);
+}
+
+#[test]
+fn a_cycle_that_changes_nothing_writes_no_state() {
+    let rig = Rig::new("save-skip", "old");
+    rig.apply(vec![line("flow", Some(0), 10, 1)]).unwrap();
+    let file = rig.dir.join(STATE_FILE);
+    std::fs::remove_file(&file).unwrap();
+    rig.apply(vec![line("flow", Some(0), 10, 1)]).unwrap();
+    assert!(!file.exists());
+
+    // An expired cooldown is a change.
+    rig.engine.lock().store.cooldown.insert("old||".into(), now() - chrono::Duration::hours(25));
+    rig.apply(vec![line("flow", Some(0), 10, 1)]).unwrap();
+    assert!(load_store(&rig.dir).cooldown.is_empty());
+
+    // So is a listing the user deleted on the site.
+    std::fs::remove_file(&file).unwrap();
+    rig.site.lock().unwrap().orders.clear();
+    rig.apply(vec![]).unwrap();
+    let store = load_store(&rig.dir);
+    assert!(store.managed.is_empty() && store.cooldown.contains_key("flow|0|"));
+}
+
+#[test]
+fn a_failed_write_is_retried_by_the_next_cycle() {
+    let rig = Rig::new("save-retry", "old");
+    let file = rig.dir.join(STATE_FILE);
+    // A file cannot be renamed over a directory.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    rig.apply(vec![line("flow", Some(0), 10, 1)]).unwrap();
+    std::fs::remove_dir(&file).unwrap();
+    rig.apply(vec![line("flow", Some(0), 10, 1)]).unwrap();
+    assert_eq!(load_store(&rig.dir).managed.len(), 1);
 }
 
 // ── Sales statistics ─────────────────────────────────────────────────────────

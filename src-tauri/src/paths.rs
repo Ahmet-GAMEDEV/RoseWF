@@ -1,5 +1,6 @@
 //! Where this app keeps its files, and where it finds FrameForge's.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -30,13 +31,21 @@ fn local_app_data() -> PathBuf {
 }
 
 /// Write through a temporary file, so a crash cannot leave half a file behind.
+/// The data is on disk before the rename, so a power cut cannot leave an empty one.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = temp_path(path)?;
-    let result = std::fs::write(&tmp, bytes).and_then(|()| rename_with_retry(&tmp, path));
+    let result = write_synced(&tmp, bytes).and_then(|()| rename_with_retry(&tmp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// The file is closed on return; Windows cannot rename an open one.
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// A sibling of `path` no other write is using: `.{name}.{pid}.{counter}.tmp`.

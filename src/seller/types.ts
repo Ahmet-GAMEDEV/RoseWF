@@ -102,6 +102,9 @@ export interface SellerState {
   gameRunning: boolean;
   lastCycle: string | null;
   plan: Plan | null;
+  planVersion: number;
+  /** The backend left `plan` out: the one already held is still current. */
+  planUnchanged?: boolean;
   managed: Managed[];
   offers: Offer[];
   sales: Sale[];

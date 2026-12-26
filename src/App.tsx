@@ -53,14 +53,16 @@ export default function App() {
 
   // What is on screen. The backend answers null while that is still current,
   // so an idle poll renders nothing.
-  const seen = useRef<Pick<SellerState, "version" | "username">>({ version: 0, username: null });
+  const seen = useRef<{ version: number; planVersion: number | null; username: string | null }>(
+    { version: 0, planVersion: null, username: null },
+  );
   const refresh = useCallback(() => {
-    const { version, username } = seen.current;
-    invoke<SellerState | null>("seller_state_if_changed", { since: version, knownUsername: username })
+    const { version, planVersion, username } = seen.current;
+    invoke<SellerState | null>("seller_state_if_changed", { since: version, sincePlan: planVersion, knownUsername: username })
       .then(next => {
         if (!next) return;
-        seen.current = { version: next.version, username: next.username };
-        setState(next);
+        seen.current = { version: next.version, planVersion: next.planVersion, username: next.username };
+        setState(prev => (next.planUnchanged ? { ...next, plan: prev?.plan ?? null } : next));
       })
       .catch(() => {});
   }, []);

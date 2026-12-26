@@ -45,13 +45,18 @@ fn seller_state(state: State<AppState>) -> Snapshot {
 }
 
 /// The polling variant: `null` when version `since` is still current, so an idle
-/// app serializes nothing.
+/// app serializes nothing. The plan is left out when the caller holds version
+/// `since_plan` of it.
 #[tauri::command]
-fn seller_state_if_changed(state: State<AppState>, since: u64, known_username: Option<String>) -> Option<Snapshot> {
-    state
-        .engine
-        .snapshot_if_changed(since)
-        .or_else(|| (state.engine.username() != known_username).then(|| state.engine.snapshot()))
+fn seller_state_if_changed(
+    state: State<AppState>,
+    since: u64,
+    since_plan: Option<u64>,
+    known_username: Option<String>,
+) -> Option<Snapshot> {
+    state.engine.snapshot_if_changed(since, since_plan).or_else(|| {
+        (state.engine.username() != known_username).then(|| state.engine.snapshot_since_plan(since_plan))
+    })
 }
 
 #[tauri::command]
