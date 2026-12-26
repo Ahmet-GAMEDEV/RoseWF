@@ -21,6 +21,25 @@ pub struct ParsedTrade {
 
 const MAX_TRADE_BUFFER_BYTES: usize = 256 * 1024;
 const TRADE_SUCCESS_MARKER: &str = "the trade was successful";
+/// What the trade buffer keeps allocated once a trade is read.
+const IDLE_TRADE_BUFFER_BYTES: usize = 4096;
+
+/// ASCII case-insensitive `contains`, without a lowercased copy.
+pub(crate) fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    needle.is_empty() || haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+/// ASCII case-insensitive `rfind`. The index is a character boundary: non-ASCII
+/// bytes only match exactly, so a match starts where the needle's first
+/// character does.
+fn rfind_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return Some(haystack.len());
+    }
+    haystack.as_bytes().windows(needle.len()).rposition(|w| w.eq_ignore_ascii_case(needle))
+}
 
 /// Clean a single item line from a trade dialog:
 /// strips Warframe PUA rank-dot characters and normalises mod rank suffixes.
@@ -136,18 +155,14 @@ pub fn collect_trade_completion(
     while !trade_buffer.is_char_boundary(scan_start) {
         scan_start += 1;
     }
-    if !trade_buffer[scan_start..]
-        .to_ascii_lowercase()
-        .contains(TRADE_SUCCESS_MARKER)
-    {
+    if !contains_ascii_ci(&trade_buffer[scan_start..], TRADE_SUCCESS_MARKER) {
         return (false, None);
     }
 
-    let lower = trade_buffer.to_ascii_lowercase();
-    let trade = lower
-        .rfind("dialog::createokcancel")
+    let trade = rfind_ascii_ci(trade_buffer, "dialog::createokcancel")
         .and_then(|start| parse_trade_dialog(&trade_buffer[start..]));
     trade_buffer.clear();
+    trade_buffer.shrink_to(IDLE_TRADE_BUFFER_BYTES);
     (true, trade)
 }
 
@@ -465,6 +480,33 @@ mod trade_dialog_tests {
         let start = buffer.len() + 1 - (1 + TRADE_SUCCESS_MARKER.len());
         assert!(!buffer.is_char_boundary(start));
         assert!(!collect_trade_completion("x", &mut buffer).0);
+    }
+
+    #[test]
+    fn ascii_case_insensitive_search_keeps_utf8_offsets() {
+        let text = "Ünvan €€ DIALOG::CreateOkCancel ilk, sonra Dialog::createOKcancel Şğ";
+        let at = rfind_ascii_ci(text, "dialog::createokcancel").expect("found");
+        assert_eq!(at, text.rfind("Dialog::createOKcancel").unwrap());
+        assert!(text[at..].starts_with("Dialog::createOKcancel"));
+        assert!(contains_ascii_ci(text, "dialog::CREATEOKCANCEL ILK"));
+        assert!(contains_ascii_ci(text, "Şğ"), "non-ASCII matches exactly");
+        assert!(!contains_ascii_ci(text, "şĞ"), "and is not case folded");
+        assert!(!contains_ascii_ci("kısa", "much longer than the text"));
+        assert_eq!(rfind_ascii_ci("kısa", "yok"), None);
+        assert!(contains_ascii_ci("", ""));
+        assert_eq!(rfind_ascii_ci("ab", ""), Some(2));
+    }
+
+    #[test]
+    fn a_finished_trade_gives_the_big_buffer_back() {
+        let mut buffer = String::new();
+        collect_trade_completion(&"x".repeat(200 * 1024), &mut buffer);
+        assert!(buffer.capacity() >= 200 * 1024);
+
+        let log = format!("{}THE TRADE WAS SUCCESSFUL\n", dialog("Forma Blueprint", "Platinum x 9"));
+        let (done, parsed) = collect_trade_completion(&log, &mut buffer);
+        assert!(done && parsed.is_some());
+        assert!(buffer.capacity() <= IDLE_TRADE_BUFFER_BYTES, "capacity {}", buffer.capacity());
     }
 
     #[test]

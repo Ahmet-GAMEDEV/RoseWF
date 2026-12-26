@@ -30,6 +30,8 @@ const STATUS: Record<Mode, { label: string; color: string }> = {
 };
 
 const POLL_MS = 2000;
+/** While nobody can see the window. Sounds and toasts arrive as events, not by polling. */
+const HIDDEN_POLL_MS = 15000;
 
 function Emblem() {
   return (
@@ -67,9 +69,22 @@ export default function App() {
       .catch(() => {});
   }, []);
   useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const schedule = () => {
+      clearInterval(timer);
+      timer = setInterval(refresh, document.hidden ? HIDDEN_POLL_MS : POLL_MS);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) refresh();
+      schedule();
+    };
     refresh();
-    const timer = setInterval(refresh, POLL_MS);
-    return () => clearInterval(timer);
+    schedule();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [refresh]);
 
   // Thousands of items, only needed by the trading tab and the market popup, so

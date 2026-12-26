@@ -105,6 +105,9 @@ pub fn reconcile(
     for (order_id, m) in ours {
         let Some(order) = by_id.get(order_id.as_str()) else {
             out.vanished.push(order_id.clone());
+            // Its cooldown is only recorded from this outcome: keep this call
+            // from opening the listing again.
+            occupied.insert(&m.key);
             continue;
         };
         occupied.insert(&m.key);
@@ -272,6 +275,15 @@ mod tests {
         let old = HashMap::from([("a".to_string(), now() - Duration::hours(30))]);
         let out = reconcile(&sell, &HashSet::new(), &[], &HashMap::new(), &old, now(), GROW);
         assert_eq!(out.actions.len(), 1);
+    }
+
+    #[test]
+    fn a_vanished_listing_is_not_reopened_by_the_pass_that_finds_it_gone() {
+        let sell = [line("a", 10, 1), line("b", 9, 1)];
+        // No cooldown yet: the caller only starts it from this outcome.
+        let out = run(&sell, &[], vec![ours("o1", "a", 10, 1)], Limits { max_creates: 1, may_grow: true });
+        assert_eq!(out.vanished, vec!["o1".to_string()]);
+        assert_eq!(out.actions, vec![Action::Create { key: "b".into() }], "nor does it use up the cap");
     }
 
     #[test]

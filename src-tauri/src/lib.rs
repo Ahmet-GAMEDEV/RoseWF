@@ -174,12 +174,45 @@ fn flash_taskbar(app: &tauri::AppHandle) {
     }
 }
 
+// ─── WebView memory ───────────────────────────────────────────────────────────
+
+/// Tell WebView2 the window went to the tray (`low`) or is coming back.
+///
+/// Hiding the window leaves the webview "visible" as far as it knows, so the
+/// page is told as well: `document.hidden` is what slows the frontend's poll.
+/// Runtimes too old for the memory target keep their normal level.
+#[cfg(windows)]
+fn set_webview_low_memory(window: &tauri::WebviewWindow, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+
+    let level = if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+    let result = window.with_webview(move |webview| unsafe {
+        let controller = webview.controller();
+        let _ = controller.SetIsVisible(!low);
+        if let Ok(core) = controller.CoreWebView2() {
+            if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                let _ = wv19.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    });
+    if let Err(e) = result {
+        tracing::warn!("WebView2 bellek hedefi ayarlanamadı: {e}");
+    }
+}
+
+#[cfg(not(windows))]
+fn set_webview_low_memory(_window: &tauri::WebviewWindow, _low: bool) {}
+
 // ─── System tray ──────────────────────────────────────────────────────────────
 
 const TRAY_ID: &str = "main";
 
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        set_webview_low_memory(&window, false);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -365,6 +398,9 @@ pub fn run() {
                     && window.hide().is_ok()
                 {
                     api.prevent_close();
+                    if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                        set_webview_low_memory(&webview, true);
+                    }
                 }
             }
             tauri::WindowEvent::Destroyed => window.state::<AppState>().engine.shutdown(),

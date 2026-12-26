@@ -434,8 +434,8 @@ export default function SellerView({ state, onChanged, onInspect }: {
           {tab === "log" && (
             <ul className="p-2 text-12">
               {state.log.length === 0 && <li className="p-4 text-center text-muted">Henüz kayıt yok.</li>}
-              {state.log.map((l, i) => (
-                <li key={`${l.at}${i}`} className="flex gap-2 px-1 py-0.5">
+              {state.log.map(l => (
+                <li key={l.id} className="flex gap-2 px-1 py-0.5">
                   <span className="shrink-0 text-muted tabular-nums">{time(l.at)}</span>
                   <span className={l.level === "error" ? "text-danger" : l.level === "warn" ? "text-warning" : l.level === "sale" ? "text-success" : ""}>{l.text}</span>
                 </li>

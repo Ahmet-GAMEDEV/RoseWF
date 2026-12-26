@@ -73,6 +73,11 @@ impl LogTail {
         // query leaves the cursor untouched so the next filesystem event can retry.
         let id = file_identity(&file).ok()?;
         let restarted = self.file_id.is_some_and(|seen| seen != id) || meta.len() < self.pos;
+        // Nothing appended: the usual poll, which needs no read or allocation.
+        if !restarted && meta.len() == self.pos {
+            self.file_id = Some(id);
+            return None;
+        }
         let pos = if restarted { 0 } else { self.pos };
         file.seek(SeekFrom::Start(pos)).ok()?;
         let mut bytes = Vec::new();
@@ -170,6 +175,24 @@ mod log_tail_tests {
 
     fn text_of(tail: &mut LogTail) -> String {
         tail.read().map(|c| c.text).unwrap_or_default()
+    }
+
+    #[test]
+    fn polling_a_file_that_has_not_grown_keeps_cursor_and_identity() {
+        let path = scratch("idle.log");
+        append(&path, b"one\n\xc3");
+        let mut tail = LogTail::from_start(path.clone());
+        assert_eq!(text_of(&mut tail), "one\n");
+        let seen = tail.file_id;
+
+        assert!(tail.read().is_none());
+        assert!(tail.read().is_none());
+        assert_eq!(tail.pos, 5);
+        assert!(tail.file_id == seen && seen.is_some());
+        assert_eq!(tail.partial_char, b"\xc3", "an idle poll keeps the half character");
+
+        append(&path, b"\xb6\n");
+        assert_eq!(text_of(&mut tail), "ö\n");
     }
 
     #[test]

@@ -278,6 +278,57 @@ fn a_second_copy_of_the_app_cannot_sell() {
 }
 
 #[test]
+fn log_line_ids_grow_and_stay_with_their_line() {
+    let rig = Rig::new("log-ids", "old");
+    rig.engine.log("info", "bir");
+    rig.engine.log("warn", "iki");
+    let before: Vec<(u64, String)> = rig.engine.snapshot().log.into_iter().map(|l| (l.id, l.text)).collect();
+    assert!(before[0].0 > before[1].0, "newest first: {before:?}");
+
+    // Enough lines to push old ones out of the list.
+    for i in 0..LOG_LINES - 1 {
+        rig.engine.log("info", format!("satır {i}"));
+    }
+    let after = rig.engine.snapshot().log;
+    assert!(after.windows(2).all(|w| w[0].id > w[1].id));
+    let kept = after.last().unwrap();
+    assert_eq!((kept.id, kept.text.as_str()), (before[0].0, "iki"));
+}
+
+#[test]
+fn log_buffers_give_memory_back_after_a_burst() {
+    let rig = Rig::new("log-buffers", "old");
+    let path = rig.dir.join("EE.log");
+    std::fs::write(&path, "").unwrap();
+    let mut reader = GameLogReader::new(LogTail::from_end(path.clone()));
+    assert!(!rig.engine.read_game_log(&mut reader), "nothing new yet");
+
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    write!(file, "{}", "x".repeat(600 * 1024)).unwrap();
+    assert!(rig.engine.read_game_log(&mut reader));
+    assert!(reader.carry.capacity() >= 600 * 1024, "an unfinished line is kept whole");
+
+    writeln!(file).unwrap();
+    rig.engine.read_game_log(&mut reader);
+    assert!(reader.carry.capacity() <= IDLE_LOG_BUFFER_BYTES, "carry {}", reader.carry.capacity());
+
+    // A relaunch drops both buffers and their memory.
+    reader.trade.reserve(600 * 1024);
+    std::fs::write(&path, "new\n").unwrap();
+    assert!(rig.engine.read_game_log(&mut reader));
+    assert!(reader.trade.capacity() <= IDLE_LOG_BUFFER_BYTES, "trade {}", reader.trade.capacity());
+}
+
+#[test]
+fn the_log_is_polled_slowly_only_while_the_game_is_quiet() {
+    let secs = |running, since: Option<u64>| log_poll_interval(running, since.map(Duration::from_secs)).as_secs();
+    assert_eq!(secs(false, None), 5);
+    assert_eq!(secs(false, Some(61)), 5);
+    assert_eq!(secs(false, Some(3)), 1, "a log being written means the game is up");
+    assert_eq!(secs(true, None), 1);
+}
+
+#[test]
 fn only_a_price_cut_is_remembered_as_a_reprice() {
     let rig = Rig::new("reprice", "old");
     let apply = |price: u32, quantity: u32, hours| {

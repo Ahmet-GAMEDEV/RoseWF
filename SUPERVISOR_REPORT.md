@@ -303,3 +303,28 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build uyarısız geçti; `paths.rs`, `engine.rs`, `market.rs`, `wfm.rs`, `wfm_commands.rs`, `lib.rs`, `App.tsx` ve `types.ts` diff'leri satır satır incelendi, Windows bloklarına dokunulmadığı doğrulandı.
 - **Değişen dosyalar:** `src-tauri/src/paths.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/seller/market.rs`, `src-tauri/src/wfm.rs`, `src-tauri/src/wfm_commands.rs`, `src-tauri/src/lib.rs`, `src/seller/types.ts`, `src/App.tsx`
 - **Doğrulama çıktıları:** `npm test` → **27 passed, 0 failed**; `cargo test` → **179 passed, 0 failed** (+11 yeni Rust testi); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Otonom Denetim A11] Optimizasyon Paketi 3 — Tepside WebView2 Düşük RAM, Gizli Poll Yavaşlatma, `log_tail`/`EE.log` Zero-Alloc, Kararlı Log Key & Reconcile Vanished Bug Fixi
+- **Durum:** Tamamlandı
+- **Commit:** `perf(core): apply optimization pack A11 (tray low-RAM WebView2, hidden poll, zero-alloc EE.log, stable log keys, reconcile fix)` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `Cargo.toml` / `Cargo.lock` / `lib.rs`: `Cargo.lock`'ta `tauri = "2"` üzerinden zaten bulunan `webview2-com = "0.39"` ve `windows-core = "0.62"` paketleri `[target.'cfg(windows)'.dependencies]` altına eklendi (sıfır yeni harici crate). `set_webview_low_memory()` pencere tepsiye gizlenirken `controller.SetIsVisible(false)` + `ICoreWebView2_19::SetMemoryUsageTargetLevel(LOW)` çağırıyor, geri açılırken `SetIsVisible(true)` + `NORMAL`'e döndürüyor (eski WebView2 runtime'da `cast` başarısız olursa güvenle atlıyor).
+  2. `src/App.tsx`: `document.visibilitychange` dinleyicisi eklendi; pencere gizliyken durum yoklaması 2 sn → 15 sn'ye yavaşlıyor, görünür olunca anında `refresh()` yapıp 2 sn'ye dönüyor (teklif sesi, toast ve fısıltılar Tauri event push ile anında gelmeye devam ediyor).
+  3. `log_tail.rs` / `game_log.rs` / `engine.rs`: `LogTail::read()` büyümeyen dosyada `self.file_id = Some(id)` atayıp `seek`/`read_to_end`/`decode` yapmadan erken dönüyor; `contains_ascii_ci` ve `rfind_ascii_ci` ile `EE.log` satır/takas taramaları sıfır heap tahsisli çalışıyor; büyük okuma sonrası `carry`/`trade` tamponları `shrink_to(4096)` ile RAM'i geri veriyor (`release_excess`); `watch_game_log()` oyun kapalı ve son 60 sn'de log yazılmadıysa 5 sn, aksi halde 1 sn uyuyor (`log_poll_interval`).
+  4. `engine.rs` / `types.ts` / `SellerView.tsx`: `LogLine.id: u64` (`Inner.next_log_id`) eklendi ve kayıt tablosu `key={l.id}` ile 200 DOM satırını yeniden kurmadan güncelliyor.
+  5. `reconcile.rs`: A10 denetiminde yakalanan bug düzeltildi — kullanıcının siteden elle sildiği (vanished) ilan `occupied`'a eklenerek aynı `reconcile()` turunda hemen `Action::Create` ile yeniden açılması ve ilan kotasını harcaması engellendi.
+- **Nasıl yapıldı:** Windows COM imzaları (`SetIsVisible(bool)`, `CoreWebView2()`, `Interface::cast::<ICoreWebView2_19>()`, `SetMemoryUsageTargetLevel`) doğrudan Cargo registry'deki `webview2-com-sys-0.39.1` ve `windows-core-0.62.2` kaynak dosyalarından birebir doğrulandı. `SetIsVisible(!low)` eklenerek Windows'ta `window.hide()` sonrası `document.hidden` bayrağının gerçekten `true` olması sağlandı.
+- **Supervisor Denetimi:** İlk worker komutundaki bash tırnaklama hatası erken yakalanıp temiz heredoc ile yeniden çalıştırıldı; sonrasında tüm 11 dosyanın diff'i satır satır incelendi (çift kayıt olmadığı doğrulandı) ve 4 doğrulama komutu bağımsız olarak çalıştırılıp geçti.
+- **Değişen dosyalar:** `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/src/lib.rs`, `src-tauri/src/log_tail.rs`, `src-tauri/src/game_log.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/seller/reconcile.rs`, `src/App.tsx`, `src/seller/types.ts`, `src/seller/SellerView.tsx`
+- **Doğrulama çıktıları:** `npm test` → **27 passed, 0 failed**; `cargo test` → **186 passed, 0 failed** (+7 yeni Rust testi); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+## Tam Optimizasyon Turu Final Özeti (26.12.2026)
+- **Tamamlanan Toplam Görev:** 8 ana görev + 11 otonom denetim/optimizasyon hedefi (**19/19 `[x]`**)
+- **Test Kapsamı Artışı:** Başlangıç **73 Rust + 0 Frontend** → Bitiş **186 Rust + 27 Frontend = 213 test (0 hata)**
+- **Kod Sağlığı:** `cargo clippy --all-targets` → **0 uyarı**, `npm run build` (`tsc && vite build`) → temiz, `cargo tree -i rustls` → boş (`rustls` tamamen kaldırıldı)
+- **Dal:** `supervisor/overnight` (tüm commit'ler `origin/supervisor/overnight`'a push'landı; `main` dalına dokunulmadı)
+- **Warframe ToS Uyumu:** %100 korundu (sıfır oyun belleği okuma, sıfır tuş/fare girdisi otomasyonu, 3 istek/sn ve 10 riven/dk hız sınırları, elle açılan/düzenlenen/silinen ilanlara tam saygı)

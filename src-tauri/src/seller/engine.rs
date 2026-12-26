@@ -18,7 +18,7 @@ use super::market::LiveMarket;
 use super::planner::{self, Config, Inputs, Listed, Plan, SellLine, SetRecipe};
 use super::reconcile::{self, Action, Limits, LiveOrder, Managed};
 use super::source::{self, GameData, Inventory};
-use crate::game_log::{collect_trade_completion, parse_wfm_whisper, ParsedTrade, ParsedWfmWhisper};
+use crate::game_log::{collect_trade_completion, contains_ascii_ci, parse_wfm_whisper, ParsedTrade, ParsedWfmWhisper};
 use crate::log_tail::LogTail;
 use crate::wfm::{NewOrder, Wfm};
 use crate::{paths, platform};
@@ -178,6 +178,8 @@ struct Store {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogLine {
+    /// Grows with every line and never changes; the list's key on screen.
+    pub id: u64,
     pub at: DateTime<Utc>,
     pub level: &'static str,
     pub text: String,
@@ -266,6 +268,7 @@ struct Inner {
     offers: VecDeque<Offer>,
     next_offer_id: u64,
     log: VecDeque<LogLine>,
+    next_log_id: u64,
     version: u64,
     /// Username, today's trade count and the UTC day as last reported. All can
     /// change without the engine writing anything (login, logout, midnight UTC).
@@ -374,6 +377,25 @@ struct GameLogReader {
     trade: String,
 }
 
+/// Capacity a log buffer is cut back to once a burst has passed.
+const IDLE_LOG_BUFFER_BYTES: usize = 4096;
+
+/// Give back memory a burst left behind. A buffer that is still mostly in use is
+/// left alone, so a long unfinished trade is not reallocated on every read.
+fn release_excess(buffer: &mut String) {
+    if buffer.capacity() > 2 * buffer.len().max(IDLE_LOG_BUFFER_BYTES) {
+        buffer.shrink_to(IDLE_LOG_BUFFER_BYTES);
+    }
+}
+
+/// How long to wait before looking at EE.log again. `game_running` is only
+/// refreshed by a selling cycle, so a log that was just written to also counts
+/// as a running game: whispers stay prompt while the seller is stopped.
+fn log_poll_interval(game_running: bool, since_text: Option<Duration>) -> Duration {
+    let active = game_running || since_text.is_some_and(|t| t < Duration::from_secs(60));
+    Duration::from_secs(if active { 1 } else { 5 })
+}
+
 impl GameLogReader {
     fn new(tail: LogTail) -> Self {
         Self { tail, carry: String::new(), trade: String::new() }
@@ -409,7 +431,9 @@ impl Engine {
             _ => tracing::info!("{text}"),
         }
         let mut inner = self.lock();
-        inner.log.push_front(LogLine { at: Utc::now(), level, text });
+        inner.next_log_id += 1;
+        let id = inner.next_log_id;
+        inner.log.push_front(LogLine { id, at: Utc::now(), level, text });
         inner.log.truncate(LOG_LINES);
         inner.bump();
     }
@@ -934,23 +958,32 @@ impl Engine {
     /// Follow EE.log from its current end: trades and whispers as they happen.
     fn watch_game_log(self: Arc<Self>) {
         let mut reader = GameLogReader::new(LogTail::from_end(paths::ee_log()));
+        let mut last_text: Option<Instant> = None;
         loop {
-            self.read_game_log(&mut reader);
-            std::thread::sleep(Duration::from_secs(1));
+            if self.read_game_log(&mut reader) {
+                last_text = Some(Instant::now());
+            }
+            let game_running = self.lock().game_running;
+            std::thread::sleep(log_poll_interval(game_running, last_text.map(|t| t.elapsed())));
         }
     }
 
-    fn read_game_log(&self, reader: &mut GameLogReader) {
+    /// Returns whether the log had anything new.
+    fn read_game_log(&self, reader: &mut GameLogReader) -> bool {
+        let mut grew = false;
         while let Some(chunk) = reader.tail.read() {
+            grew = true;
             if chunk.restarted {
                 reader.trade.clear();
                 reader.carry.clear();
+                reader.trade.shrink_to(IDLE_LOG_BUFFER_BYTES);
+                reader.carry.shrink_to(IDLE_LOG_BUFFER_BYTES);
             }
             reader.carry.push_str(&chunk.text);
             let Some(end) = reader.carry.rfind('\n') else { continue };
             let lines: String = reader.carry.drain(..=end).collect();
             let mut events = Vec::new();
-            for line in lines.lines().filter(|l| l.to_lowercase().contains("(warframe.market)")) {
+            for line in lines.lines().filter(|l| contains_ascii_ci(l, "(warframe.market)")) {
                 events.push(Event::Whisper(parse_wfm_whisper(line)));
             }
             match collect_trade_completion(&lines, &mut reader.trade) {
@@ -958,11 +991,14 @@ impl Engine {
                 (true, None) => self.log("warn", "Bir takas bitti ama ayrıntısı okunamadı."),
                 _ => {}
             }
+            release_excess(&mut reader.carry);
+            release_excess(&mut reader.trade);
             if !events.is_empty() {
                 self.lock().events.extend(events);
                 self.wake.notify_all();
             }
         }
+        grew
     }
 
     fn on_trade(&self, worker: &mut Worker, trade: ParsedTrade, mode: Mode) {

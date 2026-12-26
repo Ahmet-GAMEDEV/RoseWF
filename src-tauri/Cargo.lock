@@ -1097,6 +1097,8 @@ dependencies = [
  "tracing-subscriber",
  "tungstenite",
  "ureq",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.52.0",
 ]
 
