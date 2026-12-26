@@ -87,5 +87,7 @@ export interface WfmStatPoint {
   datetime: string;
   median: number;
   volume: number;
+  /** Mods and arcanes have one bucket a day for rank 0 and one for the maximum. */
+  mod_rank?: number;
   subtype?: string;
 }

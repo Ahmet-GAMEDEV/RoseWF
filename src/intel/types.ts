@@ -186,6 +186,43 @@ export type SetArbitrageRow = {
   parts: SetPartLine[];
 };
 
+export type HistoryPoint = {
+  /** "2026-12-25". */
+  date: string;
+  price: number;
+  volume: number;
+};
+
+export type StockpileSignal = "strongBuy" | "buyDip" | "sellPeak" | "watchRise";
+
+/** All figures are of the unranked, intact form. */
+export type StockpileRow = {
+  name: string;
+  slug: string;
+  category: IntelCategory;
+  signal: StockpileSignal;
+  signal_reason: string;
+  /** Volume-weighted price of the last two days with sales. */
+  latest_price: number;
+  /** Mean of the daily prices over the whole window. */
+  sma_price: number;
+  dev_pct: number;
+  z_score: number;
+  period_min: number;
+  period_max: number;
+  /** Where the latest price lies between the minimum (0) and the maximum (100). */
+  range_pos_pct: number;
+  /** 20th and 80th percentile of the daily prices. */
+  support_price: number;
+  resistance_price: number;
+  avg_daily_vol: number;
+  vol_trend_pct: number;
+  vaulted: boolean;
+  owned: number;
+  /** Oldest first. */
+  history: HistoryPoint[];
+};
+
 export type MarketIntelReport = {
   window_days: number;
   sampled_days: number;
@@ -202,6 +239,7 @@ export type MarketIntelReport = {
   my_rivens: OwnedRivenValuation[];
   relic_advisor: RelicAdvisorRow[];
   set_arbitrage: SetArbitrageRow[];
+  stockpile_signals: StockpileRow[];
   notes: string[];
 };
 

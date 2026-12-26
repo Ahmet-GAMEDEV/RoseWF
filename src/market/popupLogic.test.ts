@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { orderWhisper, pickSubtype, statsFor, unitPrice } from "./popupLogic.ts";
+import { bestIngame, chartPoints, orderWhisper, pickSubtype, statsFor, unitPrice } from "./popupLogic.ts";
 import type { WfmPublicOrder } from "../types/market.ts";
 
 const order = (over: Partial<WfmPublicOrder> = {}): WfmPublicOrder => ({
@@ -26,6 +26,39 @@ test("statistics keep the shown subtype only", () => {
   const stats = [point("intact"), point("radiant"), point()];
   assert.deepEqual(statsFor(stats, "radiant"), [stats[1], stats[2]]);
   assert.deepEqual(statsFor(stats, null), stats);
+});
+
+test("the live price is that of a player in the game, per unit", () => {
+  const online = order({ platinum: 5, user: { ingameName: "A", reputation: 0, status: "online" } });
+  assert.equal(bestIngame([order({ platinum: 30, perTrade: 6 }), order(), online]), 5);
+  assert.equal(bestIngame([online]), null);
+  assert.equal(bestIngame(undefined), null);
+});
+
+const stat = (day: string, median: number, volume: number, mod_rank?: number) =>
+  ({ datetime: `2026-12-${day}T00:00:00.000+00:00`, median, volume, mod_rank });
+
+test("a chart covers calendar days, oldest first, and skips days without sales", () => {
+  const stats = [stat("20", 12, 1), stat("01", 10, 1), stat("07", 11, 1), stat("06", 9, 1), stat("19", 0, 0)];
+  const days = (n: number) => chartPoints(stats, n, null).points.map(p => p.date.slice(8));
+  assert.deepEqual(days(90), ["01", "06", "07", "20"]);
+  // The 7th is the first of the fourteen days up to the 20th.
+  assert.deepEqual(days(14), ["07", "20"]);
+  assert.deepEqual(chartPoints([], 14, null), { points: [], rank: null });
+});
+
+test("a chart never mixes ranks, and merges what else shares a day", () => {
+  const ranked = [stat("01", 10, 5, 0), stat("01", 90, 1, 5), stat("02", 11, 5, 0), stat("02", 95, 1, 5)];
+  const chart = (rank: number | null) => {
+    const { points, rank: shown } = chartPoints(ranked, 30, rank);
+    return [shown, ...points.map(p => p.price)];
+  };
+  assert.deepEqual(chart(0), [0, 10, 11]);
+  assert.deepEqual(chart(5), [5, 90, 95]);
+  assert.deepEqual(chart(4), [5, 90, 95]);
+  assert.deepEqual(chart(null), [0, 10, 11]);
+  assert.deepEqual(chartPoints([stat("01", 10, 1), stat("01", 20, 3)], 30, null).points,
+    [{ date: "2026-12-01", price: 17.5, volume: 4 }]);
 });
 
 test("whisper names the order's rank or subtype", () => {

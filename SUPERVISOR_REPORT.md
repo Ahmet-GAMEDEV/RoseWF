@@ -565,6 +565,27 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`73` modül, `388.78 kB` JS / `118.30 kB` gzip)
 
+---
+
+### [Product Director P6 · Öncelik #2] "Gelecek İçin Stok Yap" Dip/Zirve Yatırım Danışmanı & İnteraktif Al-Sat SVG Grafikleri
+- **Durum:** Tamamlandı
+- **Commit:** `feat(charts): add Stockpile Advisor (dip/peak Z-score) and interactive PriceVolumeChart SVG` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Rust Günlük Tarihçe & Dip/Zirve Motoru (`src-tauri/src/seller/intel.rs`):**
+     - `load_history()` ek HTTP isteği atmadan kronolojik günlük fiyat/hacim serisi (`Inputs.daily`, rapor bitince drop → 0 kalıcı RAM) topluyor.
+     - `stockpile_signals()`: 5+ gün, `>=15p`, `>=2/gün` hacim ve `stddev >= 0.5` filtreleriyle `strongBuy`, `buyDip`, `sellPeak`, `watchRise` sinyalleri, P20 destek / P80 direnç, dönem konum yüzdesi (`range_pos_pct`), Vaulted ve envanter sahipliği üretir (35 dip + 25 zirve dengeli tavan, `debug_assert!` invaryantlı).
+  2. **Paylaşımlı Saf SVG Borsa Grafiği (`src/shared/chartMath.ts`, `PriceVolumeChart.tsx`, `ItemMarketPopup.tsx`, `popupLogic.ts`):**
+     - Harici grafik kütüphanesi olmadan alan dolgulu fiyat çizgisi, SMA kesikli çizgisi, P20 Destek / P80 Direnç, günlük yükseliş/düşüş hacim barları, uç canlı fiyat okları (`▲`/`▼`), fare + ok tuşlu hover crosshair ve çakışmasız HTML etiket yerleştirme (`spreadLabels`).
+     - `ItemMarketPopup` içindeki basit sparkline yerine sıfır ek HTTP ile **14G / 30G / 90G** dönem seçicili, mod rank ayrımlı ve canlı satıcı/alıcı referanslı tam `PriceVolumeChart` geldi.
+  3. **8. Şablon — "📈 Stokla & Grafikler" (`src/intel/stockpileAdvisor.tsx`, `helpers.ts`, `types.ts`, `MarketIntelView.tsx`):**
+     - 4 KPI kartı, 7 günlük dönemde 30 güne geçiş önerisi, Sinyal/Kategori/Durum/Envanterim/Türkçe arama/5 sıralama, Dip–Zirve konum çubuğu, açılır tam grafik ve tek tık **"Canlı Piyasa & Alarm"**.
+- **Doğrulama çıktıları:**
+  - `npm test` → **101 passed, 0 failed** (+14 yeni frontend testi)
+  - `cargo test` → **276 passed, 0 failed** (+10 yeni Rust testi; **toplam 377 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`76` modül, `406.74 kB` JS / `123.46 kB` gzip)
+
+
 
 
 

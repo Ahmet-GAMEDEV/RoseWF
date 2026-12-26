@@ -1,11 +1,12 @@
-import { useState, useEffect, useId, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import ItemImg from "../ItemImg";
 import { TAURI_COMMANDS } from "../constants/tauri";
 import type { WfmItemInfo, WfmItemOrders, WfmPublicOrder, WfmStatPoint } from "../types/market";
 import type { WfmCreateOrderArgs } from "../types/tauri";
 import { invokeWfm } from "../lib/wfm";
-import { orderWhisper, pickSubtype, statsFor, unitPrice } from "./popupLogic";
+import PriceVolumeChart from "../shared/PriceVolumeChart";
+import { bestIngame, chartPoints, orderWhisper, pickSubtype, statsFor, unitPrice } from "./popupLogic";
 import WatchForm from "./WatchForm";
 
 // ── Tailwind class constants (formerly ItemMarketPopup.css) ───────────────────
@@ -29,9 +30,6 @@ const IMP_CLOSE =
   "bg-transparent border-0 text-muted text-22 cursor-pointer px-1 leading-none transition-colors duration-100 self-start hover:text-danger";
 
 const IMP_CHART_WRAP = "px-4 pt-2 pb-1 shrink-0";
-const IMP_CHART = "w-full h-14 block";
-const IMP_CHART_LABELS = "flex justify-between text-10 text-muted mt-0.5";
-const IMP_CHART_LAST = "text-orokin-bright font-semibold";
 
 const IMP_RANK_ROW =
   "flex items-center gap-1.5 px-4 py-1.5 border-b border-b-[var(--color-border)] shrink-0";
@@ -135,42 +133,36 @@ interface Props {
 
 function fmt(n: number) { return Math.round(n).toLocaleString("tr-TR"); }
 
-// ── Sparkline ─────────────────────────────────────────────────────────────────
+// ── Price history ─────────────────────────────────────────────────────────────
 
-function Sparkline({ data }: { data: WfmStatPoint[] }) {
-  const gradient = useId().replace(/\W/g, "");
-  const pts = data.slice(-21); // last 3 weeks
-  if (pts.length < 2) return null;
-  const prices = pts.map(d => d.median);
-  const W = 320, H = 56;
-  const min = Math.min(...prices) * 0.97;
-  const max = Math.max(...prices) * 1.03;
-  const range = max - min || 1;
-  const x = (i: number) => (i / (pts.length - 1)) * W;
-  const y = (p: number) => H - ((p - min) / range) * H;
-  const polyline = pts.map((p, i) => `${x(i)},${y(p.median)}`).join(" ");
-  const area = `${x(0)},${H} ` + polyline + ` ${x(pts.length - 1)},${H}`;
-  const lo = fmt(Math.min(...prices));
-  const hi = fmt(Math.max(...prices));
-  const last = fmt(prices[prices.length - 1]);
+const PERIODS = [14, 30, 90] as const;
 
+/** Every period is cut from the 90 days already loaded; changing it asks nothing. */
+function PriceHistory({ stats, subtype, rank, liveSell, liveBuy, name }: {
+  stats: WfmStatPoint[]; subtype: string | null; rank: number;
+  liveSell: number | null; liveBuy: number | null; name: string;
+}) {
+  const [days, setDays] = useState<(typeof PERIODS)[number]>(30);
+  const chart = useMemo(() => chartPoints(statsFor(stats, subtype), days, rank), [stats, subtype, days, rank]);
+  // The live orders are for `rank`; next to another rank's history they would mislead.
+  const comparable = chart.rank == null || chart.rank === rank;
   return (
     <div className={IMP_CHART_WRAP}>
-      <svg viewBox={`0 0 ${W} ${H}`} className={IMP_CHART} preserveAspectRatio="none">
-        <defs>
-          <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--color-orokin)" stopOpacity="0.35" />
-            <stop offset="100%" stopColor="var(--color-void-teal)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        <polygon points={area} fill={`url(#${gradient})`} />
-        <polyline points={polyline} fill="none" stroke="var(--color-orokin)" strokeWidth="1.8" strokeLinejoin="round" />
-      </svg>
-      <div className={IMP_CHART_LABELS}>
-        <span>{lo}p</span>
-        <span className={IMP_CHART_LAST}>{last}p güncel</span>
-        <span>{hi}p</span>
-      </div>
+      <PriceVolumeChart points={chart.points} label={`${name} ${days} günlük fiyat ve hacim grafiği`}
+        // A small window keeps its room for the orders.
+        height={window.innerHeight < 680 ? 84 : 132}
+        liveSell={comparable ? liveSell : null} liveBuy={comparable ? liveBuy : null}
+        toolbar={
+          <div className={IMP_TYPE_BTNS + " items-center"} role="group" aria-label="Grafik dönemi">
+            {chart.rank != null && <span className={IMP_ORDER_RANK} title="Grafikteki mod seviyesi">r{chart.rank}</span>}
+            {PERIODS.map(p => (
+              <button key={p} type="button" className={p === days ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN}
+                aria-pressed={p === days} title={`Son ${p} gün`} onClick={() => setDays(p)}>
+                {p}G
+              </button>
+            ))}
+          </div>
+        } />
     </div>
   );
 }
@@ -452,7 +444,10 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
         )}
 
         {/* ── Price chart ── */}
-        {!loadingS && shownStats.length > 0 && <Sparkline data={shownStats} />}
+        {!loadingS && shownStats.length > 0 && (
+          <PriceHistory stats={stats} subtype={subtype} rank={modRank} name={displayName}
+            liveSell={bestIngame(orders?.sell)} liveBuy={bestIngame(orders?.buy)} />
+        )}
 
         {/* ── Rank selector (mods/arcanes only) ── */}
         {modMaxRank !== null && (

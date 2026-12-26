@@ -53,6 +53,17 @@ const SET_MIN_MARGIN_PCT: f64 = 8.0;
 const LIQUID_HIGH_PER_DAY: f64 = 5.0;
 const LIQUID_MEDIUM_PER_DAY: f64 = 1.5;
 
+// Dips to stock up on and peaks to sell into, see `stockpile_signals`.
+const MIN_SIGNAL_DAYS: u32 = 5;
+const MIN_SIGNAL_PRICE: f64 = 15.0;
+const MIN_SIGNAL_DAILY_VOL: f64 = 2.0;
+/// Below this many platinum of spread a price counts as constant.
+const MIN_STDDEV: f64 = 0.5;
+const TOP_STOCKPILE: usize = 60;
+/// The dips' share of [`TOP_STOCKPILE`]; the rest is for peaks and rises.
+const TOP_STOCKPILE_BUYS: usize = 35;
+const STOCKPILE_CATEGORIES: [&str; 5] = ["primeSet", "primePart", "arcane", "mod", "relic"];
+
 const CATEGORIES: [(&str, &str); 7] = [
     ("arcane", "Arcane"),
     ("primeSet", "Prime Set"),
@@ -86,6 +97,8 @@ pub struct MarketIntelReport {
     pub relic_advisor: Vec<RelicAdvisorRow>,
     /// Every priced prime set against its parts, widest gap first.
     pub set_arbitrage: Vec<SetArbitrageRow>,
+    /// Items far from their usual price: dips first, then peaks and rises.
+    pub stockpile_signals: Vec<StockpileRow>,
     /// What is missing or out of date, for the user.
     pub notes: Vec<String>,
 }
@@ -300,6 +313,47 @@ pub struct SetArbitrageRow {
     pub parts: Vec<SetPartLine>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HistoryPoint {
+    /// "2026-12-25".
+    pub date: String,
+    pub price: f64,
+    pub volume: f64,
+}
+
+/// An item whose price is far from its average in the window. All figures are of
+/// the unranked, intact form.
+#[derive(Clone, Debug, Serialize)]
+pub struct StockpileRow {
+    pub name: String,
+    pub slug: String,
+    pub category: &'static str,
+    /// "strongBuy", "buyDip", "sellPeak" or "watchRise".
+    pub signal: &'static str,
+    pub signal_reason: String,
+    /// Volume-weighted price of the last two days with sales.
+    pub latest_price: f64,
+    /// Mean of the daily prices.
+    pub sma_price: f64,
+    pub dev_pct: f64,
+    pub z_score: f64,
+    pub period_min: f64,
+    pub period_max: f64,
+    /// Where the latest price lies between the minimum (0) and the maximum (100).
+    pub range_pos_pct: f64,
+    /// 20th and 80th percentile of the daily prices.
+    pub support_price: f64,
+    pub resistance_price: f64,
+    pub avg_daily_vol: f64,
+    /// Volume of the later half of the days against the earlier half.
+    pub vol_trend_pct: f64,
+    pub vaulted: bool,
+    /// Copies in the inventory; for a set, how many the owned parts make.
+    pub owned: u32,
+    /// Oldest first.
+    pub history: Vec<HistoryPoint>,
+}
+
 // ─── Price aggregation ────────────────────────────────────────────────────────
 
 /// Sums over the closed sales of one item. The `base` pair counts only the
@@ -348,6 +402,17 @@ impl ItemAgg {
 }
 
 pub type Aggregates = HashMap<String, ItemAgg>;
+
+/// One day's sales of the unranked, intact form of an item.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DaySample {
+    pub date: NaiveDate,
+    pub price: f64,
+    pub volume: f64,
+}
+
+/// Item name → its days with sales, oldest first.
+pub type DailyPrices = HashMap<String, Vec<DaySample>>;
 
 #[derive(Deserialize)]
 struct PriceRecord<'a> {
@@ -1248,14 +1313,18 @@ fn set_row(
     })
 }
 
+/// Every prime set, and whether the parts come from the real recipes.
+fn prime_sets(input: &Inputs) -> (Vec<SetParts<'_>>, bool) {
+    if input.game_recipes.is_empty() {
+        (catalog_sets(&input.catalog), false)
+    } else {
+        (recipe_sets(&input.game_items, &input.game_recipes, &input.catalog), true)
+    }
+}
+
 /// What each prime set sells for against its parts sold one by one.
 fn set_arbitrage(input: &Inputs, all: &[MarketMover]) -> Vec<SetArbitrageRow> {
-    let exact = !input.game_recipes.is_empty();
-    let sets = if exact {
-        recipe_sets(&input.game_items, &input.game_recipes, &input.catalog)
-    } else {
-        catalog_sets(&input.catalog)
-    };
+    let (sets, exact) = prime_sets(input);
     let by_slug: HashMap<&str, &MarketMover> = all.iter().map(|m| (m.slug.as_str(), m)).collect();
     let open = open_drops(&input.drops, &input.catalog);
     let mut seen = HashSet::new();
@@ -1291,6 +1360,208 @@ fn owned_parts(
         }
     }
     owned
+}
+
+/// Market slug → unranked mods and arcanes in the inventory: a ranked copy sells
+/// at another price.
+fn owned_mods(
+    inventory: &HashMap<String, OwnedItem>,
+    game: &HashMap<String, GameItem>,
+    catalog: &Catalog,
+) -> HashMap<String, u32> {
+    let mut owned: HashMap<String, u32> = HashMap::new();
+    for (unique_name, item) in inventory {
+        let count = u32::try_from(item.unranked()).unwrap_or(0);
+        if count == 0 {
+            continue;
+        }
+        let name = match game.get(unique_name) {
+            Some(g) if item.name.is_empty() => &g.name,
+            _ => &item.name,
+        };
+        let Some((market, _)) = catalog.resolve(unique_name, name) else { continue };
+        if market.has_tag("mod") || market.has_tag("arcane_enhancement") {
+            let total = owned.entry(market.slug.clone()).or_default();
+            *total = total.saturating_add(count);
+        }
+    }
+    owned
+}
+
+// ─── Dips and peaks ───────────────────────────────────────────────────────────
+
+/// Linear interpolation between the two nearest ranks; `p` from 0 to 1.
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    let Some(last) = sorted.len().checked_sub(1) else { return 0.0 };
+    let rank = p.clamp(0.0, 1.0) * last as f64;
+    let low = rank.floor() as usize;
+    sorted[low] + (sorted[(low + 1).min(last)] - sorted[low]) * (rank - low as f64)
+}
+
+/// The figures a signal rests on.
+struct PriceStats {
+    latest: f64,
+    mean: f64,
+    dev_pct: f64,
+    z_score: f64,
+    min: f64,
+    max: f64,
+    range_pos_pct: f64,
+    support: f64,
+    resistance: f64,
+    vol_trend_pct: f64,
+}
+
+/// `None` with fewer than two days. Every price and volume is above 0.
+fn price_stats(days: &[DaySample]) -> Option<PriceStats> {
+    let [.., before, last] = days else { return None };
+    let latest = (before.price * before.volume + last.price * last.volume) / (before.volume + last.volume);
+    let count = days.len() as f64;
+    let mean = days.iter().map(|d| d.price).sum::<f64>() / count;
+    let stddev = (days.iter().map(|d| (d.price - mean).powi(2)).sum::<f64>() / count).sqrt();
+    let mut sorted: Vec<f64> = days.iter().map(|d| d.price).collect();
+    sorted.sort_by(f64::total_cmp);
+    let (min, max) = (sorted[0], sorted[sorted.len() - 1]);
+    // With an odd number of days the middle one belongs to neither half.
+    let half = days.len() / 2;
+    let volume = |days: &[DaySample]| days.iter().map(|d| d.volume).sum::<f64>();
+    let (earlier, later) = (volume(&days[..half]), volume(&days[days.len() - half..]));
+    Some(PriceStats {
+        latest,
+        mean,
+        dev_pct: percent(latest - mean, mean),
+        z_score: if stddev < MIN_STDDEV { 0.0 } else { (latest - mean) / stddev },
+        min,
+        max,
+        range_pos_pct: percent(latest - min, max - min).clamp(0.0, 100.0),
+        support: percentile(&sorted, 0.2),
+        resistance: percentile(&sorted, 0.8),
+        vol_trend_pct: percent(later - earlier, earlier),
+    })
+}
+
+/// The signal and, for the user, why.
+fn price_signal(s: &PriceStats) -> Option<(&'static str, String)> {
+    let level = |side: &str| {
+        format!("Güncel {:.1}p, dönem ortalamasının ({:.1}p) %{:.0} {side}", s.latest, s.mean, s.dev_pct.abs())
+    };
+    if s.z_score <= -1.2 && s.dev_pct <= -12.0 && s.range_pos_pct <= 25.0 {
+        let level = level("altında");
+        Some(("strongBuy", format!("{level} ve dönemin dibine yakın (z {:.1}). Destek ~{:.1}p.", s.z_score, s.support)))
+    } else if s.z_score <= -0.75 && s.dev_pct <= -7.0 && s.range_pos_pct <= 35.0 {
+        let level = level("altında");
+        Some(("buyDip", format!("{level} (z {:.1}). Destek ~{:.1}p; kademeli alım düşünülebilir.", s.z_score, s.support)))
+    } else if s.z_score >= 1.2 && s.dev_pct >= 12.0 && s.range_pos_pct >= 80.0 {
+        let level = level("üstünde");
+        Some((
+            "sellPeak",
+            format!("{level} ve zirveye yakın (z {:+.1}). Direnç ~{:.1}p; stok eritmek için uygun.", s.z_score, s.resistance),
+        ))
+    } else if s.z_score >= 0.75 && s.dev_pct >= 8.0 && s.vol_trend_pct > 10.0 {
+        let level = level("üstünde");
+        Some(("watchRise", format!("{level} ve hacim %{:.0} arttı: talep yükseliyor.", s.vol_trend_pct)))
+    } else {
+        None
+    }
+}
+
+/// Liquid items that trade well below or above their average in the window.
+fn stockpile_signals(input: &Inputs, all: &[MarketMover]) -> Vec<StockpileRow> {
+    if input.sampled_days < MIN_SIGNAL_DAYS {
+        return Vec::new();
+    }
+    // Without both drop tables nothing can be called vaulted.
+    let open = open_drops(&input.drops, &input.catalog);
+    let nodes = open.is_some().then(|| relic_nodes(&input.drops.missions));
+    let is_open = |slug: &str| open.as_ref().is_none_or(|o| o.contains(slug));
+    let (sets, _) = prime_sets(input);
+    let set_parts: HashMap<&str, &[(&MarketItem, u32)]> =
+        sets.iter().filter(|s| !s.parts.is_empty()).map(|s| (s.set.slug.as_str(), s.parts.as_slice())).collect();
+    let count = |owned: &HashMap<String, u32>, slug: &str| owned.get(slug).copied().unwrap_or(0);
+
+    let mut buys: Vec<StockpileRow> = Vec::new();
+    let mut sells: Vec<StockpileRow> = Vec::new();
+    for item in all.iter().filter(|m| STOCKPILE_CATEGORIES.contains(&m.category)) {
+        let Some(days) = input.daily.get(&item.name).filter(|d| d.len() >= MIN_SIGNAL_DAYS as usize) else { continue };
+        let Some(stats) = price_stats(days) else { continue };
+        // A sampled day without a sale counts as one of volume 0.
+        let avg_daily_vol = days.iter().map(|d| d.volume).sum::<f64>() / f64::from(input.sampled_days);
+        if stats.latest < MIN_SIGNAL_PRICE || avg_daily_vol < MIN_SIGNAL_DAILY_VOL {
+            continue;
+        }
+        let Some((signal, signal_reason)) = price_signal(&stats) else { continue };
+
+        let slug = item.slug.as_str();
+        let (vaulted, owned) = match item.category {
+            "primeSet" => set_parts.get(slug).map_or((false, 0), |parts| {
+                let complete = parts.iter().map(|(p, qty)| count(&input.owned_parts, &p.slug) / (*qty).max(1)).min();
+                (!parts.iter().any(|(p, _)| is_open(&p.slug)), complete.unwrap_or(0))
+            }),
+            "primePart" => (!is_open(slug), count(&input.owned_parts, slug)),
+            "relic" => {
+                let relic = item.name.strip_suffix(" Relic").unwrap_or(&item.name);
+                // Requiem relics come from outside the mission table and are never vaulted.
+                let vaulted = !relic.starts_with("Requiem ") && nodes.as_ref().is_some_and(|n| !n.contains_key(relic));
+                (vaulted, input.owned_relics.get(relic).map_or(0, |o| o.total))
+            }
+            _ => (false, count(&input.owned_mods, slug)),
+        };
+
+        debug_assert!(
+            stats.min <= stats.latest + 1e-6 && stats.latest <= stats.max + 1e-6,
+            "{}: {} is not within {}..{}",
+            item.name,
+            stats.latest,
+            stats.min,
+            stats.max
+        );
+        debug_assert!((0.0..=100.0).contains(&stats.range_pos_pct), "{}: {}", item.name, stats.range_pos_pct);
+        debug_assert!(stats.support <= stats.resistance + 1e-6, "{}: {} > {}", item.name, stats.support, stats.resistance);
+        debug_assert!(days.windows(2).all(|d| d[0].date < d[1].date), "{}: {days:?}", item.name);
+
+        let row = StockpileRow {
+            name: item.name.clone(),
+            slug: item.slug.clone(),
+            category: item.category,
+            signal,
+            signal_reason,
+            latest_price: stats.latest,
+            sma_price: stats.mean,
+            dev_pct: stats.dev_pct,
+            z_score: stats.z_score,
+            period_min: stats.min,
+            period_max: stats.max,
+            range_pos_pct: stats.range_pos_pct,
+            support_price: stats.support,
+            resistance_price: stats.resistance,
+            avg_daily_vol,
+            vol_trend_pct: stats.vol_trend_pct,
+            vaulted,
+            owned,
+            history: days
+                .iter()
+                .map(|d| HistoryPoint { date: d.date.format("%Y-%m-%d").to_string(), price: d.price, volume: d.volume })
+                .collect(),
+        };
+        if matches!(signal, "strongBuy" | "buyDip") {
+            buys.push(row);
+        } else {
+            sells.push(row);
+        }
+    }
+
+    // The clear signal first, then the wider deviation. `all` is sorted by name
+    // and the sort is stable, so ties come out the same every time.
+    for (list, clear, cap) in
+        [(&mut buys, "strongBuy", TOP_STOCKPILE_BUYS), (&mut sells, "sellPeak", TOP_STOCKPILE - TOP_STOCKPILE_BUYS)]
+    {
+        list.sort_by(|a, b| {
+            (b.signal == clear).cmp(&(a.signal == clear)).then_with(|| b.z_score.abs().total_cmp(&a.z_score.abs()))
+        });
+        list.truncate(cap);
+    }
+    buys.append(&mut sells);
+    buys
 }
 
 // ─── Rivens ───────────────────────────────────────────────────────────────────
@@ -1536,6 +1807,8 @@ pub struct Inputs {
     pub sampled_days: u32,
     pub price_source: &'static str,
     pub aggregates: Aggregates,
+    /// Dropped with the rest of the inputs once the report is built.
+    pub daily: DailyPrices,
     pub catalog: Catalog,
     pub drops: Drops,
     pub weekly: Vec<WeeklyRiven>,
@@ -1545,6 +1818,7 @@ pub struct Inputs {
     /// Empty without FrameForge's recipe cache.
     pub game_recipes: HashMap<String, Vec<Component>>,
     pub owned_parts: HashMap<String, u32>,
+    pub owned_mods: HashMap<String, u32>,
     pub notes: Vec<String>,
 }
 
@@ -1554,6 +1828,7 @@ pub fn build_report(mut input: Inputs) -> MarketIntelReport {
     let riven_market = riven_market(&input.weekly);
     let veiled_rivens = veiled_rivens(&input.weekly);
     let set_arbitrage = set_arbitrage(&input, &all);
+    let stockpile_signals = stockpile_signals(&input, &all);
     let my_rivens = value_rivens(std::mem::take(&mut input.owned_rivens), &input.game_items, &riven_market, &veiled_rivens);
     let relic_advisor = relic_advisor(&input.drops, &all, &input.aggregates, scale, &input.catalog, &input.owned_relics);
     MarketIntelReport {
@@ -1572,6 +1847,7 @@ pub fn build_report(mut input: Inputs) -> MarketIntelReport {
         my_rivens,
         relic_advisor,
         set_arbitrage,
+        stockpile_signals,
         notes: input.notes,
     }
 }
@@ -1661,16 +1937,34 @@ fn prune_history(dir: &Path, today: NaiveDate) {
     }
 }
 
-/// The summed sales of the window's days, and how many days there were. A day's
-/// file never changes, so a stored one is not downloaded again.
-fn load_history(wfm: &Wfm, dir: &Path, base: &str, window_days: u32, today: NaiveDate) -> (Aggregates, u32) {
+/// Adds one day to the sums and to the per-day prices. Only the base form counts
+/// for the latter: on a day when nothing but ranked copies sold, their price
+/// would look like a jump.
+fn add_day(total: &mut Aggregates, daily: &mut DailyPrices, date: NaiveDate, day: Aggregates) {
+    for (name, sum) in &day {
+        let Some(price) = sum.base_price() else { continue };
+        let sample = DaySample { date, price, volume: sum.base_volume };
+        match daily.get_mut(name) {
+            Some(days) => days.push(sample),
+            None => {
+                daily.insert(name.clone(), vec![sample]);
+            }
+        }
+    }
+    merge(total, day);
+}
+
+/// The summed sales of the window's days, the same day by day, and how many days
+/// there were. A day's file never changes, so a stored one is not downloaded again.
+fn load_history(wfm: &Wfm, dir: &Path, base: &str, window_days: u32, today: NaiveDate) -> (Aggregates, DailyPrices, u32) {
     prune_history(dir, today);
-    let (mut total, mut days, mut failures) = (Aggregates::new(), 0, 0);
+    let (mut total, mut daily, mut days, mut failures) = (Aggregates::new(), DailyPrices::new(), 0, 0);
     for offset in sample_offsets(window_days) {
-        let file = format!("price_history_{}.json", (today - chrono::Duration::days(offset)).format("%Y-%m-%d"));
+        let date = today - chrono::Duration::days(offset);
+        let file = format!("price_history_{}.json", date.format("%Y-%m-%d"));
         let path = dir.join(&file);
         if let Some(day) = std::fs::read(&path).ok().and_then(|b| parse_day(&b).ok()) {
-            merge(&mut total, day);
+            add_day(&mut total, &mut daily, date, day);
             days += 1;
             continue;
         }
@@ -1684,7 +1978,7 @@ fn load_history(wfm: &Wfm, dir: &Path, base: &str, window_days: u32, today: Naiv
         });
         match fetched {
             Ok(day) => {
-                merge(&mut total, day);
+                add_day(&mut total, &mut daily, date, day);
                 days += 1;
                 failures = 0;
             }
@@ -1696,13 +1990,15 @@ fn load_history(wfm: &Wfm, dir: &Path, base: &str, window_days: u32, today: Naiv
             }
         }
     }
-    (total, days)
+    // The days were read newest first.
+    daily.values_mut().for_each(|list| list.reverse());
+    (total, daily, days)
 }
 
 /// Everything public: price history, drop tables and riven statistics.
 fn load_public(wfm: &Wfm, cache: &Path, urls: &Urls, window_days: u32, force: bool, today: NaiveDate) -> Inputs {
     let mut input = Inputs { window_days, price_source: "relics.run", ..Default::default() };
-    (input.aggregates, input.sampled_days) =
+    (input.aggregates, input.daily, input.sampled_days) =
         load_history(wfm, &cache.join("history"), &urls.history, window_days, today);
     let expected = sample_offsets(window_days).len() as u32;
     if input.sampled_days == 0 {
@@ -1792,6 +2088,7 @@ pub(crate) fn load(wfm: &Wfm, window_days: u32, force_refresh: bool) -> Result<M
         }
     }
     input.owned_parts = owned_parts(&inventory, &input.game_items, &input.catalog);
+    input.owned_mods = owned_mods(&inventory, &input.game_items, &input.catalog);
     input.owned_relics = owned_relics(&inventory, &input.game_items, &input.catalog);
     Ok(build_report(input))
 }
@@ -2227,12 +2524,17 @@ mod tests {
         answers.extend([(200, body); 6]);
         let (base, server) = crate::wfm::tests::answer_in_order(answers);
         let (dir, wfm) = (scratch("days"), Wfm::for_test(base.clone()));
-        let (first, days) = load_history(&wfm, &dir, &base, 7, today());
+        let (first, daily, days) = load_history(&wfm, &dir, &base, 7, today());
         assert_eq!((days, first["X"].volume), (6, 6.0));
+        // Yesterday is missing; the rest comes oldest first.
+        let dates: Vec<String> = daily["X"].iter().map(|d| d.date.to_string()).collect();
+        assert_eq!(dates, ["2026-12-19", "2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"]);
+        assert!(daily["X"].iter().all(|d| (d.price, d.volume) == (10.0, 1.0)));
         let requests = server.join().unwrap();
         assert!(requests[0].starts_with("GET /price_history_2026-12-25.json "), "{}", requests[0]);
         // The server is gone: the stored days still count.
-        assert_eq!(load_history(&wfm, &dir, &base, 7, today()).1, 6);
+        let (_, stored, days) = load_history(&wfm, &dir, &base, 7, today());
+        assert_eq!((days, stored), (6, daily));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2252,6 +2554,7 @@ mod tests {
         assert!(fallback.notes.iter().any(|n| n.contains("eski kopya")), "{:?}", fallback.notes);
         let report = build_report(fallback);
         assert_eq!(report.top_by_volume[0].volume, 60.0);
+        assert!(report.stockpile_signals.is_empty());
         std::fs::remove_dir_all(cache).unwrap();
     }
 
@@ -2386,5 +2689,205 @@ mod tests {
         let got: Vec<(&str, f64)> = rows.iter().map(|r| (r.name.as_str(), r.diff)).collect();
         // One blade only, so Fang looks better than it is.
         assert_eq!(got, [("Fang Prime Set", 70.0), ("Bo Prime Set", -40.0), ("Lex Prime Set", 2.0)]);
+    }
+
+    #[test]
+    fn a_day_with_only_ranked_sales_is_not_a_daily_price() {
+        let (mut total, mut daily) = (Aggregates::new(), DailyPrices::new());
+        let ranked = json!({ "order_type": "closed", "median": 200.0, "volume": 3, "mod_rank": 5 });
+        add_day(&mut total, &mut daily, today(), day(json!({ "A": [closed(10.0, 4.0), ranked], "B": [ranked] })));
+        assert_eq!(daily, HashMap::from([("A".to_string(), vec![DaySample { date: today(), price: 10.0, volume: 4.0 }])]));
+        assert_eq!((total["A"].volume, total["B"].volume), (7.0, 3.0));
+    }
+
+    /// Inputs in which each item sold at these prices, `volume` a day, up to yesterday.
+    fn signal_inputs(catalog: Catalog, items: &[(&str, &[f64], f64)]) -> Inputs {
+        let mut input = Inputs { window_days: 7, catalog, ..Default::default() };
+        for &(name, prices, volume) in items {
+            input.sampled_days = input.sampled_days.max(prices.len() as u32);
+            let mut list = Vec::new();
+            for (i, &price) in prices.iter().enumerate() {
+                let date = today() - chrono::Duration::days((prices.len() - i) as i64);
+                list.push(DaySample { date, price, volume });
+                merge(&mut input.aggregates, day(json!({ (name): [closed(price, volume)] })));
+            }
+            input.daily.insert(name.to_string(), list);
+        }
+        input
+    }
+
+    fn signals(items: &[(&str, &[f64], f64)]) -> Vec<StockpileRow> {
+        build_report(signal_inputs(catalog(), items)).stockpile_signals
+    }
+
+    const DIP: &[f64] = &[100.0, 100.0, 100.0, 100.0, 100.0, 60.0, 60.0];
+    const PEAK: &[f64] = &[100.0, 100.0, 100.0, 100.0, 100.0, 140.0, 140.0];
+    const FLAT: &[f64] = &[100.0; 7];
+
+    #[test]
+    fn percentiles_interpolate_between_ranks() {
+        let sorted = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+        assert_eq!([0.0, 0.2, 0.5, 0.8, 1.0].map(|p| percentile(&sorted, p)), [10.0, 20.0, 35.0, 50.0, 60.0]);
+        assert_eq!((percentile(&[7.0], 0.2), percentile(&[], 0.5)), (7.0, 0.0));
+    }
+
+    #[test]
+    fn deep_dips_and_high_peaks_are_strong_signals() {
+        let rows = signals(&[("Arcane Energize", DIP, 5.0), ("Ash Prime Set", PEAK, 5.0), ("Soma Prime Barrel", FLAT, 5.0)]);
+        let got: Vec<(&str, &str)> = rows.iter().map(|r| (r.name.as_str(), r.signal)).collect();
+        assert_eq!(got, [("Arcane Energize", "strongBuy"), ("Ash Prime Set", "sellPeak")]);
+
+        let dip = &rows[0];
+        assert_eq!((dip.slug.as_str(), dip.category), ("arcane_energize", "arcane"));
+        assert_eq!((dip.latest_price, dip.period_min, dip.period_max, dip.range_pos_pct), (60.0, 60.0, 100.0, 0.0));
+        assert!((dip.sma_price - 620.0 / 7.0).abs() < 1e-9 && (dip.z_score + 1.5811).abs() < 1e-3, "{dip:?}");
+        assert!((dip.dev_pct + 32.258).abs() < 1e-3 && dip.signal_reason.contains("%32 altında"), "{dip:?}");
+        assert_eq!((dip.avg_daily_vol, dip.vol_trend_pct, dip.history.len()), (5.0, 0.0, 7));
+        assert_eq!(dip.history[6], HistoryPoint { date: "2026-12-25".into(), price: 60.0, volume: 5.0 });
+        assert_eq!(rows[1].range_pos_pct, 100.0);
+    }
+
+    #[test]
+    fn a_milder_dip_is_a_buy_dip() {
+        // Mean 93.25, latest 86: 7.8% below, 30% up the range.
+        let rows = signals(&[("Ash Prime Set", &[100.0, 100.0, 100.0, 100.0, 94.0, 80.0, 86.0, 86.0], 5.0)]);
+        assert_eq!(rows.iter().map(|r| r.signal).collect::<Vec<_>>(), ["buyDip"]);
+        assert!((rows[0].range_pos_pct - 30.0).abs() < 1e-9 && rows[0].dev_pct > -12.0, "{:?}", rows[0]);
+    }
+
+    #[test]
+    fn a_rise_needs_growing_volume() {
+        // Up by 9%, too little for a peak.
+        let mut input = signal_inputs(catalog(), &[("Ash Prime Set", &[100.0, 100.0, 100.0, 100.0, 100.0, 113.0, 113.0], 5.0)]);
+        let all = movers(&input.aggregates, 1.0, &input.catalog);
+        assert!(stockpile_signals(&input, &all).is_empty());
+        for sample in &mut input.daily.get_mut("Ash Prime Set").unwrap()[4..] {
+            sample.volume = 10.0;
+        }
+        let rows = stockpile_signals(&input, &all);
+        assert_eq!((rows[0].signal, rows[0].vol_trend_pct), ("watchRise", 100.0));
+        assert!(rows[0].signal_reason.contains("hacim %100 arttı"), "{}", rows[0].signal_reason);
+    }
+
+    #[test]
+    fn the_latest_price_is_weighted_by_volume() {
+        let mut input = signal_inputs(catalog(), &[("Ash Prime Set", &[100.0, 100.0, 100.0, 100.0, 100.0, 70.0, 50.0], 5.0)]);
+        input.daily.get_mut("Ash Prime Set").unwrap()[5].volume = 15.0;
+        assert_eq!(build_report(input).stockpile_signals[0].latest_price, 65.0);
+    }
+
+    #[test]
+    fn steady_cheap_thin_and_foreign_items_give_no_signal() {
+        // 11% down, but with less than half a platinum of spread.
+        let steady = [2.0, 2.0, 2.0, 1.6, 1.6].map(|price| DaySample { date: today(), price, volume: 1.0 });
+        assert_eq!(price_stats(&steady).unwrap().z_score, 0.0);
+        assert!(signals(&[("Ash Prime Set", FLAT, 5.0)]).is_empty());
+
+        let cheap: Vec<f64> = DIP.iter().map(|p| p / 5.0).collect();
+        assert!(signals(&[("Ash Prime Set", &cheap, 5.0)]).is_empty());
+        assert!(signals(&[("Ash Prime Set", DIP, 1.9)]).is_empty());
+        assert_eq!(signals(&[("Ash Prime Set", DIP, 2.0)]).len(), 1);
+        assert!(signals(&[("Rifle Riven Mod (Veiled)", DIP, 5.0), ("Ayatan Amber Star", DIP, 5.0)]).is_empty());
+    }
+
+    #[test]
+    fn fewer_than_five_days_give_no_signal() {
+        let four: &[f64] = &[100.0, 100.0, 100.0, 50.0];
+        assert!(signals(&[("Ash Prime Set", four, 9.0)]).is_empty());
+        // Enough days in all, but this item sold on four of them.
+        let names = |rows: Vec<StockpileRow>| rows.into_iter().map(|r| r.name).collect::<Vec<_>>();
+        assert_eq!(names(signals(&[("Ash Prime Set", four, 9.0), ("Arcane Energize", DIP, 5.0)])), ["Arcane Energize"]);
+        // Days without a sale count towards the average volume: 5 × 2.5 over 7.
+        let five: &[f64] = &[100.0, 100.0, 100.0, 60.0, 60.0];
+        assert_eq!(names(signals(&[("Ash Prime Set", five, 2.5)])), ["Ash Prime Set"]);
+        assert_eq!(names(signals(&[("Ash Prime Set", five, 2.5), ("Arcane Energize", DIP, 5.0)])), ["Arcane Energize"]);
+    }
+
+    #[test]
+    fn signals_know_what_is_vaulted_and_what_is_owned() {
+        let signal_catalog = || {
+            let mut items = catalog().items().to_vec();
+            items.push(item("axi_v1_relic", "Axi V1 Relic", &["relic"]));
+            items.push(item("requiem_i_relic", "Requiem I Relic", &["relic"]));
+            items.push(item("soma_prime_set", "Soma Prime Set", &["set", "prime"]));
+            items.push(item("soma_prime_stock", "Soma Prime Stock", &["prime"]));
+            Catalog::from_items(items)
+        };
+        let inventory: HashMap<String, OwnedItem> = [
+            ("Ash Prime Systems Blueprint", 3, None),
+            ("Soma Prime Barrel", 2, None),
+            ("Soma Prime Stock", 5, None),
+            // Two of the six are ranked, and the only Condition Overload is.
+            ("Arcane Energize", 6, Some(4)),
+            ("Condition Overload", 1, Some(0)),
+        ]
+        .into_iter()
+        .map(|(name, amount, unranked)| {
+            let mod_ranks = unranked.map(|n| BTreeMap::from([("0".to_string(), n)]));
+            (format!("/L/{name}"), OwnedItem { name: name.into(), amount, mod_ranks, ..Default::default() })
+        })
+        .collect();
+        let names = [
+            "Arcane Energize",
+            "Ash Prime Set",
+            "Ash Prime Systems Blueprint",
+            "Axi A1 Relic",
+            "Axi V1 Relic",
+            "Condition Overload",
+            "Requiem I Relic",
+            "Soma Prime Barrel",
+            "Soma Prime Set",
+        ];
+        let rows = |drops| {
+            let mut input = signal_inputs(signal_catalog(), &names.map(|n| (n, DIP, 5.0)));
+            input.owned_parts = owned_parts(&inventory, &HashMap::new(), &input.catalog);
+            input.owned_mods = owned_mods(&inventory, &HashMap::new(), &input.catalog);
+            let relics = OwnedRelicCounts { intact: 2, radiant: 1, total: 3, ..Default::default() };
+            input.owned_relics = HashMap::from([("Axi A1".to_string(), relics)]);
+            input.drops = drops;
+            build_report(input).stockpile_signals
+        };
+        let known = rows(sample_drops());
+        let got: Vec<(&str, bool, u32)> = known.iter().map(|r| (r.name.as_str(), r.vaulted, r.owned)).collect();
+        assert_eq!(
+            got,
+            [
+                ("Arcane Energize", false, 4),
+                ("Ash Prime Set", false, 3),
+                ("Ash Prime Systems Blueprint", false, 3),
+                ("Axi A1 Relic", false, 3),
+                ("Axi V1 Relic", true, 0),
+                ("Condition Overload", false, 0),
+                ("Requiem I Relic", false, 0),
+                // Only the vaulted V1 gives the barrel.
+                ("Soma Prime Barrel", true, 2),
+                // Two barrels and five stocks make two sets.
+                ("Soma Prime Set", true, 2),
+            ]
+        );
+        // Without the drop tables nothing is known to be vaulted.
+        assert!(rows(Drops::default()).iter().all(|r| !r.vaulted));
+    }
+
+    #[test]
+    fn dips_and_peaks_are_capped_apart_and_keep_the_invariants() {
+        let sold: Vec<(String, Vec<f64>)> = (0..160)
+            .map(|i| {
+                let end = f64::from(i) / 8.0 + if i % 2 == 0 { 40.0 } else { 160.0 };
+                (format!("Test {i:03} Prime Blade"), vec![97.0, 104.0, 100.0, 99.0, 101.0, end + 3.0, end])
+            })
+            .collect();
+        let items: Vec<(&str, &[f64], f64)> = sold.iter().map(|(n, p)| (n.as_str(), p.as_slice(), 5.0)).collect();
+        let rows = signals(&items);
+        assert_eq!(rows.len(), 60);
+        assert!(rows[..35].iter().all(|r| r.signal == "strongBuy") && rows[35..].iter().all(|r| r.signal == "sellPeak"));
+        for r in &rows {
+            assert!(r.period_min <= r.latest_price + 1e-6 && r.latest_price <= r.period_max + 1e-6, "{r:?}");
+            assert!((0.0..=100.0).contains(&r.range_pos_pct) && r.support_price <= r.resistance_price, "{r:?}");
+            assert!(r.history.windows(2).all(|d| d[0].date < d[1].date), "{r:?}");
+        }
+        for list in [&rows[..35], &rows[35..]] {
+            assert!(list.windows(2).all(|r| r[0].z_score.abs() >= r[1].z_score.abs()));
+        }
     }
 }

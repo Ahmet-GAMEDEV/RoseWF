@@ -5,9 +5,10 @@ import {
   filterRelicAdvisor, formatChance, formatCompact, formatPlat, rivenWhisper, summarizeOwnedRelics,
   type RelicFilter, type RelicSort,
   filterSetArbitrage, summarizeSetArbitrage, type SetArbitrageFilter, type SetArbitrageSort,
+  filterStockpileSignals, summarizeStockpileSignals, type StockpileFilter, type StockpileSort,
 } from "./helpers.ts";
 import type {
-  CategoryShare, LiveRivenAuction, ModFarmRow, PrimeFarmRow, RelicAdvisorRow, RivenMarketRow, SetArbitrageRow,
+  CategoryShare, LiveRivenAuction, ModFarmRow, PrimeFarmRow, RelicAdvisorRow, RivenMarketRow, SetArbitrageRow, StockpileRow,
 } from "./types";
 
 const share = (category: CategoryShare["category"], turnover: number, volume: number): CategoryShare =>
@@ -278,4 +279,68 @@ test("the set summary prefers liquid opportunities and finds the nearest set", (
   assert.equal(summarizeSetArbitrage([SETS[2], SETS[3]]).bestAssemble?.name, "Braton Prime Set");
   assert.deepEqual(summarizeSetArbitrage([]),
     { bestAssemble: null, bestPartOut: null, opportunities: 0, ownedSets: 0, nearest: null });
+});
+
+const stock = (name: string, over: Partial<StockpileRow>): StockpileRow => ({
+  name, slug: name, category: "primeSet", signal: "buyDip", signal_reason: "", latest_price: 50, sma_price: 60, dev_pct: 0,
+  z_score: 0, period_min: 40, period_max: 80, range_pos_pct: 25, support_price: 45, resistance_price: 75, avg_daily_vol: 5,
+  vol_trend_pct: 0, vaulted: false, owned: 0, history: [], ...over,
+});
+
+const STOCK = [
+  stock("Inaros Prime Set", { signal: "strongBuy", z_score: -1.4, dev_pct: -30, latest_price: 90, avg_daily_vol: 3 }),
+  stock("Arcane Energize", { category: "arcane", z_score: -2, dev_pct: -8, latest_price: 70, avg_daily_vol: 40, owned: 1 }),
+  stock("Soma Prime Barrel", { category: "primePart", z_score: -1, dev_pct: -9, latest_price: 20, avg_daily_vol: 9, vaulted: true }),
+  stock("Ash Prime Set", { signal: "sellPeak", z_score: 1.5, dev_pct: 20, latest_price: 120, avg_daily_vol: 6, owned: 2 }),
+  stock("Axi V1 Relic", { category: "relic", signal: "sellPeak", z_score: 2.2, dev_pct: 14, latest_price: 30, avg_daily_vol: 7, vaulted: true }),
+  stock("Condition Overload", { category: "mod", signal: "watchRise", z_score: 2.5, dev_pct: 10, latest_price: 25, avg_daily_vol: 8 }),
+];
+const ANY_STOCK: StockpileFilter = { query: "", signal: "all", category: "all", vaulted: "all", onlyOwned: false, sortBy: "deepestDip" };
+const stockNames = (over: Partial<StockpileFilter>) =>
+  filterStockpileSignals(STOCK, { ...ANY_STOCK, ...over }).map(r => r.name.split(" ")[0]);
+
+test("stockpile signals are narrowed by signal, category, vault, inventory and text", () => {
+  assert.equal(stockNames({}).length, 6);
+  assert.deepEqual(stockNames({ signal: "strongBuy" }), ["Inaros"]);
+  assert.deepEqual(stockNames({ signal: "sellPeak" }), ["Ash", "Axi"]);
+  assert.deepEqual(stockNames({ category: "arcane" }), ["Arcane"]);
+  assert.deepEqual(stockNames({ vaulted: "vaulted" }), ["Soma", "Axi"]);
+  assert.deepEqual(stockNames({ vaulted: "open" }), ["Arcane", "Inaros", "Ash", "Condition"]);
+  assert.deepEqual(stockNames({ onlyOwned: true }), ["Arcane", "Ash"]);
+  assert.deepEqual(stockNames({ query: "  İNAROS " }), ["Inaros"]);
+  assert.deepEqual(stockNames({ query: "condıtıon" }), ["Condition"]);
+  assert.deepEqual(stockNames({ query: "prime", signal: "sellPeak", onlyOwned: true }), ["Ash"]);
+  assert.deepEqual(stockNames({ query: "yok" }), []);
+});
+
+test("stockpile signals sort five ways without touching the input", () => {
+  const before = STOCK.map(r => r.name);
+  const expected: Record<StockpileSort, string[]> = {
+    deepestDip: ["Arcane", "Inaros", "Soma", "Ash", "Axi", "Condition"],
+    highestPeak: ["Condition", "Axi", "Ash", "Soma", "Inaros", "Arcane"],
+    devPct: ["Inaros", "Ash", "Axi", "Condition", "Soma", "Arcane"],
+    volume: ["Arcane", "Soma", "Condition", "Axi", "Ash", "Inaros"],
+    price: ["Ash", "Inaros", "Arcane", "Axi", "Condition", "Soma"],
+  };
+  for (const [sortBy, names] of Object.entries(expected)) {
+    assert.deepEqual(stockNames({ sortBy: sortBy as StockpileSort }), names, sortBy);
+  }
+  assert.deepEqual(STOCK.map(r => r.name), before);
+  // Equal rows fall back to the name.
+  assert.deepEqual(filterStockpileSignals([stock("B", {}), stock("A", {})], ANY_STOCK).map(r => r.name), ["A", "B"]);
+});
+
+test("the stockpile summary prefers clear signals", () => {
+  const sum = summarizeStockpileSignals(STOCK);
+  // Energize has the lower z-score, but only the milder signal.
+  assert.equal(sum.bestDip?.name, "Inaros Prime Set");
+  assert.equal(sum.vaultedDip?.name, "Soma Prime Barrel");
+  // A rise is not a reason to sell yet.
+  assert.equal(sum.bestPeak?.name, "Axi V1 Relic");
+  assert.deepEqual(sum.ownedPeaks.map(r => r.name), ["Ash Prime Set"]);
+  assert.deepEqual([sum.ownedPeakValue, sum.ownedRows], [240, 2]);
+
+  assert.equal(summarizeStockpileSignals(STOCK.slice(1)).bestDip?.name, "Arcane Energize");
+  assert.deepEqual(summarizeStockpileSignals([]),
+    { bestDip: null, vaultedDip: null, bestPeak: null, ownedPeaks: [], ownedPeakValue: 0, ownedRows: 0 });
 });
