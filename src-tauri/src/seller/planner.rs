@@ -33,6 +33,8 @@ pub struct Config {
     pub cycle_minutes: u64,
     /// Slugs the user locked: never listed, never sent to ducats.
     pub locked: Vec<String>,
+    /// Extra margin a fresh listing of a rising item asks. 0 = off.
+    pub rising_margin_pct: u32,
 }
 
 impl Default for Config {
@@ -48,6 +50,7 @@ impl Default for Config {
             resume_on_start: false,
             cycle_minutes: 10,
             locked: Vec::new(),
+            rising_margin_pct: 15,
         }
     }
 }
@@ -61,6 +64,7 @@ impl Config {
         // 0 means no limit, so there is no lower bound.
         self.daily_trades = self.daily_trades.min(100);
         self.cycle_minutes = self.cycle_minutes.clamp(5, 240);
+        self.rising_margin_pct = self.rising_margin_pct.min(50);
         self
     }
 }
@@ -75,6 +79,30 @@ pub enum Kind {
     Relic,
     Riven,
     Other,
+}
+
+/// A price that moved this many percent, up or down, is a trend.
+const TREND_PCT: f64 = 12.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Trend {
+    Falling,
+    #[default]
+    Stable,
+    Rising,
+}
+
+impl Trend {
+    pub fn of(trend_pct: f64) -> Self {
+        if trend_pct >= TREND_PCT {
+            Trend::Rising
+        } else if trend_pct <= -TREND_PCT {
+            Trend::Falling
+        } else {
+            Trend::Stable
+        }
+    }
 }
 
 /// One thing in the inventory that warframe.market can trade.
@@ -123,6 +151,10 @@ pub struct SellLine {
     /// What it really sells for, from completed trades.
     pub value: f64,
     pub weekly: f64,
+    pub trend_pct: f64,
+    pub trend: Trend,
+    /// What the trend did to this line, for the UI.
+    pub margin_note: Option<String>,
     pub reason: String,
     /// Someone in game is already paying (almost) this price.
     pub buyer: Option<Buyer>,
@@ -335,6 +367,29 @@ pub fn beats_ducats(price: u32, ducats: Option<u32>) -> bool {
         }
 }
 
+/// The middle of the three cheapest asks.
+fn typical_ask(book: &Book) -> Option<f64> {
+    let top = &book.asks[..book.asks.len().min(3)];
+    top.get(top.len() / 2).copied()
+}
+
+/// A rising item that sells well first tries for more than `base`, the ordinary
+/// price. `None` when that does not apply or would not raise it. From 48 hours
+/// unsold on, the ordinary price and its discounts take over again.
+pub fn rising_price(base: u32, sales: Sales, book: &Book, listed: Option<Listed>, margin_pct: u32) -> Option<u32> {
+    let fresh = listed.is_none_or(|l| l.hours < 48.0);
+    if margin_pct == 0 || !fresh || sales.weekly < 10.0 || Trend::of(sales.trend_pct) != Trend::Rising {
+        return None;
+    }
+    let margin = f64::from(margin_pct) / 100.0;
+    let target = sales.value * (1.0 + margin);
+    let ceiling = sales.value * (1.2 + margin).min(1.8);
+    let raised = typical_ask(book).map_or(target, |ask| ask.max(target)).min(ceiling);
+    // Rounding must not step over the ceiling; the nudge absorbs float noise.
+    let price = raised.round().min((ceiling + 1e-9).floor()) as u32;
+    (price > base).then_some(price)
+}
+
 /// The price to list at: next to the cheapest serious sellers, never far above
 /// what buyers really pay, never below 60 % of it. An old listing gets cheaper,
 /// but undercuts the cheapest seller only if its price was not lowered in the
@@ -343,11 +398,9 @@ pub fn beats_ducats(price: u32, ducats: Option<u32>) -> bool {
 pub fn list_price(sales: Sales, book: &Book, listed: Option<Listed>) -> u32 {
     let value = sales.value;
     let liquid = sales.weekly >= 10.0;
-    let top = &book.asks[..book.asks.len().min(3)];
-    let Some(&cheapest) = top.first() else {
+    let (Some(&cheapest), Some(typical_ask)) = (book.asks.first(), typical_ask(book)) else {
         return if liquid { value.round().max(1.0) as u32 } else { 0 };
     };
-    let typical_ask = top[top.len() / 2];
     let mut price = if !liquid {
         typical_ask.min(value)
     } else if typical_ask >= 0.6 * value {
@@ -583,17 +636,28 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         } else {
             None
         };
-        let price = match &book {
-            Some(b) => list_price(c.sales, b, input.listed.get(&key).copied()),
+        let listed = input.listed.get(&key).copied();
+        let base = match &book {
+            Some(b) => list_price(c.sales, b, listed),
             None => c.sales.value.round() as u32,
         };
+        // Judged without the margin: an item that only qualified thanks to it
+        // would be removed after 48 hours and then listed afresh, again and again.
         let worth = match c.kind {
-            Kind::PrimePart => beats_ducats(price, c.ducats),
-            _ => price >= cfg.min_price,
+            Kind::PrimePart => beats_ducats(base, c.ducats),
+            _ => base >= cfg.min_price,
         };
         if !worth {
             continue;
         }
+        let raised = book.as_ref().and_then(|b| rising_price(base, c.sales, b, listed, cfg.rising_margin_pct));
+        let price = raised.unwrap_or(base);
+        let trend = Trend::of(c.sales.trend_pct);
+        let margin_note = match trend {
+            Trend::Rising if raised.is_some() => Some(format!("Yükseliş (+{:.0}%) · yüksek marj", c.sales.trend_pct)),
+            Trend::Falling => Some(format!("Düşüş ({:.0}%)", c.sales.trend_pct)),
+            _ => None,
+        };
         let buyer = book
             .as_ref()
             .and_then(|b| b.bids.iter().find(|b| b.in_game))
@@ -613,6 +677,9 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
             price,
             value: (c.sales.value * 10.0).round() / 10.0,
             weekly: c.sales.weekly,
+            trend_pct: c.sales.trend_pct,
+            trend,
+            margin_note,
             reason: c.reason.clone(),
             buyer,
         });

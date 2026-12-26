@@ -35,6 +35,17 @@ function detail(l: SellLine) {
   return parts.join(" · ");
 }
 
+function TrendBadge({ line }: { line: SellLine }) {
+  if (line.trend === "stable") return null;
+  const rising = line.trend === "rising";
+  return (
+    <span className={`ml-1.5 whitespace-nowrap text-10 ${rising ? "text-success" : "text-danger"}`}
+      title="Son 7 günün satış fiyatı, 15–90 gün öncesine göre">
+      {rising ? "↗ +" : "↘ "}{Math.round(line.trendPct)}%
+    </span>
+  );
+}
+
 function Table({ head, children, empty }: { head: ReactNode; children: ReactNode[]; empty: string }) {
   if (children.length === 0) return <p className="p-6 text-center text-muted">{empty}</p>;
   return (
@@ -91,7 +102,9 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
       {lines.map(l => (
         <tr key={l.key}>
           <td className={TD}>
-            <div className="font-semibold">{l.name}{listed.has(l.key) && <span className="ml-1.5 text-10 text-success">ilanda</span>}</div>
+            <div className="font-semibold">
+              {l.name}{listed.has(l.key) && <span className="ml-1.5 text-10 text-success">ilanda</span>}<TrendBadge line={l} />
+            </div>
             <div className="text-11 text-muted">{detail(l)}</div>
           </td>
           <td className={`${TD} ${NUM}`}>{l.quantity}</td>
@@ -100,6 +113,7 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
           <td className={`${TD} ${NUM} text-muted`}>{Math.round(l.weekly)}</td>
           <td className={`${TD} text-muted`}>
             {l.reason}
+            {l.marginNote && <div className={l.trend === "falling" ? "text-danger" : "text-success"}>{l.marginNote}</div>}
             {l.buyer && <div className="text-success">{l.buyer.user} şu an {l.buyer.price}p veriyor</div>}
           </td>
           <td className={`${TD} text-right`}>{lockButton(l.slug, l.name)}</td>
@@ -178,6 +192,11 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
                 <span className="text-muted">{time(o.at)}</span>
                 <span className="font-semibold">{o.from}</span>
                 <span>{o.item}, {o.price}p</span>
+                {o.listedPrice != null && o.diffPct != null && (
+                  <span className={`whitespace-nowrap rounded-5 border px-1.5 text-11 ${o.diffPct < 0 ? "border-warning/60 text-warning" : "border-success/60 text-success"}`}>
+                    ilan {o.listedPrice}p · {o.diffPct > 0 ? "+" : ""}{o.diffPct}%
+                  </span>
+                )}
                 <span className={`flex-1 ${o.accept ? "text-success" : "text-warning"}`}>{o.verdict}</span>
                 <button className={BTN} onClick={() => navigator.clipboard.writeText(o.reply).then(() => {
                   setCopied(o.id);

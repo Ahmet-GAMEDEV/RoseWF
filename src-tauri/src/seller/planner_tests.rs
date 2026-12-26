@@ -10,6 +10,7 @@ fn now() -> DateTime<Utc> {
 struct Fake {
     prices: HashMap<String, (f64, f64)>,
     offline: HashSet<String>,
+    trends: HashMap<String, f64>,
 }
 impl MarketData for Fake {
     fn quick(&self, item: &MarketItem, _: Option<u32>, _: Option<&str>) -> Option<super::super::market::Quick> {
@@ -19,7 +20,8 @@ impl MarketData for Fake {
         if self.offline.contains(&item.slug) {
             return Err("HTTP 503".into());
         }
-        Ok(self.prices.get(&item.slug).map(|p| Sales { value: p.0, weekly: p.1 }))
+        let trend_pct = self.trends.get(&item.slug).copied().unwrap_or(0.0);
+        Ok(self.prices.get(&item.slug).map(|p| Sales { value: p.0, weekly: p.1, trend_pct }))
     }
     fn book(&mut self, item: &MarketItem, _: Option<u32>, _: Option<&str>) -> Result<Book, String> {
         let p = self.prices.get(&item.slug).map_or(0.0, |p| p.0);
@@ -227,7 +229,7 @@ fn only_so_many_listings_are_open_at_once() {
 }
 
 fn sales(value: f64, weekly: f64) -> Sales {
-    Sales { value, weekly }
+    Sales { value, weekly, ..Default::default() }
 }
 fn book(asks: &[f64], bid: Option<f64>) -> Book {
     use super::super::market::Bid;
@@ -327,4 +329,110 @@ fn settings_are_brought_back_into_range() {
     assert_eq!(clean(101, 1001, 10_001, 101, 241), (100, 1000, 10_000, 100, 240));
     assert_eq!(clean(usize::MAX, u32::MAX, u32::MAX, u32::MAX, u64::MAX), (100, 1000, 10_000, 100, 240));
     assert_eq!(Config::default().sanitized(), Config::default());
+}
+
+// ── Trends ───────────────────────────────────────────────────────────────────
+
+fn rising(value: f64, weekly: f64) -> Sales {
+    Sales { value, weekly, trend_pct: 30.0 }
+}
+
+/// The price a listing of this age gets, margin included.
+fn with_margin(sales: Sales, asks: &[f64], hours: Option<f64>, margin: u32) -> u32 {
+    let b = book(asks, None);
+    let listed = hours.map(|hours| Listed { hours, ..Default::default() });
+    let base = list_price(sales, &b, listed);
+    rising_price(base, sales, &b, listed, margin).unwrap_or(base)
+}
+
+#[test]
+fn a_trend_starts_at_twelve_percent() {
+    assert_eq!(Trend::of(12.0), Trend::Rising);
+    assert_eq!(Trend::of(11.9), Trend::Stable);
+    assert_eq!(Trend::of(-11.9), Trend::Stable);
+    assert_eq!(Trend::of(-12.0), Trend::Falling);
+}
+
+#[test]
+fn a_fresh_rising_item_asks_more() {
+    let asks = [20.0, 20.0, 20.0];
+    assert_eq!(with_margin(rising(20.0, 100.0), &asks, None, 15), 23);
+    assert_eq!(with_margin(rising(20.0, 100.0), &asks, Some(47.9), 15), 23);
+    assert_eq!(with_margin(rising(20.0, 100.0), &[], None, 15), 23, "nobody else sells it");
+    // Asks above the target are followed.
+    assert_eq!(with_margin(rising(20.0, 100.0), &[26.0, 26.0, 26.0], None, 15), 26);
+}
+
+#[test]
+fn no_extra_margin_when_off_slow_or_not_rising() {
+    let asks = [20.0, 20.0, 20.0];
+    assert_eq!(with_margin(rising(20.0, 100.0), &asks, None, 0), 20);
+    assert_eq!(with_margin(rising(20.0, 9.0), &asks, None, 15), 20);
+    for trend_pct in [0.0, 11.9, -30.0] {
+        let sales = Sales { value: 20.0, weekly: 100.0, trend_pct };
+        assert_eq!(with_margin(sales, &asks, None, 15), 20);
+    }
+}
+
+#[test]
+fn an_unsold_rising_item_returns_to_the_ordinary_discounts() {
+    let asks = [18.0, 20.0, 20.0];
+    let priced = |hours| with_margin(rising(20.0, 100.0), &asks, Some(hours), 15);
+    assert_eq!((priced(1.0), priced(48.0), priced(96.0)), (23, 18, 17));
+    // The once-a-day rule for undercutting still holds.
+    let listed = Listed { hours: 100.0, hours_since_reprice: Some(2.0), current_price: Some(18) };
+    let b = book(&asks, None);
+    assert_eq!(list_price(rising(20.0, 100.0), &b, Some(listed)), 18);
+    assert_eq!(rising_price(18, rising(20.0, 100.0), &b, Some(listed), 15), None);
+}
+
+#[test]
+fn the_margin_never_passes_its_ceiling() {
+    let asks = [90.0, 90.0, 90.0];
+    // 1.2 + 0.15 = 1.35 times the value, never rounded upwards past it.
+    assert_eq!(with_margin(rising(10.0, 100.0), &asks, None, 15), 13);
+    // Never more than 1.8 times, whatever the margin says.
+    assert_eq!(rising_price(1, rising(100.0, 100.0), &book(&[500.0], None), None, 90), Some(180));
+    // A buyer who already offers more than the ceiling is not talked down.
+    assert_eq!(rising_price(15, rising(10.0, 100.0), &book(&asks, Some(15.0)), None, 15), None);
+}
+
+#[test]
+fn the_plan_says_what_the_trend_did() {
+    let mut w = World::new();
+    for slug in ["up", "down", "flat"] {
+        w.add(slug, &["mod"], 20.0, 100.0).max_rank = Some(5);
+        w.own(slug, 2, Some(&[("0", 2)]));
+    }
+    w.market.trends.insert("up".into(), 30.0);
+    w.market.trends.insert("down".into(), -20.0);
+    let line = |p: &Plan, slug: &str| {
+        let l = p.sell.iter().find(|l| l.slug == slug).unwrap();
+        (l.price, l.trend, l.margin_note.clone())
+    };
+    let p = w.plan();
+    assert_eq!(line(&p, "up"), (23, Trend::Rising, Some("Yükseliş (+30%) · yüksek marj".into())));
+    assert_eq!(line(&p, "down"), (20, Trend::Falling, Some("Düşüş (-20%)".into())));
+    assert_eq!(line(&p, "flat"), (20, Trend::Stable, None));
+
+    w.cfg.rising_margin_pct = 0;
+    assert_eq!(line(&w.plan(), "up"), (20, Trend::Rising, None));
+}
+
+#[test]
+fn the_margin_alone_does_not_make_an_item_worth_listing() {
+    let mut w = World::new();
+    w.add("edge", &["mod"], 9.0, 100.0).max_rank = Some(5);
+    w.own("edge", 2, Some(&[("0", 2)]));
+    w.market.trends.insert("edge".into(), 30.0);
+    w.cfg.min_price = 10;
+    assert!(w.plan().sell.is_empty());
+}
+
+#[test]
+fn the_rising_margin_is_limited_and_on_by_default_for_old_settings() {
+    let c = Config { rising_margin_pct: 80, ..Config::default() }.sanitized();
+    assert_eq!(c.rising_margin_pct, 50);
+    let old: Config = serde_json::from_str(r#"{ "minPrice": 7 }"#).unwrap();
+    assert_eq!(old.rising_margin_pct, 15);
 }

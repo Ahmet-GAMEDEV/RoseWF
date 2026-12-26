@@ -195,7 +195,8 @@ mod tests {
     fn line(key: &str, price: u32, quantity: u32) -> SellLine {
         SellLine {
             key: key.into(), item_id: key.into(), slug: key.into(), name: key.into(), kind: Kind::Mod, rank: None,
-            subtype: None, bulk: false, quantity, price, value: 0.0, weekly: 0.0, reason: String::new(), buyer: None, score: 0.0,
+            subtype: None, bulk: false, quantity, price, value: 0.0, weekly: 0.0, trend_pct: 0.0,
+            trend: Default::default(), margin_note: None, reason: String::new(), buyer: None, score: 0.0,
         }
     }
     fn order(id: &str, key: &str, platinum: u32, quantity: u32) -> LiveOrder {

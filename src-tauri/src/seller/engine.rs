@@ -89,6 +89,12 @@ pub struct Offer {
     pub from: String,
     pub item: String,
     pub price: u32,
+    /// What we ask: the open listing's price, else the planned one.
+    pub listed_price: Option<u32>,
+    /// What it really sells for, if the plan knows.
+    pub market_value: Option<f64>,
+    /// The offer against `listed_price`, in percent.
+    pub diff_pct: Option<i32>,
     pub accept: bool,
     pub verdict: String,
     /// Ready to paste into the game chat.
@@ -769,8 +775,8 @@ impl Engine {
         let price = w.price.unwrap_or(0) as u32;
         let mut offer = {
             let inner = self.lock();
-            let line = inner.plan.as_ref().and_then(|p| p.sell.iter().chain(&p.waiting).find(|l| is_about(&item, l)));
-            judge_offer(&w.from, &item, price, line.map(|l| l.price), Utc::now())
+            let (asking, value) = our_price(&item, &inner.store.managed, inner.plan.as_ref());
+            judge_offer(&w.from, &item, price, asking, value, Utc::now())
         };
         self.log("offer", format!("{} → {} için {}p teklif etti. {}", offer.from, offer.item, offer.price, offer.verdict));
         {
@@ -885,30 +891,74 @@ fn new_order(line: &SellLine) -> NewOrder {
     }
 }
 
-/// Does a whisper's item name mean this listing? The site writes the rank or
-/// subtype behind the name: "Flow (rank 0)", "Meso V20 Relic (intact)".
-fn is_about(whispered: &str, line: &SellLine) -> bool {
-    let (whispered, name) = (whispered.trim().to_lowercase(), line.name.to_lowercase());
-    let Some(rest) = whispered.strip_prefix(&name) else { return false };
-    let detail = rest.trim().trim_start_matches('(').trim_end_matches(')');
-    if let Some(rank) = detail.strip_prefix("rank ") {
-        return rank.parse().ok() == line.rank;
+/// What we ask for the whispered item and what it sells for. An open listing
+/// is what the buyer saw, so it wins over the plan.
+fn our_price(whispered: &str, managed: &HashMap<String, Managed>, plan: Option<&Plan>) -> (Option<u32>, Option<f64>) {
+    let mut lines = plan.into_iter().flat_map(|p| p.sell.iter().chain(&p.waiting));
+    let open = managed
+        .values()
+        .filter(|m| {
+            // The key is "slug|rank|subtype".
+            let mut parts = m.key.split('|').skip(1);
+            let rank = parts.next().and_then(|r| r.parse().ok());
+            let subtype = parts.next().filter(|s| !s.is_empty());
+            names_listing(whispered, &m.name, rank, subtype)
+        })
+        // A name without a detail may fit several; always pick the same one.
+        .min_by(|a, b| a.key.cmp(&b.key));
+    match open {
+        Some(m) => (Some(m.price), lines.find(|l| l.key == m.key).map(|l| l.value)),
+        None => lines.find(|l| is_about(whispered, l)).map_or((None, None), |l| (Some(l.price), Some(l.value))),
     }
-    detail.is_empty() || line.subtype.as_deref() == Some(detail)
 }
 
-/// Accept the asking price, or up to 10 % below it; counter anything lower.
-fn judge_offer(from: &str, item: &str, price: u32, asking: Option<u32>, now: DateTime<Utc>) -> Offer {
-    let (accept, verdict, reply) = match asking {
-        Some(ask) if price >= ask => (true, format!("Kabul et, istediğin fiyat ({ask}p)."), format!("/w {from} Hi! Sure, inviting you now.")),
-        Some(ask) if f64::from(price) >= 0.9 * f64::from(ask) => {
-            (true, format!("Kabul et, fiyatına yakın ({ask}p)."), format!("/w {from} Hi! OK for {price}p, inviting you now."))
+fn is_about(whispered: &str, line: &SellLine) -> bool {
+    names_listing(whispered, &line.name, line.rank, line.subtype.as_deref())
+}
+
+/// Does a whisper's item name mean this listing? The site writes the rank or
+/// subtype behind the name: "Flow (rank 0)", "Meso V20 Relic (intact)". Rank
+/// symbols typed by the game arrive as "Flow (R3)".
+fn names_listing(whispered: &str, name: &str, rank: Option<u32>, subtype: Option<&str>) -> bool {
+    let (whispered, name) = (whispered.trim().to_lowercase(), name.to_lowercase());
+    let Some(rest) = whispered.strip_prefix(&name) else { return false };
+    let detail = rest.trim().trim_start_matches('(').trim_end_matches(')');
+    let wanted_rank = detail.strip_prefix("rank ").or_else(|| detail.strip_prefix('r')).and_then(|r| r.parse::<u32>().ok());
+    if wanted_rank.is_some() {
+        return wanted_rank == rank;
+    }
+    // "Flow State" leaves "state" behind, which is no subtype of "Flow".
+    detail.is_empty() || subtype == Some(detail)
+}
+
+/// Accept the asking price or more, or up to 10 % below it unless that is far
+/// under what the item sells for; counter anything lower.
+fn judge_offer(from: &str, item: &str, price: u32, asking: Option<u32>, value: Option<f64>, now: DateTime<Utc>) -> Offer {
+    let asking = asking.filter(|a| *a > 0);
+    let diff_pct = asking.map(|ask| ((f64::from(price) - f64::from(ask)) / f64::from(ask) * 100.0).round() as i32);
+    let (accept, verdict, reply) = match asking.zip(diff_pct) {
+        Some((ask, diff)) => {
+            let near = f64::from(price) >= 0.9 * f64::from(ask) && value.is_none_or(|v| f64::from(price) >= 0.85 * v);
+            let invite = format!("/w {from} Hi! Sure, inviting you now.");
+            if price > ask {
+                (true, format!("+{}p fazla (ilan: {ask}p) — hemen kabul et!", price - ask), invite)
+            } else if price == ask {
+                (true, format!("Tam fiyat (ilan: {ask}p) — kabul et."), invite)
+            } else if near {
+                let verdict = format!("İlana yakın ({diff}%, ilan: {ask}p) — kabul edilebilir.");
+                (true, verdict, format!("/w {from} Hi! OK for {price}p, inviting you now."))
+            } else {
+                let verdict = format!("DİKKAT: İlanından düşük! (ilan: {ask}p, fark: {diff}%) — {ask}p iste.");
+                (false, verdict, format!("/w {from} Hi! My listing is {ask}p, I can do {ask}p."))
+            }
         }
-        Some(ask) => (false, format!("Düşük, {ask}p iste."), format!("/w {from} Hi! I can do {ask}p.")),
         None => (false, "Bu eşya satış planımda yok, kararı sen ver.".to_string(), format!("/w {from} Hi! Sorry, not for sale right now.")),
     };
     // The id is given when the offer joins the list.
-    Offer { id: 0, at: now, from: from.into(), item: item.into(), price, accept, verdict, reply }
+    Offer {
+        id: 0, at: now, from: from.into(), item: item.into(), price,
+        listed_price: asking, market_value: value, diff_pct, accept, verdict, reply,
+    }
 }
 
 #[cfg(test)]

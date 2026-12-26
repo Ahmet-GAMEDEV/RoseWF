@@ -1,5 +1,5 @@
 use super::*;
-use crate::seller::planner::Kind;
+use crate::seller::planner::{Kind, Trend};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -154,7 +154,8 @@ impl Drop for Rig {
 fn line(slug: &str, rank: Option<u32>, price: u32, quantity: u32) -> SellLine {
     SellLine {
         key: listing_key(slug, rank, None), item_id: format!("id-{slug}"), slug: slug.into(), name: slug.into(), kind: Kind::Mod,
-        rank, subtype: None, bulk: false, quantity, price, value: f64::from(price), weekly: 100.0, reason: String::new(),
+        rank, subtype: None, bulk: false, quantity, price, value: f64::from(price), weekly: 100.0, trend_pct: 0.0,
+        trend: Trend::Stable, margin_note: None, reason: String::new(),
         buyer: None, score: 0.0,
     }
 }
@@ -397,15 +398,95 @@ fn saved_settings_are_read_back_within_bounds() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// ── Whisper prices ───────────────────────────────────────────────────────────
+
+fn open_listing(key: &str, name: &str, price: u32) -> Managed {
+    Managed {
+        key: key.into(), name: name.into(), slug: name.into(), price, quantity: 1, visible: true,
+        listed_at: now(), repriced_at: None,
+    }
+}
+
+fn whisper(rig: &Rig, item: &str, price: u32) -> Offer {
+    let line = format!("Net [Info]: IRC in: :Bob!x@y PRIVMSG Me :Hi! I want to buy: \"{item}\" for {price} platinum. (warframe.market)");
+    rig.engine.on_whisper(parse_wfm_whisper(&line));
+    rig.engine.snapshot().offers[0].clone()
+}
+
+#[test]
+fn a_whisper_is_judged_against_the_open_listing_not_the_plan() {
+    let rig = Rig::new("managed-price", "old");
+    {
+        let mut inner = rig.engine.lock();
+        inner.plan = Some(plan(vec![line("flow", Some(0), 40, 1)]));
+        inner.store.managed.insert("o1".into(), open_listing("flow|0|", "flow", 50));
+    }
+    // 40p is the plan's price, but the buyer saw 50p: a hand-lowered whisper.
+    let low = whisper(&rig, "flow (rank 0)", 40);
+    assert_eq!((low.listed_price, low.market_value, low.diff_pct), (Some(50), Some(40.0), Some(-20)));
+    assert!(!low.accept);
+    assert_eq!(low.verdict, "DİKKAT: İlanından düşük! (ilan: 50p, fark: -20%) — 50p iste.");
+    assert_eq!(low.reply, "/w Bob Hi! My listing is 50p, I can do 50p.");
+
+    let exact = whisper(&rig, "flow (rank 0)", 50);
+    assert!(exact.accept && exact.diff_pct == Some(0));
+    assert_eq!(exact.verdict, "Tam fiyat (ilan: 50p) — kabul et.");
+
+    let high = whisper(&rig, "flow (rank 0)", 55);
+    assert!(high.accept && high.diff_pct == Some(10));
+    assert_eq!(high.verdict, "+5p fazla (ilan: 50p) — hemen kabul et!");
+}
+
+#[test]
+fn an_offer_near_the_price_must_also_be_near_the_value() {
+    let judge = |price, value| judge_offer("Bob", "Flow", price, Some(50), value, now());
+    let near = judge(45, Some(50.0));
+    assert!(near.accept);
+    assert_eq!(near.verdict, "İlana yakın (-10%, ilan: 50p) — kabul edilebilir.");
+    assert!(judge(45, None).accept);
+    assert!(!judge(45, Some(60.0)).accept, "our listing is already far under the value");
+    assert!(!judge(44, Some(40.0)).accept);
+}
+
+#[test]
+fn open_listings_are_matched_by_rank_and_subtype() {
+    let managed: HashMap<String, Managed> = [
+        ("a", open_listing("flow|0|", "Flow", 10)),
+        ("b", open_listing("flow|5|", "Flow", 90)),
+        ("c", open_listing("meso||intact", "Meso V20 Relic", 8)),
+        ("d", open_listing("meso||radiant", "Meso V20 Relic", 30)),
+    ]
+    .into_iter()
+    .map(|(id, m)| (id.to_string(), m))
+    .collect();
+    let ask = |item| our_price(item, &managed, None).0;
+    assert_eq!((ask("Flow (rank 0)"), ask("Flow (rank 5)"), ask("Flow (R5)")), (Some(10), Some(90), Some(90)));
+    assert_eq!((ask("Meso V20 Relic (intact)"), ask("Meso V20 Relic (radiant)")), (Some(8), Some(30)));
+    assert_eq!((ask("Flow (rank 3)"), ask("Flow State"), ask("Meso V20 Relic (flawless)")), (None, None, None));
+}
+
+#[test]
+fn another_rank_is_not_priced_from_the_open_listing() {
+    let rig = Rig::new("other-rank", "old");
+    {
+        let mut inner = rig.engine.lock();
+        inner.plan = Some(plan(vec![line("flow", Some(5), 90, 1)]));
+        inner.store.managed.insert("o1".into(), open_listing("flow|0|", "flow", 10));
+    }
+    assert_eq!(whisper(&rig, "flow (rank 5)", 90).listed_price, Some(90), "falls back to the plan");
+    let unknown = whisper(&rig, "flow (rank 3)", 90);
+    assert_eq!((unknown.listed_price, unknown.diff_pct, unknown.accept), (None, None, false));
+}
+
 // ── Small rules ──────────────────────────────────────────────────────────────
 
 #[test]
 fn offers_are_judged_against_our_price() {
-    let judge = |price, ask| judge_offer("Bob", "Flow", price, ask, now());
+    let judge = |price, ask| judge_offer("Bob", "Flow", price, ask, None, now());
     assert!(judge(30, Some(30)).accept);
     assert!(judge(27, Some(30)).accept);
     let low = judge(20, Some(30));
-    assert!(!low.accept && low.reply == "/w Bob Hi! I can do 30p.");
+    assert!(!low.accept && low.reply == "/w Bob Hi! My listing is 30p, I can do 30p.");
     assert!(!judge(30, None).accept);
 }
 

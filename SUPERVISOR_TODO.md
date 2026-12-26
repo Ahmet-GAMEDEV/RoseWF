@@ -28,9 +28,8 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 - [x] **2. Güvenli Envanter & Fiyat Koruması (Mastery Eşiği ve 4 Gün Undercut Koruması):**
   - *Tamamlandı:* `parse_mastered` ile kategori bazlı max-rank affinity eşiği (900k / 450k XP) eklendi; 96+ saatlik ilanlarda `repriced_at` + `current_price` ile hem 24 saatlik dibe yarış koruması hem de ping-pong önleme sağlandı.
 
-- [ ] **3. Akıllı Ticaret & Trend/Gelecek Değerlendirme + Gelişmiş Whisper Fiyat Kontrolü:**
-  - `market.rs` / `planner.rs`: 90 günlük ve 48 saatlik istatistiklerden fiyat trendi (yükseliş ivmesi, hacim, spread) hesapla; yükseliş trendindeki / geleceği parlak eşyalarda yüksek kâr marjı stratejisi uygula (yapılandırılabilir ayar + satırda trend/strateji rozeti ve açıklaması).
-  - `engine.rs` / `SellerView.tsx`: Gelen whisper fiyatını aktif ilanımız, plan fiyatımız ve piyasa tabanıyla karşılaştır; fark yüzdesi, kâr durumu, stok/rank/subtype eşleşmesi ve net karar/yanıt üret + unit testler.
+- [x] **3. Akıllı Ticaret & Trend/Gelecek Değerlendirme + Gelişmiş Whisper Fiyat Kontrolü:**
+  - *Tamamlandı:* 7g vs 15–90g trend ivmesi (`Sales.trend_pct`), yükseliş trendindeki likit eşyalarda 48s yüksek kâr marjı (`rising_margin_pct`, tavan korumalı) ve canlı ilan fiyatına karşı yüzdelik fark/lowball uyarılı whisper kontrolü eklendi.
 
 - [ ] **4. Takas Sonrası Kalıp Teşekkür Fısıltısı (`EE.log`) & Kapsamlı Edge-Case Testleri:**
   - `engine.rs` / `planner.rs` / `SellerSettings.tsx` / `SellerView.tsx`: `EE.log` üzerinden takas tamamlandığında özelleştirilebilir kalıp teşekkür mesajı üret (`/w {player} Ty for the trade! Have a great day!` vb.); son takas kartında tek tık kopyalama ve opsiyonel otomatik panoya kopyalama (ToS-uyumlu, oyuna girdi göndermez).
@@ -57,4 +56,4 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 
 ## Kod İncelemesinde Tespit Edilen Geliştirme Alanları (Otonom Denetim Havuzu)
 
-Yukarıdaki 8 görev tamamlandıktan sonra otonom kod denetimi turunda ortaya çıkan ek bulgular ve yeni hedefler buraya eklenip sırayla tamamlanacaktır.
+- [ ] **A1. Eskiyen ilanın indirimli fiyatının `min_price` / dukat eşiği altına düşüp silinip yeniden açılma döngüsü (`planner.rs`):** 48/96 saatlik indirim bir ilanı `min_price` (veya `beats_ducats`) altına çekerse silinip ertesi turda sıfırdan yüksek fiyatla yeniden açılabilir; bunu önleyen taban/yaş kuralı ve test ekle.

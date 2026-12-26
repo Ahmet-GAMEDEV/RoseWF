@@ -22,11 +22,14 @@ const STATS_TTL: Duration = Duration::from_secs(12 * 3600);
 const BOOK_TTL: Duration = Duration::from_secs(30 * 60);
 
 /// What an item really sells for, from completed trades.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sales {
     pub value: f64,
     /// Units sold in the last seven days.
     pub weekly: f64,
+    /// Last week's price against the weeks 15 to 90 days back, in percent.
+    /// 0 when either period sold too little to tell.
+    pub trend_pct: f64,
 }
 
 /// Yesterday's closed sales from the bulk mirror.
@@ -242,12 +245,19 @@ fn parse_sales(raw: &serde_json::Value, rank: Option<u32>, subtype: Option<&str>
     let (week, weekly) = weighted(days.iter().filter(matches).filter(|r| within(r, 7)));
     let (month, _) = weighted(days.iter().filter(matches).filter(|r| within(r, 30)));
     let (recent, recent_volume) = weighted(hours.iter().filter(matches));
+    let (older, older_volume) = weighted(days.iter().filter(matches).filter(|r| within(r, 90) && !within(r, 14)));
+    let trend_pct = match (week, older) {
+        (Some(w), Some(o)) if weekly >= 5.0 && older_volume >= 5.0 && o > 0.0 => {
+            (((w - o) / o * 100.0).clamp(-100.0, 500.0) * 10.0).round() / 10.0
+        }
+        _ => 0.0,
+    };
     let value = match (recent.filter(|_| recent_volume >= 5.0), week) {
         (Some(r), Some(w)) if weekly >= 5.0 => r.min(w),
         (Some(r), _) => r,
         (None, w) => w.or(month)?,
     };
-    Some(Sales { value, weekly })
+    Some(Sales { value, weekly, trend_pct })
 }
 
 fn parse_book(raw: &serde_json::Value, rank: Option<u32>, subtype: Option<&str>, me: Option<&str>) -> Book {
@@ -306,7 +316,7 @@ mod tests {
             { "datetime": "2026-12-24T00:00:00.000+00:00", "volume": 27, "median": 312.5, "mod_rank": 5 },
             { "datetime": "2026-12-24T00:00:00.000+00:00", "volume": 130, "median": 12.0, "mod_rank": 0 },
         ]});
-        assert_eq!(parse_sales(&raw, Some(0), None, now()), Some(Sales { value: 12.0, weekly: 130.0 }));
+        assert_eq!(parse_sales(&raw, Some(0), None, now()), Some(Sales { value: 12.0, weekly: 130.0, trend_pct: 0.0 }));
         assert_eq!(parse_sales(&raw, Some(5), None, now()).unwrap().value, 312.5);
     }
 
@@ -324,8 +334,44 @@ mod tests {
         let raw = json!({ "48hours": [], "90days": [
             { "datetime": "2026-12-05T00:00:00.000+00:00", "volume": 3, "median": 20.0 },
         ]});
-        assert_eq!(parse_sales(&raw, None, None, now()), Some(Sales { value: 20.0, weekly: 0.0 }));
+        assert_eq!(parse_sales(&raw, None, None, now()), Some(Sales { value: 20.0, weekly: 0.0, trend_pct: 0.0 }));
         assert_eq!(parse_sales(&json!({}), None, None, now()), None);
+    }
+
+    /// The trend of a week at `week` against a month-old price of `older`.
+    fn trend(week: (f64, u32), older: (f64, u32)) -> f64 {
+        let raw = json!({ "48hours": [], "90days": [
+            { "datetime": "2026-12-22T00:00:00.000+00:00", "median": week.0, "volume": week.1 },
+            { "datetime": "2026-11-20T00:00:00.000+00:00", "median": older.0, "volume": older.1 },
+        ]});
+        parse_sales(&raw, None, None, now()).unwrap().trend_pct
+    }
+
+    #[test]
+    fn the_trend_compares_last_week_with_older_sales() {
+        assert_eq!(trend((13.0, 20), (10.0, 40)), 30.0);
+        assert_eq!(trend((8.0, 20), (10.0, 40)), -20.0);
+        // One decimal, and a runaway price is capped.
+        assert_eq!(trend((10.0, 20), (9.0, 40)), 11.1);
+        assert_eq!(trend((100.0, 20), (1.0, 40)), 500.0);
+    }
+
+    #[test]
+    fn too_few_sales_give_no_trend() {
+        assert_eq!(trend((13.0, 4), (10.0, 40)), 0.0);
+        assert_eq!(trend((13.0, 20), (10.0, 4)), 0.0);
+        assert_eq!(trend((13.0, 20), (0.0, 40)), 0.0);
+        assert_eq!(trend((13.0, 5), (10.0, 5)), 30.0);
+    }
+
+    #[test]
+    fn the_second_week_back_and_very_old_sales_do_not_count_as_older() {
+        let raw = json!({ "48hours": [], "90days": [
+            { "datetime": "2026-12-22T00:00:00.000+00:00", "median": 20.0, "volume": 20 },
+            { "datetime": "2026-12-14T00:00:00.000+00:00", "median": 10.0, "volume": 20 },
+            { "datetime": "2026-09-01T00:00:00.000+00:00", "median": 10.0, "volume": 20 },
+        ]});
+        assert_eq!(parse_sales(&raw, None, None, now()).unwrap().trend_pct, 0.0);
     }
 
     #[test]

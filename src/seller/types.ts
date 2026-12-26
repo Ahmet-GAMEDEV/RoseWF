@@ -13,6 +13,7 @@ export interface SellerConfig {
   resumeOnStart: boolean;
   cycleMinutes: number;
   locked: string[];
+  risingMarginPct: number;
 }
 
 export interface SellLine {
@@ -26,6 +27,9 @@ export interface SellLine {
   price: number;
   value: number;
   weekly: number;
+  trendPct: number;
+  trend: "falling" | "stable" | "rising";
+  marginNote: string | null;
   reason: string;
   buyer: { user: string; price: number } | null;
 }
@@ -50,6 +54,9 @@ export interface Offer {
   from: string;
   item: string;
   price: number;
+  listedPrice: number | null;
+  marketValue: number | null;
+  diffPct: number | null;
   accept: boolean;
   verdict: string;
   reply: string;

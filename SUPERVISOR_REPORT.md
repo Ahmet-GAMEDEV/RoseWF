@@ -59,3 +59,20 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda Claude Code, 1p indirimin ardından rakip eski fiyatta kalırsa 10 dk sonraki döngüde `min(cheapest)` yüzünden fiyatın tekrar yukarı zıplayıp ping-pong yapabileceğini tespit etti. Supervisor olarak Revize 1 istendi; `Listed.current_price` eklenerek 24 saat boyunca indirilen fiyatın korunması sağlandı ve özel senaryo testiyle doğrulandı. Windows blokları korunmuş, eski state JSON dosyalarıyla geriye uyumluluk test edilmiştir.
 - **Değişen dosyalar:** `src-tauri/src/seller/source.rs`, `src-tauri/src/seller/reconcile.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src/seller/types.ts`
 - **Doğrulama çıktıları:** `cargo test` → **87 passed, 0 failed** (+9 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Görev 3] Akıllı Ticaret & Trend/Gelecek Değerlendirme + Gelişmiş Whisper Fiyat Kontrolü
+- **Durum:** Tamamlandı
+- **Commit:** `task3-trend-margin-and-whisper-check` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `market.rs`: `Sales.trend_pct` eklendi; son 7 günün hacim ağırlıklı satış fiyatı 15–90 gün arası dönemle karşılaştırılarak trend yüzdesi (`-100..=500`, 1 ondalık) hesaplanıyor (her iki dönemde en az 5 satış şartı).
+  2. `planner.rs`: `Trend` (`Falling` / `Stable` / `Rising`, `±12%` eşiği), `Config.rising_margin_pct` (varsayılan `15`, `0..=50` clamp) ve `rising_price()` eklendi. Yükseliş trendindeki likit eşyalar ilk 48 saat boyunca hedef marj + tavan korumasıyla daha yüksek kâr marjıyla listeleniyor; satılmazsa 48/96s standart indirim kurallarına dönüyor. `SellLine` üzerine `trendPct`, `trend` ve `marginNote` eklendi.
+  3. `engine.rs`: `on_whisper()` artık teklifi önce botun `warframe.market`'te açık tuttuğu gerçek ilan (`store.managed`) fiyatıyla, yoksa plan fiyatıyla karşılaştırıyor; `Offer` üzerine `listedPrice`, `marketValue` ve `diffPct` eklendi. Alıcının fiyatı elle düşürdüğü durumlar (`DİKKAT: İlanından düşük!`) ve `Flow (R3)` biçimindeki rank ifadeleri yakalanıyor.
+  4. `SellerSettings.tsx` / `SellerView.tsx` / `types.ts`: "Yükseliş kâr marjı (%)" ayarı, tablolarda `↗ +X%` / `↘ -X%` trend rozetleri ve Alıcılar kartında `ilan Xp · ±Y%` fark rozeti eklendi.
+- **Nasıl yapıldı:**
+  - `list_price()` çekirdek fiyatlandırması bozulmadan `rising_price()` katmanı olarak üstüne bindirildi; satılmaya değerlik (`worth`) kontrolü marjsız taban fiyat üzerinden yapılarak 48 saat sonunda sil-tekrar-aç döngüsü engellendi.
+  - `rising_margin_pct` struct düzeyindeki `#[serde(default)]` ile eski ayar dosyalarında `0` yerine varsayılan `15` değerini koruyacak şekilde bırakıldı.
+- **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build sıfır uyarı/hata ile geçti. `git diff` satır satır incelendi; Windows blokları ve Warframe ToS kuralları tam korundu. Claude'un inceleme sırasında fark ettiği "eskiyen ilanın indirimle `min_price` altına düşüp yeniden açılma" edge-case'i Otonom Denetim Havuzuna (`A1`) kaydedildi.
+- **Değişen dosyalar:** `src-tauri/src/seller/market.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/seller/reconcile.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src/seller/types.ts`, `src/seller/SellerSettings.tsx`, `src/seller/SellerView.tsx`
+- **Doğrulama çıktıları:** `cargo test` → **102 passed, 0 failed** (+15 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.

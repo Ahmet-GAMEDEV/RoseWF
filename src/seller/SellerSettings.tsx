@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { SellerConfig } from "./types";
 
-type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes";
+type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes" | "risingMarginPct";
 type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart";
 
 const NUMBERS: { key: NumberKey; label: string; hint: string; min: number; max: number }[] = [
@@ -10,6 +10,7 @@ const NUMBERS: { key: NumberKey; label: string; hint: string; min: number; max: 
   { key: "minWeeklySales", label: "En az haftalık satış", hint: "Daha az satılan eşyalar uzun süre bekler, o yüzden atlanır.", min: 0, max: 10000 },
   { key: "dailyTrades", label: "Günlük takas hakkı", hint: "Ustalık rütben kadar. Dolunca görünmez olur. 0: sınır yok.", min: 0, max: 100 },
   { key: "cycleMinutes", label: "Karar aralığı (dakika)", hint: "Fiyatlar ve envanter bu sıklıkta yeniden bakılır.", min: 5, max: 240 },
+  { key: "risingMarginPct", label: "Yükseliş kâr marjı (%)", hint: "Fiyatı yükselen, çok satan eşyalar ilk 48 saat daha pahalıya konur. 0: kapalı.", min: 0, max: 50 },
 ];
 
 const SWITCHES: { key: SwitchKey; label: string; hint: string }[] = [
@@ -22,7 +23,7 @@ const SWITCHES: { key: SwitchKey; label: string; hint: string }[] = [
 export default function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: SellerConfig) => void }) {
   const [draft, setDraft] = useState<Record<NumberKey, string>>(() => numbers(config));
   // Values the backend clamped, or changed elsewhere, show up here again.
-  useEffect(() => setDraft(numbers(config)), [config.maxListings, config.minPrice, config.minWeeklySales, config.dailyTrades, config.cycleMinutes]);
+  useEffect(() => setDraft(numbers(config)), [config.maxListings, config.minPrice, config.minWeeklySales, config.dailyTrades, config.cycleMinutes, config.risingMarginPct]);
 
   const commit = (key: NumberKey, min: number, max: number) => {
     const n = Math.round(Number(draft[key]));
@@ -59,5 +60,6 @@ function numbers(c: SellerConfig): Record<NumberKey, string> {
   return {
     maxListings: String(c.maxListings), minPrice: String(c.minPrice), minWeeklySales: String(c.minWeeklySales),
     dailyTrades: String(c.dailyTrades), cycleMinutes: String(c.cycleMinutes),
+    risingMarginPct: String(c.risingMarginPct),
   };
 }
