@@ -222,7 +222,7 @@ fn only_so_many_listings_are_open_at_once() {
     assert_eq!(sold(&p), vec![("a", 1), ("b", 1)]);
     assert_eq!(p.waiting.len(), 1);
     // An open listing is not swapped out for a marginally better one.
-    w.listed.insert("c|0|".into(), Listed { hours: 1.0 });
+    w.listed.insert("c|0|".into(), Listed { hours: 1.0, ..Default::default() });
     assert!(w.plan().sell.iter().any(|l| l.slug == "c"));
 }
 
@@ -251,10 +251,58 @@ fn list_price_follows_real_sales_not_wishful_asks() {
 #[test]
 fn an_unsold_listing_gets_cheaper_but_not_below_the_floor() {
     let b = book(&[8.0, 11.0, 12.0], None);
-    let aged = |hours| list_price(sales(10.0, 100.0), &b, Some(Listed { hours }));
+    let aged = |hours| list_price(sales(10.0, 100.0), &b, Some(Listed { hours, ..Default::default() }));
     assert_eq!((aged(1.0), aged(50.0), aged(100.0)), (11, 8, 7));
     let crashed = book(&[2.0, 11.0, 12.0], None);
-    assert_eq!(list_price(sales(10.0, 100.0), &crashed, Some(Listed { hours: 500.0 })), 6);
+    assert_eq!(list_price(sales(10.0, 100.0), &crashed, Some(Listed { hours: 500.0, ..Default::default() })), 6);
+}
+
+#[test]
+fn an_old_listing_undercuts_at_most_once_a_day() {
+    let priced = |asks: &[f64], hours, since| {
+        let listed = Listed { hours, hours_since_reprice: since, current_price: None };
+        list_price(sales(10.0, 100.0), &book(asks, None), Some(listed))
+    };
+    let asks = [8.0, 11.0, 12.0];
+    assert_eq!(priced(&asks, 96.0, None), 7, "first cut");
+    // Lowered recently: match the cheapest seller, do not go below.
+    assert_eq!(priced(&asks, 96.0, Some(0.0)), 8);
+    assert_eq!(priced(&asks, 100.0, Some(2.0)), 8);
+    assert_eq!(priced(&asks, 100.0, Some(23.9)), 8);
+    // A rival who answers our 7 with 7 is matched, not undercut again.
+    assert_eq!(priced(&[7.0, 11.0, 12.0], 100.0, Some(2.0)), 7);
+    // A day later one more platinum may go.
+    assert_eq!(priced(&[7.0, 11.0, 12.0], 120.0, Some(24.0)), 6);
+    assert_eq!(priced(&[7.0, 11.0, 12.0], 121.0, Some(25.0)), 6);
+    // Never below 60 % of the sale value, recent cut or not.
+    for since in [None, Some(2.0), Some(25.0)] {
+        assert_eq!(priced(&[6.0, 11.0, 12.0], 500.0, since), 6);
+        assert_eq!(priced(&[2.0, 11.0, 12.0], 500.0, since), 6);
+    }
+    // Younger listings are not affected by an earlier cut.
+    assert_eq!(priced(&asks, 50.0, Some(2.0)), 8);
+    assert_eq!(priced(&asks, 1.0, Some(2.0)), 11);
+}
+
+#[test]
+fn a_recent_cut_is_held_instead_of_bouncing_back_to_the_rival() {
+    // Sale value 8 puts the floor at 4.8, low enough to see every step.
+    let priced = |value, rival: f64, bid, hours, since, current| {
+        let listed = Listed { hours, hours_since_reprice: since, current_price: Some(current) };
+        list_price(sales(value, 100.0), &book(&[rival, 11.0, 12.0], bid), Some(listed))
+    };
+    // Rival at 8: the old listing goes to 7.
+    assert_eq!(priced(8.0, 8.0, None, 96.0, None, 9), 7);
+    // Two hours later the rival has not moved: stay at 7, do not jump back to 8.
+    assert_eq!(priced(8.0, 8.0, None, 98.0, Some(2.0), 7), 7);
+    // The rival drops to 6: match, do not cut to 5.
+    assert_eq!(priced(8.0, 6.0, None, 98.0, Some(2.0), 7), 6);
+    // A day after the cut one more platinum may go.
+    assert_eq!(priced(8.0, 6.0, None, 121.0, Some(24.0), 6), 5);
+    assert_eq!(priced(8.0, 8.0, None, 121.0, Some(25.0), 7), 7);
+    // The floor and a higher bid still beat the held price.
+    assert_eq!(priced(20.0, 13.0, None, 98.0, Some(2.0), 7), 12);
+    assert_eq!(priced(8.0, 8.0, Some(10.0), 98.0, Some(2.0), 7), 10);
 }
 
 #[test]

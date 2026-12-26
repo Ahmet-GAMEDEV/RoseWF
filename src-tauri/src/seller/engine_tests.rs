@@ -253,6 +253,42 @@ fn a_second_copy_of_the_app_cannot_sell() {
     assert!(second.set_mode(Mode::Live).is_err());
 }
 
+#[test]
+fn only_a_price_cut_is_remembered_as_a_reprice() {
+    let rig = Rig::new("reprice", "old");
+    let apply = |price: u32, quantity: u32, hours| {
+        let when = now() + chrono::Duration::hours(hours);
+        rig.engine.apply(&plan(vec![line("flow", Some(0), price, quantity)]), &rig.orders(), when).unwrap();
+        assert_eq!(rig.listed(), vec![row("flow", price.into(), quantity.into())]);
+        rig.engine.lock().store.managed.values().next().unwrap().repriced_at
+    };
+    let at = |hours| Some(now() + chrono::Duration::hours(hours));
+    assert_eq!(apply(20, 1, 0), None, "a new listing was never repriced");
+    assert_eq!(apply(20, 2, 1), None, "quantity only");
+    assert_eq!(apply(25, 2, 2), None, "price rise");
+    assert_eq!(apply(18, 2, 3), at(3), "price cut");
+    assert_eq!(apply(18, 3, 4), at(3), "quantity only keeps the time");
+    assert_eq!(apply(22, 3, 5), at(3), "price rise keeps the time");
+    assert_eq!(apply(15, 1, 6), at(6), "the next cut moves it");
+
+    // It survives a restart.
+    let store = load_store(&rig.dir);
+    assert_eq!(store.managed.values().next().unwrap().repriced_at, at(6));
+}
+
+#[test]
+fn a_state_file_from_before_reprice_times_still_loads() {
+    let old = r#"{ "key": "flow|0|", "name": "Flow", "slug": "flow", "price": 10, "quantity": 2,
+                   "visible": true, "listedAt": "2026-12-20T12:00:00Z" }"#;
+    let m: Managed = serde_json::from_str(old).unwrap();
+    assert_eq!((m.price, m.quantity, m.repriced_at), (10, 2, None));
+    let state = listed_state(&m, now());
+    assert_eq!((state.hours, state.hours_since_reprice, state.current_price), (120.0, None, Some(10)));
+
+    let cut = Managed { repriced_at: Some(now() - chrono::Duration::minutes(90)), ..m };
+    assert_eq!(listed_state(&cut, now()).hours_since_reprice, Some(1.5));
+}
+
 // ── The game's log ───────────────────────────────────────────────────────────
 
 #[test]

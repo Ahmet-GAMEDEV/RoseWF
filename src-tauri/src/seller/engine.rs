@@ -461,7 +461,7 @@ impl Engine {
                 .store
                 .managed
                 .values()
-                .map(|m| (m.key.clone(), Listed { hours: (now - m.listed_at).num_minutes() as f64 / 60.0 }))
+                .map(|m| (m.key.clone(), listed_state(m, now)))
                 .collect();
             (listed, sold)
         };
@@ -553,6 +553,9 @@ impl Engine {
                         Ok(_) => {
                             let mut inner = self.lock();
                             if let Some(m) = inner.store.managed.get_mut(&order_id) {
+                                if price < m.price {
+                                    m.repriced_at = Some(now);
+                                }
                                 (m.price, m.quantity) = (price, quantity);
                             }
                             self.save(&inner);
@@ -591,6 +594,7 @@ impl Engine {
                 quantity: line.quantity,
                 visible: true,
                 listed_at: now,
+                repriced_at: None,
             },
         );
         self.save(&inner);
@@ -824,6 +828,12 @@ fn open_lock(dir: &Path) -> Option<std::fs::File> {
     #[cfg(not(windows))]
     file.try_lock().ok()?;
     Some(file)
+}
+
+/// How old a listing and its last price cut are, for the planner.
+fn listed_state(m: &Managed, now: DateTime<Utc>) -> Listed {
+    let hours = |since: DateTime<Utc>| (now - since).num_minutes() as f64 / 60.0;
+    Listed { hours: hours(m.listed_at), hours_since_reprice: m.repriced_at.map(hours), current_price: Some(m.price) }
 }
 
 /// Warframe's trade allowance resets at midnight UTC.

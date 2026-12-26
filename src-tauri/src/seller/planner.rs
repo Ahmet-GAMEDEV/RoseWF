@@ -167,6 +167,10 @@ pub struct Plan {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Listed {
     pub hours: f64,
+    /// Hours since the price was last lowered; `None` if it never was.
+    pub hours_since_reprice: Option<f64>,
+    /// What the listing asks right now.
+    pub current_price: Option<u32>,
 }
 
 pub struct SetRecipe {
@@ -332,7 +336,10 @@ pub fn beats_ducats(price: u32, ducats: Option<u32>) -> bool {
 }
 
 /// The price to list at: next to the cheapest serious sellers, never far above
-/// what buyers really pay, never below 60 % of it. An old listing gets cheaper.
+/// what buyers really pay, never below 60 % of it. An old listing gets cheaper,
+/// but undercuts the cheapest seller only if its price was not lowered in the
+/// last 24 hours, so two bots cannot race each other to the floor. Until then a
+/// lowered price is also not raised back to the cheapest seller's.
 pub fn list_price(sales: Sales, book: &Book, listed: Option<Listed>) -> u32 {
     let value = sales.value;
     let liquid = sales.weekly >= 10.0;
@@ -349,8 +356,15 @@ pub fn list_price(sales: Sales, book: &Book, listed: Option<Listed>) -> u32 {
         typical_ask
     };
     let hours = listed.map_or(0.0, |l| l.hours);
-    if hours >= 96.0 {
+    let may_undercut = listed.and_then(|l| l.hours_since_reprice).is_none_or(|h| h >= 24.0);
+    if hours >= 96.0 && may_undercut {
         price = price.min(cheapest - 1.0);
+    } else if hours >= 96.0 {
+        price = price.min(cheapest);
+        // Keep the cut: going back up to the rival would only flip-flop.
+        if let Some(current) = listed.and_then(|l| l.current_price) {
+            price = price.min(f64::from(current));
+        }
     } else if hours >= 48.0 {
         price = price.min(cheapest);
     }

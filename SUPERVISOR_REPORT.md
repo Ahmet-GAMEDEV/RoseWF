@@ -43,3 +43,19 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda testler ve clippy uyarısız geçti; `git diff` denetiminde `SellerView.tsx` satır 177'de eksik boşluk (`key={o.id}className=...`) tespit edilip Supervisor tarafından düzeltildi ve `npm run build` yeniden doğrulandı. Windows `#[cfg(windows)]` bloklarına dokunulmadı.
 - **Değişen dosyalar:** `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/seller/market.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/lib.rs`, `src/seller/types.ts`, `src/seller/SellerView.tsx`
 - **Doğrulama çıktıları:** `cargo test` → **78 passed, 0 failed** (+5 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Görev 2] Güvenli Envanter & Fiyat Koruması (Mastery Eşiği ve 4 Gün Undercut Koruması)
+- **Durum:** Tamamlandı
+- **Commit:** `task2-mastery-and-undercut-guard` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `source.rs` içinde `parse_mastered()` eklendi: `mastery-progress-v1.json` dosyasında sadece anahtar varlığı yerine Warframe/Companion/Archwing/Necramech/K-Drive için **900.000 XP**, silahlar ve diğerleri için **450.000 XP** max-rank eşiği kontrol ediliyor; geçersiz/null/negatif değerler yok sayılıyor ve opsiyonel `mastered` dizisi birleştiriliyor.
+  2. `reconcile::Managed` yapısına geriye uyumlu `#[serde(default)] pub repriced_at: Option<DateTime<Utc>>` eklendi; yalnızca başarılı fiyat düşüşü güncellemelerinde ayarlanıyor.
+  3. `planner::Listed` yapısına `hours_since_reprice` ve `current_price` eklendi; 96+ saatlik bir ilan son 24 saat içinde fiyat kırdıysa tekrar `cheapest - 1` yapmıyor ve mevcut düşük fiyatını koruyarak rakiple ping-pong salınımına girmiyor (taban `%60` ve yüksek alıcı teklifi önceliği korunuyor).
+- **Nasıl yapıldı:**
+  - `GameData::load()` artık önce `items` haritasını oluşturup kategori bilgisini `parse_mastered()` fonksiyonuna veriyor, böylece yarı kasılmış Prime Warframe parçaları yanlışlıkla satılmıyor.
+  - Undercut koruması için `engine.rs` içinde `listed_state()` yardımcı fonksiyonu çıkarıldı; `Action::Update` içinde `price < m.price` koşuluyla `m.repriced_at = Some(now)` kaydediliyor.
+- **Supervisor Denetimi:** İlk turda Claude Code, 1p indirimin ardından rakip eski fiyatta kalırsa 10 dk sonraki döngüde `min(cheapest)` yüzünden fiyatın tekrar yukarı zıplayıp ping-pong yapabileceğini tespit etti. Supervisor olarak Revize 1 istendi; `Listed.current_price` eklenerek 24 saat boyunca indirilen fiyatın korunması sağlandı ve özel senaryo testiyle doğrulandı. Windows blokları korunmuş, eski state JSON dosyalarıyla geriye uyumluluk test edilmiştir.
+- **Değişen dosyalar:** `src-tauri/src/seller/source.rs`, `src-tauri/src/seller/reconcile.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src/seller/types.ts`
+- **Doğrulama çıktıları:** `cargo test` → **87 passed, 0 failed** (+9 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.

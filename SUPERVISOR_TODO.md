@@ -25,9 +25,8 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 - [x] **1. Çekirdek Hata Düzeltmeleri (Önbellek, Teklif ID, Config Sınırları & CLI):**
   - *Tamamlandı:* `run_now()` ile order book önbelleği sıfırlanıyor, `Offer.id` ile index race condition çözüldü, `daily_trades <= 100` clamp eklendi ve CLI `plan_once()` kayıtlı kullanıcı ayarlarını okuyor.
 
-- [ ] **2. Güvenli Envanter & Fiyat Koruması (Mastery Eşiği ve 4 Gün Undercut Koruması):**
-  - `source.rs`: `mastery-progress-v1.json` ayrıştırmasında sadece anahtar varlığı yerine gerçek ustalaşma (max rank / affinity eşiği) kontrolü; max rank olmamış eşyaların parçalarının yanlışlıkla satılmasını engelle + unit testler.
-  - `planner.rs` / `reconcile.rs`: 4 gün (96 saat) sonrası `listed_at` güncellenmediği için her döngüde `cheapest - 1` ile "dibe yarış" riskini engelle; kademeli fiyat indirimini kontrollü ve taban fiyat korumalı hale getir + unit testler.
+- [x] **2. Güvenli Envanter & Fiyat Koruması (Mastery Eşiği ve 4 Gün Undercut Koruması):**
+  - *Tamamlandı:* `parse_mastered` ile kategori bazlı max-rank affinity eşiği (900k / 450k XP) eklendi; 96+ saatlik ilanlarda `repriced_at` + `current_price` ile hem 24 saatlik dibe yarış koruması hem de ping-pong önleme sağlandı.
 
 - [ ] **3. Akıllı Ticaret & Trend/Gelecek Değerlendirme + Gelişmiş Whisper Fiyat Kontrolü:**
   - `market.rs` / `planner.rs`: 90 günlük ve 48 saatlik istatistiklerden fiyat trendi (yükseliş ivmesi, hacim, spread) hesapla; yükseliş trendindeki / geleceği parlak eşyalarda yüksek kâr marjı stratejisi uygula (yapılandırılabilir ayar + satırda trend/strateji rozeti ve açıklaması).

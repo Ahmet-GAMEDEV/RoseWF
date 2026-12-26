@@ -34,6 +34,9 @@ pub struct Managed {
     pub quantity: u32,
     pub visible: bool,
     pub listed_at: DateTime<Utc>,
+    /// When this app last lowered the price. Missing in older state files.
+    #[serde(default)]
+    pub repriced_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,7 +202,7 @@ mod tests {
         LiveOrder { id: id.into(), key: key.into(), name: key.into(), platinum, quantity, visible: true }
     }
     fn ours(id: &str, key: &str, price: u32, quantity: u32) -> (String, Managed) {
-        let m = Managed { key: key.into(), name: key.into(), slug: key.into(), price, quantity, visible: true, listed_at: now() };
+        let m = Managed { key: key.into(), name: key.into(), slug: key.into(), price, quantity, visible: true, listed_at: now(), repriced_at: None };
         (id.into(), m)
     }
     fn run(sell: &[SellLine], orders: &[LiveOrder], managed: Vec<(String, Managed)>, limits: Limits) -> Outcome {
