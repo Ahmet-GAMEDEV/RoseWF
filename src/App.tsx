@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "./constants/tauri";
+import MarketIntelView from "./intel/MarketIntelView";
 import ItemMarketPopup from "./market/ItemMarketPopup";
 import WfmTrading from "./market/WfmTrading";
 import { keepSame } from "./shared/keepSame";
@@ -16,13 +17,15 @@ import ToastStack from "./seller/ToastStack";
 import type { Mode, SellerState } from "./seller/types";
 import type { WfmItem } from "./types/market";
 
-type Page = "seller" | "opportunities" | "analytics" | "trading";
+type Page = "seller" | "opportunities" | "analytics" | "intel" | "trading";
 
-const PAGES: [Page, string][] = [
-  ["seller", "Otomatik satıcı"],
+/** The third entry is the label of a narrow window, so that five tabs fit. */
+const PAGES: [Page, string, string?][] = [
+  ["seller", "Otomatik satıcı", "Satıcı"],
   ["opportunities", "Fırsatlar"],
   ["analytics", "Analitik"],
-  ["trading", "İlanlar ve mesajlar"],
+  ["intel", "Piyasa Rehberi", "Rehber"],
+  ["trading", "İlanlar ve mesajlar", "İlanlar"],
 ];
 
 const STATUS: Record<Mode, { label: string; color: string }> = {
@@ -114,8 +117,12 @@ export default function App() {
   const closeInspected = useCallback(() => setInspected(null), []);
   const reloadListings = useCallback(() => setRefreshKey(k => k + 1), []);
 
+  // The market guide is mounted on its first visit and then keeps its report.
+  const [intelOpened, setIntelOpened] = useState(false);
+
   const open = (next: Page) => {
     setPage(next);
+    if (next === "intel") setIntelOpened(true);
     if (next === "trading") setUnread(false);
   };
 
@@ -135,12 +142,12 @@ export default function App() {
           <h1 className="text-14 font-bold tracking-0.02 max-[1000px]:sr-only">FrameForge <span className="text-orokin">Trader</span></h1>
         </div>
         <nav className="flex h-full min-w-0 items-stretch" aria-label="Sayfalar">
-          {PAGES.map(([id, label]) => (
+          {PAGES.map(([id, label, short]) => (
             <button key={id} onClick={() => open(id)} aria-current={page === id ? "page" : undefined}
               className={`flex cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 text-13 font-semibold transition-colors max-[900px]:px-1.5 max-[900px]:text-12 ${page === id
                 ? "border-orokin bg-linear-to-t from-orokin/12 to-transparent text-orokin-bright"
                 : "border-transparent text-muted hover:text-foreground"}`}>
-              {label}
+              {short ? <><span className="max-[900px]:hidden">{label}</span><span className="min-[900px]:hidden">{short}</span></> : label}
               {id === "opportunities" && chances > 0 && (
                 <span className="orokin-badge text-void-teal" title="Alıcısı olan veya yükselişteki eşya ve tamamlanabilecek set">{chances}</span>
               )}
@@ -174,6 +181,11 @@ export default function App() {
             onChanged={refresh} onInspect={setInspected} />
         )}
         {page === "analytics" && state && <AnalyticsView plan={state.plan} salesSummary={state.salesSummary} />}
+        {intelOpened && (
+          <div className={page === "intel" ? "h-full" : "hidden"}>
+            <MarketIntelView onInspect={setInspected} />
+          </div>
+        )}
         {/* Stays mounted: it restores the session and collects whispers. */}
         <div className={page === "trading" ? "h-full overflow-y-auto" : "hidden"}>
           <WfmTrading wfmItems={items} imageMap={imageMap} onNewWhisper={onNewWhisper} onLoginChange={onLoginChange}

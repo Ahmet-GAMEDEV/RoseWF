@@ -402,3 +402,35 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** `intel.rs`, `source.rs`, `wfm.rs`, `wfm_commands.rs` ve `lib.rs` diff'leri satır satır incelendi; canlı GitHub şemalarıyla birebir uyum doğrulandı; Linux + Windows (`x86_64-pc-windows-gnu`) kontrolleri uyarısız geçti.
 - **Değişen dosyalar:** `src-tauri/src/seller/intel.rs` (yeni), `src-tauri/src/seller/mod.rs`, `src-tauri/src/seller/source.rs`, `src-tauri/src/wfm.rs`, `src-tauri/src/wfm_commands.rs`, `src-tauri/src/lib.rs`
 - **Doğrulama çıktıları:** `npm test` → **44 passed, 0 failed**; `cargo test` → **224 passed, 0 failed** (+11 yeni Rust testi); `cargo clippy --all-targets` (Linux & Windows) → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Otonom Denetim A16] "Piyasa Rehberi & Şablonlar" Arayüzü + Canlı Riven Fiyatlandırıcı + Son Doğrulama
+- **Durum:** Tamamlandı
+- **Commit:** `feat(intel): add Market Guide & Templates UI with category chart, farm guides, and riven valuator` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **5. Sekme — "Piyasa Rehberi" (`src/App.tsx`, `src/intel/MarketIntelView.tsx`):**
+     - Tembel yükleme (`mountedIntel`) ile kullanıcı sekmeyi açmadan sıfır ağ/RAM maliyeti; pencere genişliği daraldığında başlık sekmeleri akıcı küçülüyor.
+     - **7 Gün / 1 Ay** pencere seçici (`market_intel_load` önbellekli çağrı + `Yenile` ile `forceRefresh`), dönemin toplam hacim/platin cirosu özeti ve kısmi veri/hata uyarısı.
+     - **Kategori Pazar Payı Grafiği (Sıfır Harici Kütüphane):** Saf SVG Donut (`strokeDasharray`/`strokeDashoffset`) + kategori bazlı yatay barlar ve Ciro % / Hacim % geçişi (`Arcane`, `Prime Set`, `Prime Parça`, `Mod`, `Relic`, `Riven`, `Diğer`).
+  2. **5 Hazır Kâr Şablonu (`src/intel/templates.tsx`, `src/intel/liveRivens.tsx`):**
+     - **Piyasa Liderleri:** En Çok Satanlar, En Çok Ciro Dönenler ve En Pahalı Eşyalar (ilk 30, tek tık canlı piyasa penceresi).
+     - **Prime & Relic Farm:** En kârlı 60 Prime parça, varsayılan "Sadece Açık (Farm Edilebilir)" filtresi, **Açık / Kasa (Vaulted)** rozeti, Intact/Radiant şansları ve açık relicler için en yüksek düşme oranlı görev/nod + rotasyon (%).
+     - **Mod Farm:** En kârlı 60 mod (Kârlılık / Fiyat / Hacim sıralaması) ve görev + efektif düşman düşme oranlı en iyi 3 kaynak (%).
+     - **Canlı Riven Piyasası:** Kapalı (Veiled) riven taban fiyatları, tüm DE haftalık PC silah listesi (tür/arama/sıralama, 50'şerli sayfalama + `+50` / `Tümü`) ve her satırda isteğe bağlı hız sınırlı **Canlı WFM** buyout ilanları + tek satır fısıltı kopyalama.
+     - **Rivenlerim & Hesaplayıcı:** FrameForge önbelleğinden okunan rivenler için düşük–tipik–yüksek platin bandı + envanter önbelleği olmadan da her silah için roll ve pozitif/negatif stat sayısına göre çalışan anlık manuel fiyat hesaplayıcı (`estimateManualRiven` Rust `weapon_band` ile birebir uyumlu).
+  3. **RAM & Render Optimizasyonu (`src/intel/helpers.ts`, `templates.tsx`):**
+     - Tek seferde yalnızca seçili şablon mount ediliyor; uzun kart listelerinde CSS `content-visibility: auto` + `contain-intrinsic-size`, Riven tablosunda 50 satırlık sayfalama, tüm filtre/sıralamalar `useMemo` ile önbellekli, `LiveRivens` bileşeni yalnızca tıklandığında WFM sorgusu atıyor ve `Abort`/unmount sonrası bayat state yazmıyor.
+- **Nasıl yapıldı (Rattle vs Rust Kararı dahil):**
+  - Analitik motor değerlendirmesinde `anthropics/rattle` (Aralık 2026) incelendi; proje *"unmaintained research preview / not security audited"* ve **yalnızca glibc-siz x86-64 Linux** hedeflediği (Windows 10/11 Tauri desteği olmadığı) için analitik hesaplamalarda saf streaming Rust + sıfır maliyetli `debug_assert!` sözleşmeleri tercih edildi.
+  - Arayüz tarafında harici grafik paketi eklenmeden saf SVG + saf TS yardımcı fonksiyonları (`src/intel/helpers.ts`) ile hem düşük bundle boyutu (`345.63 kB` JS / `106.07 kB` gzip) hem de Node 22 yerel test çalıştırıcısı uyumluluğu korundu.
+- **Supervisor Denetimi:** `src/App.tsx`, `src/intel/types.ts`, `MarketIntelView.tsx`, `liveRivens.tsx`, `helpers.ts`, `templates.tsx` ve `helpers.test.ts` dosyaları satır satır incelendi; `snake_case` IPC şema uyumu, tek satır fısıltı sanitizasyonu, Türkçe arayüz tutarlılığı ve sıfır ToS ihlali doğrulandı. Linux, Windows (`x86_64-pc-windows-gnu`) ve `[profile.release]` tam derlemesi bağımsız çalıştırılıp geçti.
+- **Değişen dosyalar:** `src/App.tsx`, `src/intel/types.ts` (yeni), `src/intel/helpers.ts` (yeni), `src/intel/helpers.test.ts` (yeni), `src/intel/MarketIntelView.tsx` (yeni), `src/intel/templates.tsx` (yeni), `src/intel/liveRivens.tsx` (yeni)
+- **Doğrulama çıktıları:**
+  - `npm test` → **53 passed, 0 failed** (+9 yeni frontend testi)
+  - `cargo test` → **224 passed, 0 failed** (**toplam 277 otomatik test**)
+  - `cargo clippy --all-targets` (Linux) → **0 uyarı**
+  - `cargo check` & `cargo clippy --target x86_64-pc-windows-gnu --all-targets` (Windows) → **0 hata, 0 uyarı**
+  - `npm run build` → başarılı (`64` modül, `345.63 kB` JS / `106.07 kB` gzip)
+  - `cargo build --release` (`lto = true`, `strip = true`, `opt-level = "s"`) → başarılı (`frameforge-trader`: **8.4 MB**, `plan`: **1.1 MB**)
+

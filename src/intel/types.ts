@@ -1,0 +1,137 @@
+// Mirrors `src-tauri/src/seller/intel.rs`. The report is serialized with the
+// Rust field names (snake_case); `Option` arrives as `null`.
+
+export type IntelCategory = "arcane" | "primeSet" | "primePart" | "mod" | "relic" | "riven" | "other";
+
+export type CategoryShare = {
+  category: IntelCategory;
+  label: string;
+  volume: number;
+  volume_pct: number;
+  turnover: number;
+  turnover_pct: number;
+  item_count: number;
+  avg_price: number;
+};
+
+export type MarketMover = {
+  name: string;
+  slug: string;
+  category: IntelCategory;
+  median: number;
+  volume: number;
+  turnover: number;
+};
+
+export type DropSource = {
+  location: string;
+  /** Percent. */
+  chance: number;
+};
+
+export type RelicSource = {
+  relic_name: string;
+  rarity: string;
+  intact_chance: number;
+  radiant_chance: number;
+  vaulted: boolean;
+  best_node: DropSource | null;
+};
+
+export type PrimeFarmRow = {
+  name: string;
+  slug: string;
+  median: number;
+  volume: number;
+  turnover: number;
+  vaulted: boolean;
+  relics: RelicSource[];
+};
+
+export type ModFarmRow = {
+  name: string;
+  slug: string;
+  median: number;
+  volume: number;
+  turnover: number;
+  sources: DropSource[];
+};
+
+export type RivenMarketRow = {
+  weapon: string;
+  weapon_slug: string;
+  item_type: string;
+  unrolled_median: number | null;
+  unrolled_avg: number | null;
+  rolled_median: number | null;
+  rolled_avg: number | null;
+  min: number;
+  max: number;
+  stddev: number;
+  popularity: number;
+  headline_price: number;
+};
+
+export type VeiledRivenRow = {
+  item_type: string;
+  median: number;
+  avg: number;
+  min: number;
+  max: number;
+  popularity: number;
+};
+
+export type RivenStatEntry = { tag: string; value: number };
+
+export type OwnedRivenValuation = {
+  item_id: string;
+  mod_name: string;
+  weapon: string | null;
+  weapon_slug: string | null;
+  item_type: string;
+  veiled: boolean;
+  polarity: string | null;
+  mod_rank: number;
+  lvl_req: number | null;
+  rerolls: number;
+  count: number;
+  buffs: RivenStatEntry[];
+  curses: RivenStatEntry[];
+  est_min: number | null;
+  est_typical: number | null;
+  est_high: number | null;
+  basis: string;
+};
+
+export type MarketIntelReport = {
+  window_days: number;
+  sampled_days: number;
+  generated_at: string;
+  price_source: "relics.run" | "mirror" | "none";
+  category_shares: CategoryShare[];
+  top_by_volume: MarketMover[];
+  top_by_turnover: MarketMover[];
+  top_by_price: MarketMover[];
+  prime_farms: PrimeFarmRow[];
+  mod_farms: ModFarmRow[];
+  riven_market: RivenMarketRow[];
+  veiled_rivens: VeiledRivenRow[];
+  my_rivens: OwnedRivenValuation[];
+  notes: string[];
+};
+
+/** One auction of `wfm_search_riven_auctions`; passed through from warframe.market. */
+export type LiveRivenAuction = {
+  id: string;
+  buyout_price: number | null;
+  starting_price: number | null;
+  top_bid: number | null;
+  rerolls: number | null;
+  mod_rank: number | null;
+  mastery_level: number | null;
+  polarity: string | null;
+  name: string | null;
+  attributes: { url_name: string; positive: boolean; value: number }[] | null;
+  owner_name: string | null;
+  owner_status: string | null;
+};

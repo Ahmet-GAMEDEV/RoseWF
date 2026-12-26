@@ -1,0 +1,161 @@
+// Pure helpers of the market guide: no JSX, so `node --test` can load them.
+import { cleanSingleLine } from "../seller/format.ts";
+import { fold } from "../seller/tableLogic.ts";
+import type {
+  CategoryShare, IntelCategory, LiveRivenAuction, ModFarmRow, PrimeFarmRow, RivenMarketRow,
+} from "./types";
+
+// ─── Donut ────────────────────────────────────────────────────────────────────
+
+/** A category keeps its colour whatever the metric or the window. */
+export const CATEGORY_COLORS: Record<IntelCategory, string> = {
+  arcane: "#338ced",
+  primeSet: "#e76624",
+  primePart: "#00a888",
+  mod: "#d28e05",
+  relic: "#e24d8b",
+  riven: "#0aac23",
+  other: "#6e7681",
+};
+
+export type Metric = "turnover" | "volume";
+
+export type DonutSlice = {
+  category: IntelCategory;
+  label: string;
+  color: string;
+  value: number;
+  /** Percent of the circle. */
+  pct: number;
+  /** Where the slice starts, in percent of the circle. */
+  offset: number;
+};
+
+export function buildDonutSlices(shares: CategoryShare[], metric: Metric): DonutSlice[] {
+  const found = shares.filter(s => Number.isFinite(s[metric]) && s[metric] > 0);
+  const total = found.reduce((sum, s) => sum + s[metric], 0);
+  let offset = 0;
+  return found.map(s => {
+    // Capped, so that rounding can never take the circle past 100.
+    const pct = Math.min((s[metric] / total) * 100, 100 - offset);
+    const slice = { category: s.category, label: s.label, color: CATEGORY_COLORS[s.category] ?? CATEGORY_COLORS.other, value: s[metric], pct, offset };
+    offset += pct;
+    return slice;
+  });
+}
+
+// ─── Riven estimate ───────────────────────────────────────────────────────────
+
+export type RivenEstimate = {
+  min: number | null;
+  typical: number | null;
+  high: number | null;
+  note: string;
+};
+
+/** As `stat_factor` in intel.rs: only the number of stats is judged. */
+function statFactor(buffs: number, curses: number): number {
+  if (buffs >= 3) return curses >= 1 ? 1.25 : 1.1;
+  if (buffs === 2) return curses >= 1 ? 1.1 : 0.9;
+  return 1;
+}
+
+/** The price band of any riven for a weapon, the same sum as `weapon_band` in intel.rs. */
+export function estimateManualRiven(row: RivenMarketRow, rolled: boolean, buffs: number, curses: number): RivenEstimate {
+  const unrolled = row.unrolled_median == null ? null : { median: row.unrolled_median, avg: row.unrolled_avg, rolled: false };
+  const reroll = row.rolled_median == null ? null : { median: row.rolled_median, avg: row.rolled_avg, rolled: true };
+  const base = rolled ? reroll ?? unrolled : unrolled ?? reroll;
+  if (!base) return { min: null, typical: null, high: null, note: "Bu silah için DE haftalık verisi yok" };
+
+  const factor = statFactor(buffs, curses);
+  const typical = base.median * factor;
+  const low = Math.min(Math.max(base.median * 0.6 * factor, row.min), typical);
+  let high = (Math.max(base.avg ?? base.median, base.median) + row.stddev) * factor;
+  if (row.max > 0) high = Math.min(high, row.max);
+  const fallback = base.rolled === rolled ? "" : ` · ${rolled ? "rolled" : "unrolled"} verisi yok`;
+  return {
+    min: Math.round(low),
+    typical: Math.round(typical),
+    high: Math.round(Math.max(high, typical)),
+    note: `DE haftalık veri · ${base.rolled ? "rolled" : "unrolled"} medyanı${fallback} · ${buffs}+/${curses}- çarpanı ×${factor} (stat kalitesi hesaba katılmaz)`,
+  };
+}
+
+// ─── Lists ────────────────────────────────────────────────────────────────────
+
+export const RIVEN_TYPES = ["Rifle", "Melee", "Pistol", "Shotgun", "Kitgun", "Zaw", "Archgun"] as const;
+
+export type RivenSort = "headline" | "popularity" | "unrolled" | "rolled" | "max";
+
+const RIVEN_KEYS: Record<RivenSort, (row: RivenMarketRow) => number | null> = {
+  headline: r => r.headline_price,
+  popularity: r => r.popularity,
+  unrolled: r => r.unrolled_median,
+  rolled: r => r.rolled_median,
+  max: r => r.max,
+};
+
+/** Highest first, rows without the value last. `itemType` "" is every type. */
+export function filterRivens(rows: RivenMarketRow[], query: string, itemType: string, sortBy: RivenSort): RivenMarketRow[] {
+  const wanted = fold(query.trim());
+  const key = RIVEN_KEYS[sortBy];
+  return rows
+    .filter(r => (!itemType || r.item_type.startsWith(`${itemType} `)) && (!wanted || fold(r.weapon).includes(wanted)))
+    .sort((a, b) => (key(b) ?? -1) - (key(a) ?? -1) || a.weapon.localeCompare(b.weapon, "tr"));
+}
+
+/** Matches the part or one of its relics. Keeps the backend's order. */
+export function filterPrimeFarms(rows: PrimeFarmRow[], query: string, onlyUnvaulted: boolean): PrimeFarmRow[] {
+  const wanted = fold(query.trim());
+  return rows.filter(r => (!onlyUnvaulted || !r.vaulted)
+    && (!wanted || fold(r.name).includes(wanted) || r.relics.some(x => fold(x.relic_name).includes(wanted))));
+}
+
+export type ModSort = "score" | "price" | "volume";
+
+const MOD_KEYS: Record<ModSort, (row: ModFarmRow) => number> = {
+  // As `farm_score` in intel.rs.
+  score: r => r.median * Math.sqrt(r.volume),
+  price: r => r.median,
+  volume: r => r.volume,
+};
+
+/** Matches the mod or one of the places it drops. */
+export function filterModFarms(rows: ModFarmRow[], query: string, sortBy: ModSort): ModFarmRow[] {
+  const wanted = fold(query.trim());
+  const key = MOD_KEYS[sortBy];
+  return rows
+    .filter(r => !wanted || fold(r.name).includes(wanted) || r.sources.some(s => fold(s.location).includes(wanted)))
+    .sort((a, b) => key(b) - key(a));
+}
+
+// ─── Text ─────────────────────────────────────────────────────────────────────
+
+const whole = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 0 });
+const oneDecimal = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 1 });
+const known = (n: number | null | undefined): n is number => n != null && Number.isFinite(n);
+
+export const formatPlat = (n: number | null | undefined) => (known(n) ? `${whole.format(n)}p` : "—");
+
+/** "950", "12,3 B" (bin), "4,5 Mn" (milyon). */
+export function formatCompact(n: number | null | undefined): string {
+  if (!known(n)) return "—";
+  const size = Math.abs(n);
+  // From here on the thousands would round to "1.000 B".
+  if (size >= 999_950) return `${oneDecimal.format(n / 1_000_000)} Mn`;
+  if (size >= 1_000) return `${oneDecimal.format(n / 1_000)} B`;
+  return whole.format(n);
+}
+
+/** A drop chance, already in percent: "%14.3", "%0.05". */
+export const formatChance = (pct: number | null | undefined) =>
+  known(pct) ? `%${Number(pct.toFixed(pct < 1 ? 2 : 1))}` : "—";
+
+/** The message to a riven seller. Only ever copied; the player pastes it. */
+export function rivenWhisper(weapon: string, auction: LiveRivenAuction): string {
+  const seller = cleanSingleLine(auction.owner_name ?? "");
+  if (!seller) return "";
+  const riven = cleanSingleLine(`${weapon} ${auction.name ?? ""}`);
+  const price = auction.buyout_price ?? auction.starting_price;
+  return `/w ${seller} Hi! I want to buy your ${riven} riven${price == null ? "" : ` for ${price} platinum`}. (warframe.market)`;
+}
