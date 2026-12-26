@@ -34,9 +34,8 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 - [x] **4. Takas Sonrası Kalıp Teşekkür Fısıltısı (`EE.log`) & Kapsamlı Edge-Case Testleri:**
   - *Tamamlandı:* Özelleştirilebilir kalıp teşekkür fısıltısı (`thankYouMessage`, `autoCopyThankYou`, `Notice::TradeCompleted`, odak dönüşü yeniden deneme ve Satışlar kopyalama) + 17 yeni edge-case unit testi (`game_log`, `engine`, `wfm`) eklendi.
 
-- [ ] **5. Düşük RAM & Rust/Frontend Performans Optimizasyonu:**
-  - `catalog.rs`, `market.rs`, `engine.rs`, `planner.rs`: Gereksiz clone/allocation temizliği, önbellek boyut/yaşam döngüsü sınırları (memory leak / sınırsız büyüme engeli), hızlı lookup yapıları.
-  - `src/seller/` & `src/market/`: Gereksiz React re-render'ları önleme (`useMemo`, `useCallback`, `React.memo`), verimli tablo işleme.
+- [x] **5. Düşük RAM & Rust/Frontend Performans Optimizasyonu:**
+  - *Tamamlandı:* Versiyonlu `seller_state_if_changed` + `Option<Arc<Plan>>` ile boşta sıfır klonlama/IPC/re-render; 256 sınırlı `books` önbelleği, `Catalog`/`GameData`/`mirror` `shrink_to_fit()`, `by_name` zero-alloc hızlı yolu, `Holding.key` ön-hesaplama ve `React.memo`/`useMemo`/`useCallback`.
 
 - [ ] **6. Ticaret UX Güçlendirmeleri (Anında Alıcı Fısıltısı, Ayarlanabilir Dukat & Tablo Araçları):**
   - `Satılacak` tablosunda alıcı teklifine tek tık `/w <user> Hi! WTS [Item] for <price>p` kopyalama.

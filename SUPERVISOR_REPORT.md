@@ -93,3 +93,20 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build sıfır hata/uyarıyla geçti. `git diff` eksiksiz incelendi; Windows blokları korundu. Oyun odaktayken WebView2 pano kısıtını aşmak için yerel Windows pano API'si Otonom Denetim Havuzuna (`A2`) eklendi.
 - **Değişen dosyalar:** `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/game_log.rs`, `src-tauri/src/wfm.rs`, `src/constants/tauri.ts`, `src/seller/types.ts`, `src/seller/SellerSettings.tsx`, `src/seller/SellerView.tsx`
 - **Doğrulama çıktıları:** `cargo test` → **119 passed, 0 failed** (+17 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Görev 5] Düşük RAM & Rust/Frontend Performans Optimizasyonu
+- **Durum:** Tamamlandı
+- **Commit:** `task5-low-ram-and-perf-opt` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `engine.rs` / `lib.rs` / `App.tsx`: `Snapshot.version` ve `seller_state_if_changed(since, known_username)` eklendi; durum, kullanıcı adı ve günlük takas sayısı değişmediyse `null` dönülerek 2 saniyelik boşta poll'larda sıfır `Plan` klonlama, sıfır JSON serileştirme ve sıfır React re-render sağlandı. `Inner.plan` `Option<Arc<Plan>>` olarak tutulup özel `serialize_with` ile derin kopya olmadan serileştiriliyor.
+  2. `market.rs` / `catalog.rs` / `source.rs`: `LiveMarket.books` önbelleğine `MAX_CACHED_BOOKS = 256` sınırı ve süresi dolan/en eski kayıt tahliyesi eklendi; `Catalog`, `GameData` ve `price_mirror` kalıcı haritalarında `with_capacity` + `shrink_to_fit()` ile fazla bellek bırakılmıyor; `cached_json()` `serde_json::to_vec` kullanıyor; `Catalog::by_name()` zaten küçük harfli/kırpılmış ASCII girdide geçici `String` ayırmıyor.
+  3. `planner.rs`: `Holding.key` ve `Candidate.key` bir kez üretilip saklanıyor (sıralama karşılaştırmalarında tekrarlı allocation kaldırıldı); `Config::sanitized()` içinde `locked` listesi kırpılıp tekilleştiriliyor.
+  4. `SellerSettings.tsx` / `SellerView.tsx`: `SellerSettings` özel karşılaştırıcıyla `React.memo`'ya alındı; `listed`, `ducats` ve callback'ler `useMemo` / `useCallback` ile sabitlendi.
+- **Nasıl yapıldı:**
+  - `serde` `rc` özelliği eklemeden `Arc<Plan>` paylaşımı özel küçük bir `serialize_with` fonksiyonuyla çözülerek sıfır yeni bağımlılıkla derin kopya tamamen elendi.
+  - Motor dışı değişebilen `username` (giriş/çıkış) ve UTC gece yarısı `trades_today` sıfırlanması her poll'da kontrol edilerek bayat ekran riski engellendi.
+- **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build sıfır uyarı/hata ile geçti. `/tmp/ffedit` geçici klasörü temizlendi, `git diff` eksiksiz incelendi; Windows bloklarına dokunulmadı.
+- **Değişen dosyalar:** `src-tauri/src/lib.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/seller/market.rs`, `src-tauri/src/seller/catalog.rs`, `src-tauri/src/seller/source.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src/App.tsx`, `src/seller/types.ts`, `src/seller/SellerSettings.tsx`, `src/seller/SellerView.tsx`
+- **Doğrulama çıktıları:** `cargo test` → **125 passed, 0 failed** (+6 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.

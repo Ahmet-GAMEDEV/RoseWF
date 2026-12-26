@@ -84,6 +84,12 @@ impl Config {
         self.rising_margin_pct = self.rising_margin_pct.min(50);
         let message: String = single_line(&self.thank_you_message).chars().take(THANK_YOU_MAX_CHARS).collect();
         self.thank_you_message = message.trim_end().to_string();
+        let mut seen = HashSet::new();
+        self.locked.retain_mut(|slug| {
+            *slug = slug.trim().to_string();
+            !slug.is_empty() && seen.insert(slug.clone())
+        });
+        self.locked.shrink_to_fit();
         self
     }
 }
@@ -127,6 +133,8 @@ impl Trend {
 /// One thing in the inventory that warframe.market can trade.
 #[derive(Clone, Debug)]
 pub struct Holding<'a> {
+    /// Listing key, built once.
+    pub key: String,
     pub item: &'a MarketItem,
     pub kind: Kind,
     pub rank: Option<u32>,
@@ -139,9 +147,6 @@ pub struct Holding<'a> {
 }
 
 impl Holding<'_> {
-    pub fn key(&self) -> String {
-        listing_key(&self.item.slug, self.rank, self.subtype.as_deref())
-    }
     fn spare(&self) -> i64 {
         (self.free - self.keep).max(0)
     }
@@ -331,10 +336,12 @@ pub fn holdings<'a>(
             continue;
         }
         let is_mod = item.max_rank.is_some() || item.has_tag("mod") || item.has_tag("arcane_enhancement");
+        let rank = item.max_rank.map(|_| 0);
         let mut h = Holding {
+            key: listing_key(&item.slug, rank, subtype.as_deref()),
             item,
             kind: Kind::Other,
-            rank: item.max_rank.map(|_| 0),
+            rank,
             subtype,
             free: own.amount,
             keep: 0,
@@ -449,6 +456,7 @@ pub fn list_price(sales: Sales, book: &Book, listed: Option<Listed>) -> u32 {
 }
 
 struct Candidate<'a> {
+    key: String,
     item: &'a MarketItem,
     kind: Kind,
     rank: Option<u32>,
@@ -460,9 +468,6 @@ struct Candidate<'a> {
 }
 
 impl Candidate<'_> {
-    fn key(&self) -> String {
-        listing_key(&self.item.slug, self.rank, self.subtype.as_deref())
-    }
     /// Expected platinum in the near future: a big stack of a slow item is worth
     /// less than its size suggests.
     fn score(&self, price: f64) -> f64 {
@@ -486,7 +491,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
     let sets = prime_sets(input.inventory, input.game, input.catalog);
     let mut held = holdings(input.inventory, input.game, input.catalog, &sets, cfg);
     for h in held.values_mut() {
-        h.free -= input.sold.get(&h.key()).copied().unwrap_or(0);
+        h.free -= input.sold.get(&h.key).copied().unwrap_or(0);
     }
     let locked: HashSet<&str> = cfg.locked.iter().map(String::as_str).collect();
     let mut unknown = HashSet::new();
@@ -512,7 +517,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
             }
             Ok(None) => {}
             Err(e) => {
-                unknown.insert(h.key());
+                unknown.insert(h.key.clone());
                 failures.push(e);
             }
         }
@@ -550,6 +555,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
                     *used.entry(p.as_str()).or_insert(0) += n * count;
                 }
                 candidates.push(Candidate {
+                    key: listing_key(&item.slug, None, None),
                     item,
                     kind: Kind::Set,
                     rank: None,
@@ -604,7 +610,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
             match market.sales(h.item, h.rank, subtype) {
                 Ok(s) => s.filter(|s| s.weekly >= f64::from(cfg.min_weekly_sales)),
                 Err(e) => {
-                    unknown.insert(h.key());
+                    unknown.insert(h.key.clone());
                     failures.push(e);
                     None
                 }
@@ -618,6 +624,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         };
         if worth {
             candidates.push(Candidate {
+                key: h.key.clone(),
                 item: h.item,
                 kind: h.kind,
                 rank: h.rank,
@@ -634,20 +641,20 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
     //    get a bonus so two similar items do not keep swapping places.
     let bonus = |key: &str| if input.listed.contains_key(key) { 1.25 } else { 1.0 };
     candidates.sort_by(|a, b| {
-        let score = |c: &Candidate| c.score(c.sales.value) * bonus(&c.key());
+        let score = |c: &Candidate| c.score(c.sales.value) * bonus(&c.key);
         score(b).total_cmp(&score(a)).then_with(|| a.item.slug.cmp(&b.item.slug))
     });
     let mut lines: Vec<SellLine> = Vec::new();
     for c in &candidates {
-        let key = c.key();
+        let key = &c.key;
         // Items far down the queue are shown with their sale value; asking for
         // their order book would only cost requests.
-        let priced = lines.len() < cfg.max_listings + 15 || input.listed.contains_key(&key);
+        let priced = lines.len() < cfg.max_listings + 15 || input.listed.contains_key(key);
         let book = if priced {
             match market.book(c.item, c.rank, c.subtype.as_deref()) {
                 Ok(b) => Some(b),
                 Err(e) => {
-                    unknown.insert(key);
+                    unknown.insert(key.clone());
                     failures.push(e);
                     continue;
                 }
@@ -655,7 +662,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         } else {
             None
         };
-        let listed = input.listed.get(&key).copied();
+        let listed = input.listed.get(key).copied();
         let base = match &book {
             Some(b) => list_price(c.sales, b, listed),
             None => c.sales.value.round() as u32,
@@ -683,8 +690,8 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
             .filter(|b| b.price >= 0.9 * f64::from(price))
             .map(|b| Buyer { user: b.user.clone(), price: b.price.round() as u32 });
         lines.push(SellLine {
-            score: c.score(f64::from(price)) * bonus(&key),
-            key,
+            score: c.score(f64::from(price)) * bonus(key),
+            key: key.clone(),
             item_id: c.item.id.clone(),
             slug: c.item.slug.clone(),
             name: c.item.name.clone(),
@@ -711,7 +718,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
     let mut ducats: Vec<DucatLine> = held
         .iter()
         .filter(|(_, h)| h.kind == Kind::PrimePart && !locked.contains(h.item.slug.as_str()))
-        .filter(|(_, h)| !selling.contains(h.key().as_str()) && !unknown.contains(&h.key()))
+        .filter(|(_, h)| !selling.contains(h.key.as_str()) && !unknown.contains(&h.key))
         .filter_map(|(unique, h)| {
             let quantity = h.spare() - used.get(unique.as_str()).copied().unwrap_or(0);
             (quantity > 0).then(|| DucatLine {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "./constants/tauri";
@@ -19,8 +19,18 @@ export default function App() {
   const [unread, setUnread] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
+  // What is on screen. The backend answers null while that is still current,
+  // so an idle poll renders nothing.
+  const seen = useRef<Pick<SellerState, "version" | "username">>({ version: 0, username: null });
   const refresh = useCallback(() => {
-    invoke<SellerState>("seller_state").then(setState).catch(() => {});
+    const { version, username } = seen.current;
+    invoke<SellerState | null>("seller_state_if_changed", { since: version, knownUsername: username })
+      .then(next => {
+        if (!next) return;
+        seen.current = { version: next.version, username: next.username };
+        setState(next);
+      })
+      .catch(() => {});
   }, []);
   useEffect(() => {
     refresh();

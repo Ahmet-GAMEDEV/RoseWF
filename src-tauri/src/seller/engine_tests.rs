@@ -312,7 +312,7 @@ fn a_state_file_from_before_reprice_times_still_loads() {
 #[test]
 fn whispers_in_the_game_log_become_judged_offers() {
     let rig = Rig::new("log", "old");
-    rig.engine.lock().plan = Some(plan(vec![line("flow", Some(0), 20, 1)]));
+    rig.engine.lock().plan = Some(Arc::new(plan(vec![line("flow", Some(0), 20, 1)])));
     let path = rig.dir.join("EE.log");
     std::fs::write(&path, "Net [Info]: IRC in: :Old!x@y PRIVMSG Me :Hi! I want to buy: \"flow (rank 0)\" for 1 platinum. (warframe.market)\n").unwrap();
     let mut reader = GameLogReader::new(LogTail::from_end(path.clone()));
@@ -435,7 +435,7 @@ fn a_whisper_is_judged_against_the_open_listing_not_the_plan() {
     let rig = Rig::new("managed-price", "old");
     {
         let mut inner = rig.engine.lock();
-        inner.plan = Some(plan(vec![line("flow", Some(0), 40, 1)]));
+        inner.plan = Some(Arc::new(plan(vec![line("flow", Some(0), 40, 1)])));
         inner.store.managed.insert("o1".into(), open_listing("flow|0|", "flow", 50));
     }
     // 40p is the plan's price, but the buyer saw 50p: a hand-lowered whisper.
@@ -487,7 +487,7 @@ fn another_rank_is_not_priced_from_the_open_listing() {
     let rig = Rig::new("other-rank", "old");
     {
         let mut inner = rig.engine.lock();
-        inner.plan = Some(plan(vec![line("flow", Some(5), 90, 1)]));
+        inner.plan = Some(Arc::new(plan(vec![line("flow", Some(5), 90, 1)])));
         inner.store.managed.insert("o1".into(), open_listing("flow|0|", "flow", 10));
     }
     assert_eq!(whisper(&rig, "flow (rank 5)", 90).listed_price, Some(90), "falls back to the plan");
@@ -648,4 +648,84 @@ fn a_failed_refresh_reports_the_401_and_does_not_retry() {
     assert_eq!(rig.site.lock().unwrap().calls, ["GET /v2/orders/my", "POST /auth/refresh"]);
     rig.engine.finish_cycle(Err(error), Mode::Live);
     assert_eq!(rig.engine.snapshot().mode, Mode::Stopped);
+}
+
+// ── Versioned snapshots ──────────────────────────────────────────────────────
+
+/// The new snapshot after a change, having checked that it is reported once.
+fn changed(rig: &Rig, since: &mut u64, what: &str) -> Snapshot {
+    let state = rig.engine.snapshot_if_changed(*since).unwrap_or_else(|| panic!("{what}: not reported"));
+    assert!(state.version > *since, "{what}");
+    *since = state.version;
+    assert!(rig.engine.snapshot_if_changed(*since).is_none(), "{what}: reported twice");
+    state
+}
+
+#[test]
+fn an_unchanged_state_is_not_sent_again() {
+    let rig = Rig::new("version", "old");
+    let mut since = 0;
+    changed(&rig, &mut since, "first poll");
+    assert_eq!(rig.engine.snapshot().version, since, "reading changes nothing");
+    rig.engine.run_now();
+    rig.engine.dismiss_offer(99);
+    assert!(rig.engine.snapshot_if_changed(since).is_none(), "nothing visible happened");
+
+    rig.engine.set_mode(Mode::Trial).unwrap();
+    assert_eq!(changed(&rig, &mut since, "mode").mode, Mode::Trial);
+    rig.engine.set_config(Config { min_price: 9, ..Config::default() });
+    assert_eq!(changed(&rig, &mut since, "config").config.min_price, 9);
+
+    whisper(&rig, "flow", 10);
+    let id = changed(&rig, &mut since, "offer").offers[0].id;
+    rig.engine.dismiss_offer(id);
+    assert!(changed(&rig, &mut since, "dismissed").offers.is_empty());
+
+    let mut market = LiveMarket::new(Arc::new(Wfm::for_test("http://127.0.0.1:9".into())));
+    rig.engine.begin_cycle(&mut market);
+    assert!(changed(&rig, &mut since, "cycle start").busy);
+    rig.engine.finish_cycle(Ok(()), Mode::Trial);
+    assert!(!changed(&rig, &mut since, "cycle end").busy);
+
+    rig.engine.set_mode(Mode::Live).unwrap();
+    changed(&rig, &mut since, "live");
+    rig.apply(vec![line("flow", Some(0), 10, 2)]).unwrap();
+    assert_eq!(changed(&rig, &mut since, "listing opened").managed.len(), 1);
+    rig.apply(vec![line("flow", Some(0), 8, 2)]).unwrap();
+    assert_eq!(changed(&rig, &mut since, "listing updated").managed[0].price, 8);
+    rig.engine.close_sold(&[(listing_key("flow", Some(0), None), 1)], &rig.orders(), &HashMap::new()).unwrap();
+    assert_eq!(changed(&rig, &mut since, "listing sold").managed[0].quantity, 1);
+    rig.engine.on_clear();
+    assert!(changed(&rig, &mut since, "listings cleared").managed.is_empty());
+
+    rig.engine.on_trade(&mut offline_worker(), trade("purchase", &[], 5, 0), Mode::Stopped);
+    assert_eq!(changed(&rig, &mut since, "trade").sales.len(), 1);
+}
+
+#[test]
+fn changes_from_outside_the_engine_are_noticed() {
+    let rig = Rig::new("version-outside", "old");
+    let mut since = 0;
+    assert_eq!(changed(&rig, &mut since, "first poll").username.as_deref(), Some("me"));
+
+    // Logging out happens in the warframe.market client, not in the engine.
+    rig.engine.wfm.clear_session();
+    assert_eq!(changed(&rig, &mut since, "logout").username, None);
+
+    // Like midnight UTC, this moves today's count without anyone bumping.
+    let sale = Sale { at: Utc::now(), player: "Bob".into(), items: vec![], platinum: 1, thank_you: None };
+    rig.engine.lock().store.sales.push(sale);
+    assert_eq!(changed(&rig, &mut since, "trade count").trades_today, 1);
+}
+
+#[test]
+fn a_snapshot_shares_the_plan_and_serializes_it_in_full() {
+    let rig = Rig::new("shared-plan", "old");
+    let shared = Arc::new(plan(vec![line("flow", Some(0), 20, 1)]));
+    rig.engine.lock().plan = Some(shared.clone());
+    let state = rig.engine.snapshot();
+    assert!(Arc::ptr_eq(state.plan.as_ref().unwrap(), &shared));
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(json["plan"]["sell"][0]["price"], 20);
+    assert_eq!(json["version"], state.version);
 }

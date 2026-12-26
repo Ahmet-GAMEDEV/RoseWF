@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import type { SellerConfig } from "./types";
 
 type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes" | "risingMarginPct";
@@ -21,7 +21,7 @@ const SWITCHES: { key: SwitchKey; label: string; hint: string }[] = [
   { key: "autoCopyThankYou", label: "Takas bitince teşekkür mesajını otomatik panoya kopyala", hint: "Oyuna tuş basmaz; sadece panoya kopyalar, Ctrl+V + Enter ile gönderirsin." },
 ];
 
-export default function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: SellerConfig) => void }) {
+function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: SellerConfig) => void }) {
   const [draft, setDraft] = useState<Record<NumberKey, string>>(() => numbers(config));
   // Values the backend clamped, or changed elsewhere, show up here again.
   useEffect(() => setDraft(numbers(config)), [config.maxListings, config.minPrice, config.minWeeklySales, config.dailyTrades, config.cycleMinutes, config.risingMarginPct]);
@@ -73,6 +73,9 @@ export default function SellerSettings({ config, onSave }: { config: SellerConfi
     </div>
   );
 }
+
+// Every new snapshot brings a new config object, so compare what is in it.
+export default memo(SellerSettings, (a, b) => a.onSave === b.onSave && JSON.stringify(a.config) === JSON.stringify(b.config));
 
 function numbers(c: SellerConfig): Record<NumberKey, string> {
   return {

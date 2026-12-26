@@ -107,19 +107,27 @@ pub struct Offer {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// Grows with every visible change; an unchanged number means nothing to redraw.
+    pub version: u64,
     pub mode: Mode,
     pub busy: bool,
     pub error: Option<String>,
     pub username: Option<String>,
     pub game_running: bool,
     pub last_cycle: Option<DateTime<Utc>>,
-    pub plan: Option<Plan>,
+    #[serde(serialize_with = "shared_plan")]
+    pub plan: Option<Arc<Plan>>,
     pub managed: Vec<Managed>,
     pub offers: Vec<Offer>,
     pub sales: Vec<Sale>,
     pub trades_today: u32,
     pub log: Vec<LogLine>,
     pub config: Config,
+}
+
+/// Serializes the shared plan in place, without serde's `rc` feature.
+fn shared_plan<S: serde::Serializer>(plan: &Option<Arc<Plan>>, serializer: S) -> Result<S::Ok, S::Error> {
+    plan.as_deref().serialize(serializer)
 }
 
 enum Event {
@@ -133,7 +141,7 @@ enum Event {
 struct Inner {
     mode: Mode,
     store: Store,
-    plan: Option<Plan>,
+    plan: Option<Arc<Plan>>,
     busy: bool,
     run_now: bool,
     /// The next cycle must not reuse cached order books.
@@ -146,6 +154,47 @@ struct Inner {
     offers: VecDeque<Offer>,
     next_offer_id: u64,
     log: VecDeque<LogLine>,
+    version: u64,
+    /// Username and today's trade count as last reported. Both can change
+    /// without the engine writing anything (login, logout, midnight UTC).
+    seen: (Option<String>, u32),
+}
+
+impl Inner {
+    /// Call after changing anything a `Snapshot` shows.
+    fn bump(&mut self) {
+        self.version += 1;
+    }
+
+    fn observe(&mut self, username: Option<String>) {
+        let now = (username, trades_on(&self.store.sales, Utc::now()));
+        if self.seen != now {
+            self.seen = now;
+            self.bump();
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let mut managed: Vec<Managed> = self.store.managed.values().cloned().collect();
+        managed.sort_by(|a, b| a.name.cmp(&b.name));
+        let (username, trades_today) = self.seen.clone();
+        Snapshot {
+            version: self.version,
+            mode: self.mode,
+            busy: self.busy,
+            error: self.error.clone(),
+            username,
+            game_running: self.game_running,
+            last_cycle: self.last_cycle,
+            plan: self.plan.clone(),
+            managed,
+            offers: self.offers.iter().cloned().collect(),
+            sales: self.store.sales.iter().rev().take(50).cloned().collect(),
+            trades_today,
+            log: self.log.iter().cloned().collect(),
+            config: self.store.config.clone(),
+        }
+    }
 }
 
 pub enum Notice {
@@ -197,7 +246,7 @@ impl Engine {
     pub fn new(wfm: Arc<Wfm>, dir: PathBuf, notify: Box<dyn Fn(Notice) + Send + Sync>) -> Arc<Self> {
         let store = load_store(&dir);
         let lock = open_lock(&dir);
-        let engine = Self { dir, inner: Mutex::new(Inner { store, ..Default::default() }), wake: Condvar::new(), wfm, notify, _lock: lock };
+        let engine = Self { dir, inner: Mutex::new(Inner { store, version: 1, ..Default::default() }), wake: Condvar::new(), wfm, notify, _lock: lock };
         if engine._lock.is_none() {
             engine.lock().error = Some("Program zaten açık. Bu pencereyi kapatıp diğerini kullan.".into());
         }
@@ -224,6 +273,7 @@ impl Engine {
         let mut inner = self.lock();
         inner.log.push_front(LogLine { at: Utc::now(), level, text });
         inner.log.truncate(LOG_LINES);
+        inner.bump();
     }
 
     fn save(&self, inner: &Inner) {
@@ -239,26 +289,24 @@ impl Engine {
 
     // ── Controls ─────────────────────────────────────────────────────────────
 
+    pub fn username(&self) -> Option<String> {
+        self.wfm.identity().map(|(name, _)| name)
+    }
+
     pub fn snapshot(&self) -> Snapshot {
-        let username = self.wfm.identity().map(|(name, _)| name);
-        let inner = self.lock();
-        let mut managed: Vec<Managed> = inner.store.managed.values().cloned().collect();
-        managed.sort_by(|a, b| a.name.cmp(&b.name));
-        Snapshot {
-            mode: inner.mode,
-            busy: inner.busy,
-            error: inner.error.clone(),
-            username,
-            game_running: inner.game_running,
-            last_cycle: inner.last_cycle,
-            plan: inner.plan.clone(),
-            managed,
-            offers: inner.offers.iter().cloned().collect(),
-            sales: inner.store.sales.iter().rev().take(50).cloned().collect(),
-            trades_today: trades_on(&inner.store.sales, Utc::now()),
-            log: inner.log.iter().cloned().collect(),
-            config: inner.store.config.clone(),
-        }
+        let username = self.username();
+        let mut inner = self.lock();
+        inner.observe(username);
+        inner.snapshot()
+    }
+
+    /// `None` when the caller, who holds version `since`, is up to date. Nothing
+    /// of the state is copied then.
+    pub fn snapshot_if_changed(&self, since: u64) -> Option<Snapshot> {
+        let username = self.username();
+        let mut inner = self.lock();
+        inner.observe(username);
+        (inner.version != since).then(|| inner.snapshot())
     }
 
     pub fn set_mode(&self, mode: Mode) -> Result<(), String> {
@@ -274,6 +322,7 @@ impl Engine {
             inner.error = None;
             inner.run_now = mode != Mode::Stopped;
             inner.store.was_live = mode == Mode::Live;
+            inner.bump();
             self.save(&inner);
             previous
         };
@@ -310,6 +359,7 @@ impl Engine {
     pub fn set_config(&self, config: Config) {
         let mut inner = self.lock();
         inner.store.config = config.sanitized();
+        inner.bump();
         inner.run_now = inner.mode != Mode::Stopped;
         self.save(&inner);
         drop(inner);
@@ -328,7 +378,12 @@ impl Engine {
     }
 
     pub fn dismiss_offer(&self, id: u64) {
-        self.lock().offers.retain(|o| o.id != id);
+        let mut inner = self.lock();
+        let before = inner.offers.len();
+        inner.offers.retain(|o| o.id != id);
+        if inner.offers.len() != before {
+            inner.bump();
+        }
     }
 
     /// Called when the window closes, so nobody whispers to an empty chair.
@@ -391,6 +446,7 @@ impl Engine {
         let refresh_books = {
             let mut inner = self.lock();
             inner.busy = true;
+            inner.bump();
             inner.run_now = false;
             std::mem::take(&mut inner.refresh_books)
         };
@@ -403,6 +459,8 @@ impl Engine {
         let mut inner = self.lock();
         inner.busy = false;
         inner.last_cycle = Some(Utc::now());
+        // Also covers the error and mode changes below, made under the same lock.
+        inner.bump();
         let minutes = inner.store.config.cycle_minutes;
         // After a failure try again sooner, but not in a tight loop.
         let wait = if result.is_ok() { minutes * 60 } else { 120 };
@@ -448,7 +506,13 @@ impl Engine {
 
     fn cycle(&self, worker: &mut Worker, mode: Mode) -> Result<(), String> {
         let game_running = platform::find_warframe_pid().is_some();
-        self.lock().game_running = game_running;
+        {
+            let mut inner = self.lock();
+            if inner.game_running != game_running {
+                inner.game_running = game_running;
+                inner.bump();
+            }
+        }
         let (catalog, inventory) = self.load_account(worker)?;
         worker.market.refresh_mirror()?;
         worker.market.me = self.wfm.identity().map(|(name, _)| name);
@@ -477,16 +541,20 @@ impl Engine {
                 .collect();
             (listed, sold)
         };
-        let plan = planner::plan(
+        let plan = Arc::new(planner::plan(
             &Inputs { inventory: &inventory, game: &worker.game, catalog: &catalog, config: &config, listed: &listed, sold: &sold },
             &mut worker.market,
             now,
-        );
+        ));
         let total: u32 = plan.sell.iter().map(|l| l.price * l.quantity).sum();
         for note in &plan.notes {
             self.log("warn", note.clone());
         }
-        self.lock().plan = Some(plan.clone());
+        {
+            let mut inner = self.lock();
+            inner.plan = Some(plan.clone());
+            inner.bump();
+        }
 
         let Some(orders) = orders else {
             self.log("info", format!("Deneme: {} ilan açardım, toplam {total}p.", plan.sell.len()));
@@ -526,6 +594,9 @@ impl Engine {
             }
             for id in &outcome.released {
                 store.managed.remove(id);
+            }
+            if !outcome.vanished.is_empty() || !outcome.released.is_empty() {
+                inner.bump();
             }
             self.save(&inner);
             outcome
@@ -570,6 +641,7 @@ impl Engine {
                                 }
                                 (m.price, m.quantity) = (price, quantity);
                             }
+                            inner.bump();
                             self.save(&inner);
                             updated += 1;
                         }
@@ -609,12 +681,14 @@ impl Engine {
                 repriced_at: None,
             },
         );
+        inner.bump();
         self.save(&inner);
     }
 
     fn forget(&self, id: &str) {
         let mut inner = self.lock();
         inner.store.managed.remove(id);
+        inner.bump();
         self.save(&inner);
     }
 
@@ -707,6 +781,7 @@ impl Engine {
             inner.store.sales.push(sale.clone());
             let extra = inner.store.sales.len().saturating_sub(SALES_KEPT);
             inner.store.sales.drain(..extra);
+            inner.bump();
             self.save(&inner);
         }
         if trade.trade_type == "sale" {
@@ -775,6 +850,7 @@ impl Engine {
             if left == Some(0) {
                 inner.store.managed.remove(&id);
             }
+            inner.bump();
             self.save(&inner);
         }
         (self.notify)(Notice::ListingsChanged);
@@ -788,7 +864,7 @@ impl Engine {
         let price = w.price.unwrap_or(0) as u32;
         let mut offer = {
             let inner = self.lock();
-            let (asking, value) = our_price(&item, &inner.store.managed, inner.plan.as_ref());
+            let (asking, value) = our_price(&item, &inner.store.managed, inner.plan.as_deref());
             judge_offer(&w.from, &item, price, asking, value, Utc::now())
         };
         self.log("offer", format!("{} → {} için {}p teklif etti. {}", offer.from, offer.item, offer.price, offer.verdict));
@@ -798,6 +874,7 @@ impl Engine {
             offer.id = inner.next_offer_id;
             inner.offers.push_front(offer.clone());
             inner.offers.truncate(30);
+            inner.bump();
         }
         (self.notify)(Notice::Offer(offer));
     }
@@ -880,7 +957,7 @@ fn still_pending(p: &Pending, current: Option<i64>, now: DateTime<Utc>) -> bool 
 }
 
 fn stock_by_key(inv: &Inventory, game: &GameData, catalog: &Catalog, cfg: &Config) -> HashMap<String, i64> {
-    planner::holdings(inv, game, catalog, &[], cfg).values().map(|h| (h.key(), h.free)).collect()
+    planner::holdings(inv, game, catalog, &[], cfg).into_values().map(|h| (h.key, h.free)).collect()
 }
 
 fn set_parts_by_key(sets: &[SetRecipe], catalog: &Catalog) -> HashMap<String, Vec<(String, i64)>> {

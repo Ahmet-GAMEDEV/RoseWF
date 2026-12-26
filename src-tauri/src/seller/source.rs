@@ -132,13 +132,17 @@ impl GameData {
     pub fn load(dir: &Path) -> Result<Self, String> {
         let stamp = STATIC_FILES.map(|f| modified(&dir.join(f))).to_vec();
         let items: Vec<GameItem> = read_json(&dir.join(STATIC_FILES[0]))?;
-        let items: HashMap<String, GameItem> = items.into_iter().map(|i| (i.unique_name.clone(), i)).collect();
-        let recipes = read_json(&dir.join(STATIC_FILES[1]))?;
+        let mut items: HashMap<String, GameItem> = items.into_iter().map(|i| (i.unique_name.clone(), i)).collect();
+        let mut recipes: HashMap<String, Vec<Component>> = read_json(&dir.join(STATIC_FILES[1]))?;
         // A new account has no mastery file; nothing counts as built then.
-        let mastered = read_json::<serde_json::Value>(&dir.join(STATIC_FILES[2]))
+        let mut mastered = read_json::<serde_json::Value>(&dir.join(STATIC_FILES[2]))
             .ok()
             .map(|v| parse_mastered(&v, &items))
             .unwrap_or_default();
+        // Kept for as long as the app runs.
+        items.shrink_to_fit();
+        recipes.shrink_to_fit();
+        mastered.shrink_to_fit();
         Ok(Self { items, recipes, mastered, stamp })
     }
 }

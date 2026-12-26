@@ -20,6 +20,8 @@ const CATALOG_TTL: Duration = Duration::from_secs(24 * 3600);
 const MIRROR_TTL: Duration = Duration::from_secs(6 * 3600);
 const STATS_TTL: Duration = Duration::from_secs(12 * 3600);
 const BOOK_TTL: Duration = Duration::from_secs(30 * 60);
+/// Well above what one plan asks for (`max_listings` + 15 and the open ones).
+const MAX_CACHED_BOOKS: usize = 256;
 
 /// What an item really sells for, from completed trades.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -111,9 +113,20 @@ impl LiveMarket {
         self.books.clear();
     }
 
+    /// Cache a book, dropping expired ones and, if still full, the oldest.
+    fn store_book(&mut self, key: String, book: Book, now: Instant) {
+        self.books.retain(|_, (at, _)| now.saturating_duration_since(*at) < BOOK_TTL);
+        if self.books.len() >= MAX_CACHED_BOOKS && !self.books.contains_key(&key) {
+            if let Some(oldest) = self.books.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
+                self.books.remove(&oldest);
+            }
+        }
+        self.books.insert(key, (now, book));
+    }
+
     #[cfg(test)]
     pub(crate) fn cache_book(&mut self, key: &str, book: Book) {
-        self.books.insert(key.into(), (Instant::now(), book));
+        self.store_book(key.into(), book, Instant::now());
     }
 
     #[cfg(test)]
@@ -149,7 +162,7 @@ impl MarketData for LiveMarket {
         }
         let raw = self.wfm.top_orders(&item.slug, rank, subtype)?;
         let book = parse_book(&raw, rank, subtype, self.me.as_deref());
-        self.books.insert(key, (Instant::now(), book.clone()));
+        self.store_book(key, book.clone(), Instant::now());
         Ok(book)
     }
 }
@@ -177,7 +190,9 @@ fn cached_json(
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let _ = paths::atomic_write(&path, v.to_string().as_bytes());
+            if let Ok(bytes) = serde_json::to_vec(&v) {
+                let _ = paths::atomic_write(&path, &bytes);
+            }
             Ok(v)
         }
         Err(e) if age.is_some_and(|a| a < ttl * 4) => read().ok_or(e),
@@ -186,9 +201,9 @@ fn cached_json(
 }
 
 fn parse_mirror(raw: &serde_json::Value) -> HashMap<String, Vec<MirrorRecord>> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::with_capacity(raw.as_object().map_or(0, |o| o.len()));
     for (name, records) in raw.as_object().into_iter().flatten() {
-        let list: Vec<MirrorRecord> = records
+        let mut list: Vec<MirrorRecord> = records
             .as_array()
             .into_iter()
             .flatten()
@@ -202,9 +217,11 @@ fn parse_mirror(raw: &serde_json::Value) -> HashMap<String, Vec<MirrorRecord>> {
             })
             .collect();
         if !list.is_empty() {
+            list.shrink_to_fit();
             out.insert(name.to_lowercase(), list);
         }
     }
+    out.shrink_to_fit();
     out
 }
 
@@ -308,6 +325,33 @@ mod tests {
         assert_eq!(market.book(&item, None, None), Ok(cached));
         market.forget_books();
         assert!(market.book(&item, None, None).is_err());
+    }
+
+    #[test]
+    fn the_book_cache_drops_expired_entries_and_stays_bounded() {
+        let mut market = LiveMarket::new(Arc::new(Wfm::for_test("http://127.0.0.1:9".into())));
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        for i in 0..MAX_CACHED_BOOKS as u64 {
+            market.store_book(format!("k{i}"), Book::default(), at(i));
+        }
+        assert_eq!(market.books.len(), MAX_CACHED_BOOKS);
+
+        // Refreshing a cached key evicts nothing.
+        market.store_book("k0".into(), Book::default(), at(300));
+        assert_eq!(market.books.len(), MAX_CACHED_BOOKS);
+        assert!(market.books.contains_key("k1"));
+
+        // A new key pushes out the oldest, which is now k1.
+        market.store_book("new".into(), Book::default(), at(301));
+        assert_eq!(market.books.len(), MAX_CACHED_BOOKS);
+        assert!(!market.books.contains_key("k1") && market.books.contains_key("k0"));
+
+        // By now everything up to second 299 has expired.
+        market.store_book("later".into(), Book::default(), at(299) + BOOK_TTL);
+        let mut left: Vec<&str> = market.books.keys().map(String::as_str).collect();
+        left.sort();
+        assert_eq!(left, ["k0", "later", "new"]);
     }
 
     #[test]

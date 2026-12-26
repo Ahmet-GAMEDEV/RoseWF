@@ -40,7 +40,10 @@ impl Catalog {
             .flatten()
             .filter_map(|v| {
                 let strings = |key: &str| -> Vec<String> {
-                    v[key].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect()
+                    let mut all: Vec<String> =
+                        v[key].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect();
+                    all.shrink_to_fit();
+                    all
                 };
                 Some(MarketItem {
                     id: v["id"].as_str()?.to_string(),
@@ -59,8 +62,15 @@ impl Catalog {
         Self::from_items(items)
     }
 
-    pub fn from_items(items: Vec<MarketItem>) -> Self {
-        let mut c = Catalog::default();
+    pub fn from_items(mut items: Vec<MarketItem>) -> Self {
+        // The catalog lives for a day: size for the items, then give back the rest.
+        items.shrink_to_fit();
+        let mut c = Catalog {
+            items: Vec::new(),
+            by_ref: HashMap::with_capacity(items.len()),
+            by_name: HashMap::with_capacity(items.len()),
+            by_id: HashMap::with_capacity(items.len()),
+        };
         for (i, item) in items.iter().enumerate() {
             if !item.game_ref.is_empty() {
                 c.by_ref.entry(item.game_ref.clone()).or_insert(i);
@@ -69,6 +79,9 @@ impl Catalog {
             c.by_id.insert(item.id.clone(), i);
         }
         c.items = items;
+        c.by_ref.shrink_to_fit();
+        c.by_name.shrink_to_fit();
+        c.by_id.shrink_to_fit();
         c
     }
 
@@ -85,7 +98,9 @@ impl Catalog {
     }
 
     pub fn by_name(&self, name: &str) -> Option<&MarketItem> {
-        self.by_name.get(&name.trim().to_lowercase()).map(|&i| &self.items[i])
+        let normal = name.is_ascii() && !name.bytes().any(|b| b.is_ascii_uppercase()) && name.trim().len() == name.len();
+        let index = if normal { self.by_name.get(name) } else { self.by_name.get(&name.trim().to_lowercase()) };
+        index.map(|&i| &self.items[i])
     }
 
     pub fn by_id(&self, id: &str) -> Option<&MarketItem> {
@@ -180,6 +195,20 @@ mod tests {
         assert_eq!(sub.as_deref(), Some("radiant"));
         let (_, sub) = c.resolve_trade_name("Meso K9 Relic").unwrap();
         assert_eq!(sub.as_deref(), Some("intact"));
+    }
+
+    #[test]
+    fn names_are_found_as_written_and_after_normalizing() {
+        let c = catalog();
+        let slug = |name: &str| c.by_name(name).map(|m| m.slug.clone());
+        let relic = Some("meso_k9_relic".to_string());
+        // Already lower case and trimmed: looked up as is.
+        assert_eq!(slug("meso k9 relic"), relic);
+        for name in ["Meso K9 Relic", "  meso k9 relic ", "MESO K9 RELIC\n"] {
+            assert_eq!(slug(name), relic, "{name:?}");
+        }
+        assert_eq!(slug("meso k9"), None);
+        assert_eq!(slug("méso k9 relic"), None);
     }
 
     #[test]

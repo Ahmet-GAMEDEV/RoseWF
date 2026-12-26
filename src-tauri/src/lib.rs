@@ -42,6 +42,16 @@ fn seller_state(state: State<AppState>) -> Snapshot {
     state.engine.snapshot()
 }
 
+/// The polling variant: `null` when version `since` is still current, so an idle
+/// app serializes nothing.
+#[tauri::command]
+fn seller_state_if_changed(state: State<AppState>, since: u64, known_username: Option<String>) -> Option<Snapshot> {
+    state
+        .engine
+        .snapshot_if_changed(since)
+        .or_else(|| (state.engine.username() != known_username).then(|| state.engine.snapshot()))
+}
+
 #[tauri::command]
 fn seller_set_mode(state: State<AppState>, mode: String) -> Result<(), String> {
     state.engine.set_mode(match mode.as_str() {
@@ -140,6 +150,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             seller_state,
+            seller_state_if_changed,
             seller_set_mode,
             seller_resume,
             seller_run_now,

@@ -438,6 +438,14 @@ fn the_rising_margin_is_limited_and_on_by_default_for_old_settings() {
 }
 
 #[test]
+fn locked_slugs_are_trimmed_and_listed_once_in_order() {
+    let locked = [" flow ", "part", "", "flow", "  ", "part\n", "ash"].map(String::from).to_vec();
+    let clean = Config { locked, ..Config::default() }.sanitized();
+    assert_eq!(clean.locked, ["flow", "part", "ash"]);
+    assert_eq!(clean.clone().sanitized(), clean);
+}
+
+#[test]
 fn the_thank_you_message_is_one_short_line() {
     let clean = |text: &str| Config { thank_you_message: text.into(), ..Config::default() }.sanitized().thank_you_message;
     assert_eq!(clean("  Ty!\r\nBye\u{0}  "), "Ty! Bye");

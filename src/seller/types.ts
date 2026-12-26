@@ -71,6 +71,7 @@ export interface LogLine { at: string; level: string; text: string }
 export interface Managed { key: string; name: string; slug: string; price: number; quantity: number; visible: boolean; listedAt: string; repricedAt?: string | null }
 
 export interface SellerState {
+  version: number;
   mode: Mode;
   busy: boolean;
   error: string | null;

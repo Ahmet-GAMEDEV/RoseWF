@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
@@ -19,6 +19,8 @@ const BTN = "cursor-pointer rounded-5 border border-border bg-white/4 px-2.5 py-
 const TH = "sticky top-0 bg-surface px-2 py-1.5 text-left text-11 font-semibold text-muted";
 const TD = "border-t border-border/40 px-2 py-1.5 align-top";
 const NUM = "text-right tabular-nums";
+
+const total = (lines: SellLine[]) => lines.reduce((sum, l) => sum + l.price * l.quantity, 0);
 
 type Tab = "sell" | "waiting" | "ducats" | "kept" | "sales" | "log" | "settings";
 
@@ -90,12 +92,12 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
     return () => window.removeEventListener("focus", retry);
   }, [thankYouCopy, lastTrade]);
 
-  const run = (command: string, args?: Record<string, unknown>) => {
+  const run = useCallback((command: string, args?: Record<string, unknown>) => {
     setError(null);
     setConfirming(null);
     return invoke(command, args).catch(e => setError(String(e))).finally(onChanged);
-  };
-  const saveConfig = (next: SellerConfig) => run("seller_set_config", { config: next });
+  }, [onChanged]);
+  const saveConfig = useCallback((next: SellerConfig) => void run("seller_set_config", { config: next }), [run]);
   const toggleLock = (slug: string) => saveConfig({
     ...config,
     locked: config.locked.includes(slug) ? config.locked.filter(s => s !== slug) : [...config.locked, slug],
@@ -105,9 +107,9 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
     else void run("seller_set_mode", { mode });
   };
 
-  const total = (lines: SellLine[]) => lines.reduce((sum, l) => sum + l.price * l.quantity, 0);
-  const listed = new Set(state.managed.map(m => m.key));
-  const ducats = plan?.ducats.reduce((sum, d) => sum + d.ducats * d.quantity, 0) ?? 0;
+  const listed = useMemo(() => new Set(state.managed.map(m => m.key)), [state.managed]);
+  const ducats = useMemo(() => plan?.ducats.reduce((sum, d) => sum + d.ducats * d.quantity, 0) ?? 0, [plan]);
+  const totals = useMemo(() => ({ sell: total(plan?.sell ?? []), waiting: total(plan?.waiting ?? []) }), [plan]);
   const shownError = error ?? state.error;
 
   const lockButton = (slug: string, name: string) => {
@@ -194,7 +196,7 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
         <section className="flex flex-wrap items-center gap-3 rounded-8 border border-warning/60 bg-warning/10 p-3" role="alertdialog" aria-label="Canlı modu onayla">
           <p className="min-w-60 flex-1 text-12">
             Bot warframe.market hesabında herkesin göreceği ilanlar açacak
-            {plan ? `: şu anki plana göre ${plan.sell.length} ilan, toplam ${total(plan.sell)}p` : ""}. Senin elle açtığın
+            {plan ? `: şu anki plana göre ${plan.sell.length} ilan, toplam ${totals.sell}p` : ""}. Senin elle açtığın
             ilanlara dokunmaz. Oyundaki takası yine sen yaparsın.
           </p>
           <button className={`${BTN} !border-success/60 text-success`} onClick={() => run("seller_set_mode", { mode: "live" })}>Canlı satışı başlat</button>
@@ -260,7 +262,7 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
           ))}
           {plan && (tab === "sell" || tab === "waiting") && (
             <span className="ml-auto self-center pr-2 text-12 text-muted">
-              Toplam <strong className="text-price-platinum">{total(plan[tab])}p</strong>
+              Toplam <strong className="text-price-platinum">{totals[tab]}p</strong>
             </span>
           )}
         </nav>
