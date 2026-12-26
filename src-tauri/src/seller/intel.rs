@@ -4,7 +4,7 @@
 //! Loading ([`load`]) is separate from the pure analysis ([`build_report`]).
 //! Price files are read one at a time, straight into per-item sums.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::Mutex;
@@ -16,7 +16,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::catalog::{lenient, Catalog, MarketItem};
 use super::market::load_market_items;
-use super::source::{load_inventory, load_owned_rivens, GameData, GameItem, OwnedItem, OwnedRiven, RivenStatEntry};
+use super::planner::prime_recipes;
+use super::source::{load_inventory, load_owned_rivens, Component, GameData, GameItem, OwnedItem, OwnedRiven, RivenStatEntry};
 use crate::paths;
 use crate::wfm::Wfm;
 
@@ -45,6 +46,12 @@ const RADSHARE_MIN_TRACE_GAIN: f64 = 10.0;
 const DUCAT_MAX_RADSHARE: f64 = 8.0;
 const DUCAT_MAX_SEALED: f64 = 6.0;
 const DUCAT_MIN_DUCATS: f64 = 20.0;
+
+// Set against parts, see `set_row`.
+const SET_MIN_DIFF: f64 = 10.0;
+const SET_MIN_MARGIN_PCT: f64 = 8.0;
+const LIQUID_HIGH_PER_DAY: f64 = 5.0;
+const LIQUID_MEDIUM_PER_DAY: f64 = 1.5;
 
 const CATEGORIES: [(&str, &str); 7] = [
     ("arcane", "Arcane"),
@@ -77,6 +84,8 @@ pub struct MarketIntelReport {
     pub my_rivens: Vec<OwnedRivenValuation>,
     /// Every relic in the drop tables, best radshare first.
     pub relic_advisor: Vec<RelicAdvisorRow>,
+    /// Every priced prime set against its parts, widest gap first.
+    pub set_arbitrage: Vec<SetArbitrageRow>,
     /// What is missing or out of date, for the user.
     pub notes: Vec<String>,
 }
@@ -243,6 +252,52 @@ pub struct RelicAdvisorRow {
     pub verdict_reason: String,
     /// Most valuable, then rarest, first.
     pub rewards: Vec<RelicRewardLine>,
+}
+
+/// One part a set needs.
+#[derive(Clone, Debug, Serialize)]
+pub struct SetPartLine {
+    pub name: String,
+    pub slug: String,
+    pub qty: u32,
+    pub unit_price: f64,
+    pub total_price: f64,
+    /// Sold in the window.
+    pub volume: f64,
+    pub daily_volume: f64,
+    /// Copies in the inventory, which may be more than `qty`.
+    pub owned: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SetArbitrageRow {
+    pub name: String,
+    pub slug: String,
+    pub set_price: f64,
+    pub parts_sum: f64,
+    /// `set_price - parts_sum`: above 0 favours assembling, below 0 parting out.
+    pub diff: f64,
+    /// The gap over the price of the side bought: the parts, or the set.
+    pub margin_pct: f64,
+    /// The gap per trade: one for each part copy and one for the set.
+    pub profit_per_trade: f64,
+    pub set_volume: f64,
+    pub set_daily_vol: f64,
+    /// Daily sales of the slowest of the set and its parts.
+    pub bottleneck_daily_vol: f64,
+    pub bottleneck_part: String,
+    /// "high", "medium" or "low".
+    pub liquidity: &'static str,
+    /// "assemble", "partOut" or "fair".
+    pub verdict: &'static str,
+    pub vaulted: bool,
+    /// From FrameForge's recipes; otherwise guessed from names, one of each part.
+    pub exact_recipe: bool,
+    pub total_part_copies: u32,
+    /// Copies in the inventory that count towards one set.
+    pub owned_copies: u32,
+    pub missing_cost: f64,
+    pub parts: Vec<SetPartLine>,
 }
 
 // ─── Price aggregation ────────────────────────────────────────────────────────
@@ -1024,6 +1079,220 @@ fn relic_advisor(
     rows
 }
 
+// ─── Set against parts ────────────────────────────────────────────────────────
+
+/// A set and what it is made of: (part, copies needed), each part once.
+struct SetParts<'a> {
+    set: &'a MarketItem,
+    parts: Vec<(&'a MarketItem, u32)>,
+}
+
+/// The sets as FrameForge's recipes have them.
+fn recipe_sets<'a>(
+    items: &HashMap<String, GameItem>,
+    recipes: &HashMap<String, Vec<Component>>,
+    catalog: &'a Catalog,
+) -> Vec<SetParts<'a>> {
+    prime_recipes(items, recipes, catalog)
+        .into_iter()
+        .filter_map(|recipe| {
+            let set = catalog
+                .by_ref(&recipe.product)
+                .filter(|i| i.has_tag("set"))
+                .or_else(|| catalog.by_name(&format!("{} Set", recipe.name)))?;
+            let mut parts: Vec<(&MarketItem, u32)> = Vec::new();
+            for (unique, count) in &recipe.parts {
+                let item = catalog.by_ref(unique)?;
+                let count = u32::try_from(*count).ok()?;
+                match parts.iter_mut().find(|p| p.0.slug == item.slug) {
+                    Some(part) => part.1 = part.1.saturating_add(count),
+                    None => parts.push((item, count)),
+                }
+            }
+            Some(SetParts { set, parts })
+        })
+        .collect()
+}
+
+/// Without recipes: the prime items that carry the set's name, one of each.
+fn catalog_sets(catalog: &Catalog) -> Vec<SetParts<'_>> {
+    let (sets, loose): (Vec<&MarketItem>, Vec<&MarketItem>) =
+        catalog.items().iter().filter(|i| i.has_tag("prime")).partition(|i| i.has_tag("set"));
+    sets.into_iter()
+        .filter_map(|set| {
+            let prefix = format!("{} ", set.name.strip_suffix(" Set")?);
+            let parts = loose.iter().filter(|p| p.name.starts_with(&prefix)).map(|p| (*p, 1)).collect();
+            Some(SetParts { set, parts })
+        })
+        .collect()
+}
+
+/// Slugs that some relic a mission still drops can give. `None` without both
+/// tables: nothing can be called vaulted then.
+fn open_drops(drops: &Drops, catalog: &Catalog) -> Option<HashSet<String>> {
+    if drops.relics.is_empty() || drops.missions.is_empty() {
+        return None;
+    }
+    let nodes = relic_nodes(&drops.missions);
+    Some(
+        drops
+            .relics
+            .iter()
+            .filter(|r| nodes.contains_key(&format!("{} {}", r.tier, r.name)))
+            .flat_map(|r| &r.rewards)
+            .filter_map(|reward| reward.item_name.as_deref())
+            .map(|name| catalog.resolve_trade_name(name).map_or_else(|| slugify(name), |(i, _)| i.slug.clone()))
+            .collect(),
+    )
+}
+
+fn liquidity(daily: f64) -> &'static str {
+    if daily >= LIQUID_HIGH_PER_DAY {
+        "high"
+    } else if daily >= LIQUID_MEDIUM_PER_DAY {
+        "medium"
+    } else {
+        "low"
+    }
+}
+
+/// Prices one set. `None` when it has fewer than two parts or anything in it has
+/// no price: a missing price would show up as profit.
+fn set_row(
+    recipe: &SetParts,
+    by_slug: &HashMap<&str, &MarketMover>,
+    window_days: u32,
+    open: Option<&HashSet<String>>,
+    owned: &HashMap<String, u32>,
+    exact_recipe: bool,
+) -> Option<SetArbitrageRow> {
+    if recipe.parts.len() < 2 {
+        return None;
+    }
+    let priced = |slug: &str| by_slug.get(slug).filter(|m| m.median.is_finite() && m.median > 0.0);
+    let daily = |volume: f64| if window_days == 0 { 0.0 } else { volume / f64::from(window_days) };
+    let set = priced(&recipe.set.slug)?;
+    let parts = recipe
+        .parts
+        .iter()
+        .map(|&(item, qty)| {
+            let sold = priced(&item.slug)?;
+            Some(SetPartLine {
+                name: item.name.clone(),
+                slug: item.slug.clone(),
+                qty,
+                unit_price: sold.median,
+                total_price: sold.median * f64::from(qty),
+                volume: sold.volume,
+                daily_volume: daily(sold.volume),
+                owned: owned.get(&item.slug).copied().unwrap_or(0),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+
+    let set_price = set.median;
+    let parts_sum: f64 = parts.iter().map(|p| p.total_price).sum();
+    let diff = set_price - parts_sum;
+    let margin_pct = if diff > 0.0 {
+        percent(diff, parts_sum)
+    } else if diff < 0.0 {
+        percent(-diff, set_price)
+    } else {
+        0.0
+    };
+    let total_part_copies: u32 = parts.iter().map(|p| p.qty).sum();
+    let owned_copies: u32 = parts.iter().map(|p| p.owned.min(p.qty)).sum();
+    let missing_cost: f64 = parts.iter().map(|p| f64::from(p.qty - p.owned.min(p.qty)) * p.unit_price).sum();
+    let set_daily_vol = daily(set.volume);
+    let slowest = parts.iter().min_by(|a, b| a.daily_volume.total_cmp(&b.daily_volume))?;
+    let (bottleneck_daily_vol, bottleneck_part) = if set_daily_vol < slowest.daily_volume {
+        (set_daily_vol, recipe.set.name.clone())
+    } else {
+        (slowest.daily_volume, slowest.name.clone())
+    };
+    let clear = margin_pct >= SET_MIN_MARGIN_PCT;
+    let verdict = if clear && diff >= SET_MIN_DIFF {
+        "assemble"
+    } else if clear && diff <= -SET_MIN_DIFF {
+        "partOut"
+    } else {
+        "fair"
+    };
+
+    debug_assert!(parts.len() >= 2 && total_part_copies as usize >= parts.len(), "set_row: {parts:?}");
+    debug_assert!(set_price > 0.0 && parts.iter().all(|p| p.unit_price > 0.0), "set_row: {set_price} {parts:?}");
+    debug_assert!((parts_sum - parts.iter().map(|p| p.unit_price * f64::from(p.qty)).sum::<f64>()).abs() < 1e-6);
+    debug_assert!((set_price - parts_sum - diff).abs() < 1e-6);
+    debug_assert!(owned_copies <= total_part_copies);
+
+    Some(SetArbitrageRow {
+        name: recipe.set.name.clone(),
+        slug: recipe.set.slug.clone(),
+        set_price,
+        parts_sum,
+        diff,
+        margin_pct,
+        profit_per_trade: diff.abs() / (f64::from(total_part_copies) + 1.0),
+        set_volume: set.volume,
+        set_daily_vol,
+        bottleneck_daily_vol,
+        bottleneck_part,
+        liquidity: liquidity(bottleneck_daily_vol),
+        verdict,
+        vaulted: open.is_some_and(|open| !parts.iter().any(|p| open.contains(&p.slug))),
+        exact_recipe,
+        total_part_copies,
+        owned_copies,
+        missing_cost,
+        parts,
+    })
+}
+
+/// What each prime set sells for against its parts sold one by one.
+fn set_arbitrage(input: &Inputs, all: &[MarketMover]) -> Vec<SetArbitrageRow> {
+    let exact = !input.game_recipes.is_empty();
+    let sets = if exact {
+        recipe_sets(&input.game_items, &input.game_recipes, &input.catalog)
+    } else {
+        catalog_sets(&input.catalog)
+    };
+    let by_slug: HashMap<&str, &MarketMover> = all.iter().map(|m| (m.slug.as_str(), m)).collect();
+    let open = open_drops(&input.drops, &input.catalog);
+    let mut seen = HashSet::new();
+    let mut rows: Vec<SetArbitrageRow> = sets
+        .iter()
+        .filter(|s| seen.insert(s.set.slug.as_str()))
+        .filter_map(|s| set_row(s, &by_slug, input.window_days, open.as_ref(), &input.owned_parts, exact))
+        .collect();
+    rows.sort_by(|a, b| b.diff.abs().total_cmp(&a.diff.abs()).then_with(|| a.name.cmp(&b.name)));
+    rows
+}
+
+/// Market slug → tradable prime items in the inventory. A leveled weapon or
+/// frame cannot be traded, so it does not count.
+fn owned_parts(
+    inventory: &HashMap<String, OwnedItem>,
+    game: &HashMap<String, GameItem>,
+    catalog: &Catalog,
+) -> HashMap<String, u32> {
+    let mut owned: HashMap<String, u32> = HashMap::new();
+    for (unique_name, item) in inventory {
+        if item.amount <= 0 || item.mastery_rank.unwrap_or(0) > 0 {
+            continue;
+        }
+        let name = match game.get(unique_name) {
+            Some(g) if item.name.is_empty() => &g.name,
+            _ => &item.name,
+        };
+        let Some((market, _)) = catalog.resolve(unique_name, name) else { continue };
+        if market.has_tag("prime") {
+            let count = owned.entry(market.slug.clone()).or_default();
+            *count = count.saturating_add(u32::try_from(item.amount).unwrap_or(u32::MAX));
+        }
+    }
+    owned
+}
+
 // ─── Rivens ───────────────────────────────────────────────────────────────────
 
 /// One line of DE's weekly riven trade statistics.
@@ -1273,15 +1542,19 @@ pub struct Inputs {
     pub owned_rivens: Vec<OwnedRiven>,
     pub game_items: HashMap<String, GameItem>,
     pub owned_relics: HashMap<String, OwnedRelicCounts>,
+    /// Empty without FrameForge's recipe cache.
+    pub game_recipes: HashMap<String, Vec<Component>>,
+    pub owned_parts: HashMap<String, u32>,
     pub notes: Vec<String>,
 }
 
-pub fn build_report(input: Inputs) -> MarketIntelReport {
+pub fn build_report(mut input: Inputs) -> MarketIntelReport {
     let scale = if input.sampled_days == 0 { 0.0 } else { f64::from(input.window_days) / f64::from(input.sampled_days) };
     let all = movers(&input.aggregates, scale, &input.catalog);
     let riven_market = riven_market(&input.weekly);
     let veiled_rivens = veiled_rivens(&input.weekly);
-    let my_rivens = value_rivens(input.owned_rivens, &input.game_items, &riven_market, &veiled_rivens);
+    let set_arbitrage = set_arbitrage(&input, &all);
+    let my_rivens = value_rivens(std::mem::take(&mut input.owned_rivens), &input.game_items, &riven_market, &veiled_rivens);
     let relic_advisor = relic_advisor(&input.drops, &all, &input.aggregates, scale, &input.catalog, &input.owned_relics);
     MarketIntelReport {
         window_days: input.window_days,
@@ -1298,6 +1571,7 @@ pub fn build_report(input: Inputs) -> MarketIntelReport {
         veiled_rivens,
         my_rivens,
         relic_advisor,
+        set_arbitrage,
         notes: input.notes,
     }
 }
@@ -1509,13 +1783,15 @@ pub(crate) fn load(wfm: &Wfm, window_days: u32, force_refresh: bool) -> Result<M
     let nameless_relic = inventory.iter().any(|(unique, i)| {
         i.amount > 0 && i.name.is_empty() && unique.contains("/Projections/") && input.catalog.by_ref(unique).is_none()
     });
-    // The item list is large: read it only when there is something to name.
-    if !input.owned_rivens.is_empty() || nameless_relic {
+    // The item list is large: read it only when there is something to name or
+    // there are recipes to price sets with.
+    if frameforge.join("recipes_cache.json").exists() || !input.owned_rivens.is_empty() || nameless_relic {
         match GameData::load(&frameforge) {
-            Ok(game) => input.game_items = game.items,
+            Ok(game) => (input.game_items, input.game_recipes) = (game.items, game.recipes),
             Err(e) => input.notes.push(e),
         }
     }
+    input.owned_parts = owned_parts(&inventory, &input.game_items, &input.catalog);
     input.owned_relics = owned_relics(&inventory, &input.game_items, &input.catalog);
     Ok(build_report(input))
 }
@@ -1977,5 +2253,138 @@ mod tests {
         let report = build_report(fallback);
         assert_eq!(report.top_by_volume[0].volume, 60.0);
         std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    fn set_catalog() -> Catalog {
+        let with_ref = |slug: &str, name: &str, tags: &[&str]| MarketItem {
+            game_ref: format!("/L/{slug}"),
+            ..item(slug, name, tags)
+        };
+        let mut items = Vec::new();
+        for (frame, parts) in [
+            ("Fang", &["Blade", "Handle"][..]),
+            ("Bo", &["Blueprint", "Ornament"]),
+            ("Lex", &["Barrel", "Receiver"]),
+            ("Nami", &["Blade", "Handle"]),
+            ("Solo", &["Blade"]),
+        ] {
+            let low = frame.to_lowercase();
+            items.push(with_ref(&format!("{low}_prime_set"), &format!("{frame} Prime Set"), &["set", "prime"]));
+            for part in parts {
+                let slug = format!("{low}_prime_{}", part.to_lowercase());
+                items.push(with_ref(&slug, &format!("{frame} Prime {part}"), &["prime"]));
+            }
+        }
+        Catalog::from_items(items)
+    }
+
+    fn set_recipes() -> (HashMap<String, GameItem>, HashMap<String, Vec<Component>>) {
+        let part = |slug: &str, count| Component {
+            unique_name: format!("/L/{slug}"),
+            name: "Prime part".into(),
+            count,
+            components: Vec::new(),
+        };
+        let (mut items, mut recipes) = (HashMap::new(), HashMap::new());
+        for (frame, parts) in [
+            // The blade is named twice: two copies in all.
+            ("Fang", vec![part("fang_prime_blade", 1), part("fang_prime_handle", 1), part("fang_prime_blade", 1)]),
+            ("Bo", vec![part("bo_prime_blueprint", 1), part("bo_prime_ornament", 1)]),
+            ("Lex", vec![part("lex_prime_barrel", 1), part("lex_prime_receiver", 1)]),
+            ("Nami", vec![part("nami_prime_blade", 1), part("nami_prime_handle", 1)]),
+            ("Solo", vec![part("solo_prime_blade", 2)]),
+        ] {
+            let unique = format!("/L/{}_prime_set", frame.to_lowercase());
+            let game = GameItem { name: format!("{frame} Prime"), category: "Melee".into(), ..Default::default() };
+            items.insert(unique.clone(), game);
+            recipes.insert(unique, parts);
+        }
+        (items, recipes)
+    }
+
+    /// Seven days of sales; Nami's handle never sold.
+    fn set_prices() -> Aggregates {
+        day(json!({
+            "Fang Prime Set": [closed(100.0, 70.0)],
+            "Fang Prime Blade": [closed(20.0, 14.0)],
+            "Fang Prime Handle": [closed(10.0, 700.0)],
+            "Bo Prime Set": [closed(40.0, 7.0)],
+            "Bo Prime Blueprint": [closed(50.0, 70.0)],
+            "Bo Prime Ornament": [closed(30.0, 70.0)],
+            "Lex Prime Set": [closed(52.0, 700.0)],
+            "Lex Prime Barrel": [closed(25.0, 700.0)],
+            "Lex Prime Receiver": [closed(25.0, 700.0)],
+            "Nami Prime Set": [closed(500.0, 70.0)],
+            "Nami Prime Blade": [closed(5.0, 70.0)],
+            "Solo Prime Set": [closed(500.0, 70.0)],
+            "Solo Prime Blade": [closed(5.0, 70.0)],
+        }))
+    }
+
+    fn set_inputs() -> Inputs {
+        Inputs { window_days: 7, sampled_days: 7, aggregates: set_prices(), catalog: set_catalog(), ..Default::default() }
+    }
+
+    #[test]
+    fn sets_are_weighed_against_their_parts_by_the_exact_recipe() {
+        let (game_items, game_recipes) = set_recipes();
+        let inventory: HashMap<String, OwnedItem> = [
+            ("/L/fang_prime_blade", 5, None),
+            // Leveled, so not tradable.
+            ("/L/bo_prime_ornament", 1, Some(30)),
+            ("/L/lex_prime_barrel", 0, None),
+        ]
+        .into_iter()
+        .map(|(unique, amount, mastery_rank)| (unique.to_string(), OwnedItem { amount, mastery_rank, ..Default::default() }))
+        .collect();
+        let owned = owned_parts(&inventory, &HashMap::new(), &set_catalog());
+        assert_eq!(owned, HashMap::from([("fang_prime_blade".to_string(), 5)]));
+
+        let rows = build_report(Inputs { game_items, game_recipes, owned_parts: owned, ..set_inputs() }).set_arbitrage;
+        // Nami has an unpriced part and Solo only one kind of part. Widest gap first.
+        let got: Vec<(&str, &str, f64)> = rows.iter().map(|r| (r.name.as_str(), r.verdict, r.diff)).collect();
+        assert_eq!(
+            got,
+            [("Fang Prime Set", "assemble", 50.0), ("Bo Prime Set", "partOut", -40.0), ("Lex Prime Set", "fair", 2.0)]
+        );
+        assert!(rows.iter().all(|r| r.exact_recipe && !r.vaulted));
+
+        let fang = &rows[0];
+        assert_eq!((fang.parts_sum, fang.margin_pct, fang.total_part_copies, fang.profit_per_trade), (50.0, 100.0, 3, 12.5));
+        let blade = fang.parts.iter().find(|p| p.slug == "fang_prime_blade").unwrap();
+        assert_eq!((blade.qty, blade.unit_price, blade.total_price, blade.daily_volume, blade.owned), (2, 20.0, 40.0, 2.0, 5));
+        // Only the copies the set needs count.
+        assert_eq!((fang.owned_copies, fang.missing_cost), (2, 10.0));
+        assert_eq!((fang.liquidity, fang.bottleneck_daily_vol, fang.bottleneck_part.as_str()), ("medium", 2.0, "Fang Prime Blade"));
+
+        let bo = &rows[1];
+        assert_eq!((bo.margin_pct, bo.owned_copies, bo.missing_cost), (100.0, 0, 80.0));
+        // Here the set itself is the slowest.
+        assert_eq!((bo.liquidity, bo.set_daily_vol, bo.bottleneck_part.as_str()), ("low", 1.0, "Bo Prime Set"));
+        assert_eq!(rows[2].liquidity, "high");
+    }
+
+    #[test]
+    fn a_set_is_vaulted_when_no_open_relic_gives_any_of_its_parts() {
+        let (game_items, game_recipes) = set_recipes();
+        let relics = json!({ "relics": [
+            { "tier": "Axi", "relicName": "A1", "state": "Intact", "rewards": [reward("Fang Prime Handle", 11.0)] },
+            { "tier": "Axi", "relicName": "V1", "state": "Intact", "rewards": [reward("Bo Prime Blueprint", 11.0)] },
+        ]});
+        let relics = parse_relics(relics.to_string().as_bytes()).unwrap();
+        // Only A1 is dropped by a mission.
+        let drops = Drops { relics, missions: sample_drops().missions, ..Default::default() };
+        let rows = build_report(Inputs { game_items, game_recipes, drops, ..set_inputs() }).set_arbitrage;
+        let vaulted: Vec<(&str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.vaulted)).collect();
+        assert_eq!(vaulted, [("Fang Prime Set", false), ("Bo Prime Set", true), ("Lex Prime Set", true)]);
+    }
+
+    #[test]
+    fn without_recipes_sets_are_put_together_from_item_names() {
+        let rows = build_report(set_inputs()).set_arbitrage;
+        assert!(rows.iter().all(|r| !r.exact_recipe && r.parts.iter().all(|p| p.qty == 1)));
+        let got: Vec<(&str, f64)> = rows.iter().map(|r| (r.name.as_str(), r.diff)).collect();
+        // One blade only, so Fang looks better than it is.
+        assert_eq!(got, [("Fang Prime Set", 70.0), ("Bo Prime Set", -40.0), ("Lex Prime Set", 2.0)]);
     }
 }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::catalog::{Catalog, MarketItem};
 use super::listing_key;
 use super::market::{Book, MarketData, Sales};
-use super::source::{Component, GameData, Inventory};
+use super::source::{Component, GameData, GameItem, Inventory};
 
 /// The least platinum a prime part must fetch to be listed instead of being
 /// handed to Baro for ducats, by how many ducats it is worth.
@@ -330,6 +330,19 @@ fn is_built(product: &str, inv: &Inventory, game: &GameData) -> bool {
 
 /// Every prime that is sold as a set, with its tradable parts.
 pub fn prime_sets(inv: &Inventory, game: &GameData, catalog: &Catalog) -> Vec<SetRecipe> {
+    let mut sets = prime_recipes(&game.items, &game.recipes, catalog);
+    for set in &mut sets {
+        set.built = is_built(&set.product, inv, game);
+    }
+    sets
+}
+
+/// `prime_sets` without an account: nothing counts as built.
+pub(super) fn prime_recipes(
+    items: &HashMap<String, GameItem>,
+    recipes: &HashMap<String, Vec<Component>>,
+    catalog: &Catalog,
+) -> Vec<SetRecipe> {
     fn walk(c: &Component, times: i64, catalog: &Catalog, out: &mut Vec<(String, i64)>) {
         if catalog.by_ref(&c.unique_name).is_some() {
             // A recipe may name one part twice: each part is listed once, with
@@ -346,11 +359,10 @@ pub fn prime_sets(inv: &Inventory, game: &GameData, catalog: &Catalog) -> Vec<Se
             walk(child, times * c.count, catalog, out);
         }
     }
-    let mut sets: Vec<SetRecipe> = game
-        .recipes
+    let mut sets: Vec<SetRecipe> = recipes
         .iter()
         .filter_map(|(product, components)| {
-            let item = game.items.get(product)?;
+            let item = items.get(product)?;
             if !item.name.contains("Prime") || !SET_CATEGORIES.contains(&item.category.as_str()) {
                 return None;
             }
@@ -361,7 +373,7 @@ pub fn prime_sets(inv: &Inventory, game: &GameData, catalog: &Catalog) -> Vec<Se
             (!parts.is_empty()).then(|| SetRecipe {
                 product: product.clone(),
                 name: item.name.clone(),
-                built: is_built(product, inv, game),
+                built: false,
                 parts,
             })
         })

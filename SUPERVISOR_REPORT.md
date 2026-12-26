@@ -457,4 +457,27 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`65` modül, `355.87 kB` JS / `108.88 kB` gzip)
 
+---
+
+### [Product Director P2] Prime Set Bozdurma vs Birleştirme & Likidite Analizi (`Set vs. Parts`)
+- **Durum:** Tamamlandı
+- **Commit:** `feat(intel): add Prime Set vs Parts arbitrage and bottleneck liquidity template` (bu raporla birlikte push'landı)
+- **Kaynak / İlham:** `product-director` subagent araştırması — `eduair94/warframe` ("Set vs. Parts"), `Engusseus/Warframe-Market-Set-Profit-Analyzer`, `r/Warframe` likidite/arbitraj tartışmaları.
+- **Ne yapıldı:**
+  1. **Ortak Tarif Motoru & Rust Analitiği (`src-tauri/src/seller/planner.rs`, `catalog.rs`, `intel.rs`):**
+     - `planner::prime_sets()` içindeki recursive tarif yürüyücüsü saf `pub(super) fn prime_recipes()` olarak paylaşıldı; `catalog::Catalog::items()` getter'ı eklendi.
+     - `set_arbitrage()`: FrameForge `recipes_cache.json` varsa kesin parça adetleriyle (`2× Blade` vb., `exact_recipe: true`), yoksa `Catalog` önek eşleştirmesiyle (`exact_recipe: false`, UI'da açık "Yaklaşık" uyarısı) tüm en az 2 parçalı tam fiyatlı Prime Set'leri hesaplar; eksik fiyatlı set veya parça sahte kâr üretmemesi için hariç tutulur.
+     - Darboğaz günlük likidite (`bottleneck_daily_vol`, `bottleneck_part`, `high` / `medium` / `low`), Vaulted tespiti (`open_drops`), seviye atlamış eşyaları dışlayan `owned_parts()` (`owned_copies`, `missing_cost`), takas başına kâr (`profit_per_trade`) ve `debug_assert!` invaryantları eklendi.
+  2. **Frontend 7. Şablon (`src/intel/setArbitrage.tsx`, `types.ts`, `helpers.ts`, `helpers.test.ts`, `MarketIntelView.tsx`):**
+     - **"⚖️ Set vs Parça"**: 4 KPI kartı (Orta/Yüksek likidite öncelikli En Kârlı Birleştirme & Bozdurma, Toplam Fırsat, Envanterdeki Setler), Yön / Likidite / Vaulted / Sadece Envanterim / Türkçe `fold()` arama / 7 sıralama, 50'şerli ARIA grid + açılır parça kırılımı (her parça ve set için tek tık canlı WFM `onInspect`).
+- **Nasıl yapıldı:** Sıfır yeni crate, sıfır yeni npm paketi ve sıfır yeni HTTP isteği; `GameData::load` en fazla bir kez çağrılıyor.
+- **Supervisor Denetimi:** `planner.rs`, `catalog.rs`, `intel.rs`, `setArbitrage.tsx`, `helpers.ts` ve `types.ts` diff'leri satır satır incelendi; Linux + Windows (`x86_64-pc-windows-gnu`) derleme/clippy ve 290 birim testi 0 hata / 0 uyarıyla geçti.
+- **Değişen dosyalar:** `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/catalog.rs`, `src-tauri/src/seller/intel.rs`, `src/intel/types.ts`, `src/intel/helpers.ts`, `src/intel/helpers.test.ts`, `src/intel/setArbitrage.tsx` (yeni), `src/intel/MarketIntelView.tsx`
+- **Doğrulama çıktıları:**
+  - `npm test` → **59 passed, 0 failed** (+3 yeni frontend testi)
+  - `cargo test` → **231 passed, 0 failed** (+3 yeni Rust testi; **toplam 290 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`66` modül, `365.25 kB` JS / `110.92 kB` gzip)
+
+
 

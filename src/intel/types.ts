@@ -148,6 +148,44 @@ export type RelicAdvisorRow = {
   rewards: RelicRewardLine[];
 };
 
+export type SetPartLine = {
+  name: string;
+  slug: string;
+  qty: number;
+  unit_price: number;
+  total_price: number;
+  volume: number;
+  daily_volume: number;
+  owned: number;
+};
+
+export type SetVerdict = "assemble" | "partOut" | "fair";
+
+export type LiquidityTier = "high" | "medium" | "low";
+
+export type SetArbitrageRow = {
+  name: string;
+  slug: string;
+  set_price: number;
+  parts_sum: number;
+  /** `set_price - parts_sum`: above 0 favours assembling, below 0 parting out. */
+  diff: number;
+  margin_pct: number;
+  profit_per_trade: number;
+  set_volume: number;
+  set_daily_vol: number;
+  bottleneck_daily_vol: number;
+  bottleneck_part: string;
+  liquidity: LiquidityTier;
+  verdict: SetVerdict;
+  vaulted: boolean;
+  exact_recipe: boolean;
+  total_part_copies: number;
+  owned_copies: number;
+  missing_cost: number;
+  parts: SetPartLine[];
+};
+
 export type MarketIntelReport = {
   window_days: number;
   sampled_days: number;
@@ -163,6 +201,7 @@ export type MarketIntelReport = {
   veiled_rivens: VeiledRivenRow[];
   my_rivens: OwnedRivenValuation[];
   relic_advisor: RelicAdvisorRow[];
+  set_arbitrage: SetArbitrageRow[];
   notes: string[];
 };
 

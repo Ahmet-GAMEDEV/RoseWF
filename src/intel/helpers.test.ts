@@ -4,8 +4,11 @@ import {
   buildDonutSlices, estimateManualRiven, filterModFarms, filterPrimeFarms, filterRivens,
   filterRelicAdvisor, formatChance, formatCompact, formatPlat, rivenWhisper, summarizeOwnedRelics,
   type RelicFilter, type RelicSort,
+  filterSetArbitrage, summarizeSetArbitrage, type SetArbitrageFilter, type SetArbitrageSort,
 } from "./helpers.ts";
-import type { CategoryShare, LiveRivenAuction, ModFarmRow, PrimeFarmRow, RelicAdvisorRow, RivenMarketRow } from "./types";
+import type {
+  CategoryShare, LiveRivenAuction, ModFarmRow, PrimeFarmRow, RelicAdvisorRow, RivenMarketRow, SetArbitrageRow,
+} from "./types";
 
 const share = (category: CategoryShare["category"], turnover: number, volume: number): CategoryShare =>
   ({ category, label: category, turnover, volume, turnover_pct: 0, volume_pct: 0, item_count: 1, avg_price: 0 });
@@ -197,4 +200,82 @@ test("a riven whisper is one line, and empty without a seller", () => {
   assert.equal(rivenWhisper("Soma", auction), "/w Seller Hi! I want to buy your Soma visi-cron riven for 120 platinum. (warframe.market)");
   assert.ok(!/[\r\n]/.test(rivenWhisper("Soma", { ...auction, name: "a\n/quit" })));
   assert.equal(rivenWhisper("Soma", { ...auction, owner_name: null }), "");
+});
+
+const setRow = (name: string, over: Partial<SetArbitrageRow> = {}): SetArbitrageRow => ({
+  name, slug: name, set_price: 100, parts_sum: 100, diff: 0, margin_pct: 0, profit_per_trade: 0, set_volume: 0,
+  set_daily_vol: 0, bottleneck_daily_vol: 0, bottleneck_part: name, liquidity: "low", verdict: "fair", vaulted: false,
+  exact_recipe: true, total_part_copies: 4, owned_copies: 0, missing_cost: 0, parts: [], ...over,
+});
+
+const part = (name: string) =>
+  ({ name, slug: name, qty: 1, unit_price: 1, total_price: 1, volume: 0, daily_volume: 0, owned: 0 });
+
+const SETS = [
+  setRow("Ash Prime Set", {
+    diff: 30, margin_pct: 20, verdict: "assemble", liquidity: "high", bottleneck_daily_vol: 9, set_price: 180,
+    owned_copies: 1, missing_cost: 60, parts: [part("Ash Prime Systems Blueprint")],
+  }),
+  setRow("Inaros Prime Set", {
+    diff: -50, margin_pct: 60, verdict: "partOut", liquidity: "medium", bottleneck_daily_vol: 2, set_price: 80,
+    vaulted: true, owned_copies: 3, missing_cost: 10, parts: [part("Inaros Prime Chassis Blueprint")],
+  }),
+  setRow("Braton Prime Set", {
+    diff: 90, margin_pct: 90, verdict: "assemble", bottleneck_daily_vol: 0.2, set_price: 300,
+    parts: [part("Braton Prime Stock")],
+  }),
+  setRow("Carrier Prime Set", { diff: 2, margin_pct: 2, set_price: 50, parts: [part("Carrier Prime Carapace")] }),
+];
+
+const ALL: SetArbitrageFilter = {
+  query: "", verdict: "all", liquidity: "all", vaulted: "all", onlyOwned: false, sortBy: "absProfit",
+};
+const setNames = (over: Partial<SetArbitrageFilter>) =>
+  filterSetArbitrage(SETS, { ...ALL, ...over }).map(r => r.name.split(" ")[0]);
+
+test("set arbitrage rows are filtered by direction, liquidity, vault, inventory and text", () => {
+  assert.deepEqual(setNames({ verdict: "assemble" }), ["Braton", "Ash"]);
+  assert.deepEqual(setNames({ verdict: "partOut" }), ["Inaros"]);
+  assert.deepEqual(setNames({ verdict: "fair" }), ["Carrier"]);
+  assert.deepEqual(setNames({ liquidity: "high" }), ["Ash"]);
+  assert.deepEqual(setNames({ liquidity: "mediumPlus" }), ["Inaros", "Ash"]);
+  assert.deepEqual(setNames({ liquidity: "low" }), ["Braton", "Carrier"]);
+  assert.deepEqual(setNames({ vaulted: "vaulted" }), ["Inaros"]);
+  assert.deepEqual(setNames({ vaulted: "open" }), ["Braton", "Ash", "Carrier"]);
+  assert.deepEqual(setNames({ onlyOwned: true }), ["Inaros", "Ash"]);
+  // Set and part names, with either Turkish i.
+  assert.deepEqual(setNames({ query: "  İNAROS " }), ["Inaros"]);
+  assert.deepEqual(setNames({ query: "carrıer" }), ["Carrier"]);
+  assert.deepEqual(setNames({ query: "stock" }), ["Braton"]);
+  assert.deepEqual(setNames({ query: "yok" }), []);
+});
+
+test("set arbitrage sorts seven ways without touching the input", () => {
+  const before = SETS.map(r => r.name);
+  const expected: Record<SetArbitrageSort, string[]> = {
+    absProfit: ["Braton", "Inaros", "Ash", "Carrier"],
+    assemble: ["Braton", "Ash", "Carrier", "Inaros"],
+    partOut: ["Inaros", "Carrier", "Ash", "Braton"],
+    margin: ["Braton", "Inaros", "Ash", "Carrier"],
+    liquidity: ["Ash", "Inaros", "Braton", "Carrier"],
+    setPrice: ["Braton", "Ash", "Inaros", "Carrier"],
+    completion: ["Inaros", "Ash", "Braton", "Carrier"],
+  };
+  for (const [sortBy, names] of Object.entries(expected)) {
+    assert.deepEqual(setNames({ sortBy: sortBy as SetArbitrageSort }), names, sortBy);
+  }
+  assert.deepEqual(SETS.map(r => r.name), before);
+});
+
+test("the set summary prefers liquid opportunities and finds the nearest set", () => {
+  const sum = summarizeSetArbitrage(SETS);
+  // Braton's gap is wider, but it hardly sells.
+  assert.equal(sum.bestAssemble?.name, "Ash Prime Set");
+  assert.equal(sum.bestPartOut?.name, "Inaros Prime Set");
+  assert.deepEqual([sum.opportunities, sum.ownedSets, sum.nearest?.name], [3, 2, "Inaros Prime Set"]);
+
+  // With nothing liquid, the slow one is better than none.
+  assert.equal(summarizeSetArbitrage([SETS[2], SETS[3]]).bestAssemble?.name, "Braton Prime Set");
+  assert.deepEqual(summarizeSetArbitrage([]),
+    { bestAssemble: null, bestPartOut: null, opportunities: 0, ownedSets: 0, nearest: null });
 });

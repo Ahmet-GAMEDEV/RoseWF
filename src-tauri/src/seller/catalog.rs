@@ -247,6 +247,11 @@ impl Catalog {
         c
     }
 
+    /// Every item, in the order of the list.
+    pub fn items(&self) -> &[MarketItem] {
+        &self.items
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }

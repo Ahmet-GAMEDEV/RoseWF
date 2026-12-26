@@ -5,10 +5,11 @@ import type { InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
 import { buildDonutSlices, CATEGORY_COLORS, formatCompact, formatPlat, type Metric } from "./helpers";
 import { RelicAdvisor } from "./relicAdvisor";
+import { SetArbitrage } from "./setArbitrage";
 import { Leaders, ModFarms, MyRivens, PrimeFarms, RivenMarket } from "./templates";
 import type { CategoryShare, IntelCategory, MarketIntelReport } from "./types";
 
-type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics";
+type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics" | "sets";
 type WindowDays = 7 | 30;
 
 const TEMPLATES: [Template, string][] = [
@@ -18,6 +19,7 @@ const TEMPLATES: [Template, string][] = [
   ["rivens", "🔥 Canlı Riven Piyasası"],
   ["mine", "🎒 Rivenlerim & Hesaplayıcı"],
   ["relics", "🔮 Relic Danışmanı"],
+  ["sets", "⚖️ Set vs Parça"],
 ];
 
 function Segments<T extends string | number>({ value, onChange, label, options }: {
@@ -172,6 +174,7 @@ function MarketIntelView({ onInspect }: { onInspect: (item: InspectedItem) => vo
           {template === "rivens" && <RivenMarket report={report} />}
           {template === "mine" && <MyRivens report={report} />}
           {template === "relics" && <RelicAdvisor report={report} onInspect={onInspect} />}
+          {template === "sets" && <SetArbitrage report={report} onInspect={onInspect} />}
         </>
       )}
     </div>
