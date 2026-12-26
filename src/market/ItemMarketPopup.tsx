@@ -5,6 +5,7 @@ import { TAURI_COMMANDS } from "../constants/tauri";
 import type { WfmItemInfo, WfmItemOrders, WfmPublicOrder, WfmStatPoint } from "../types/market";
 import type { WfmCreateOrderArgs } from "../types/tauri";
 import { invokeWfm } from "../lib/wfm";
+import { orderWhisper, pickSubtype, statsFor, unitPrice } from "./popupLogic";
 
 // ── Tailwind class constants (formerly ItemMarketPopup.css) ───────────────────
 
@@ -107,6 +108,8 @@ interface EditMode {
   pt: number;
   qty: number;
   visible: boolean;
+  /** Units per trade of the edited order, if it is a bulk one. */
+  perTrade?: number;
   onPtChange: (v: number) => void;
   onQtyChange: (v: number) => void;
   onVisibleChange: (v: boolean) => void;
@@ -123,6 +126,8 @@ interface Props {
   editMode?: EditMode;
   /** Pre-selected mod rank when opening from a rank-specific inventory chip. */
   prefillModRank?: number;
+  /** Pre-selected subtype (relic refinement and the like). */
+  prefillSubtype?: string;
   /** Called after a new order reached warframe.market. */
   onOrderPosted?: () => void;
 }
@@ -187,9 +192,7 @@ function OrderRow({ o, type, displayName, onList }: {
     return () => { mounted.current = false; clearTimeout(timer.current); };
   }, []);
 
-  const action = type === "sell" ? "buy" : "sell";
-  // Stays English: this is what the other player reads.
-  const whisper = `/w ${o.user.ingameName} Hi! I want to ${action}: "${displayName}" for ${o.platinum} platinum. (warframe.market)`;
+  const whisper = orderWhisper(o, type, displayName ?? "");
 
   const copyWhisper = () => {
     navigator.clipboard.writeText(whisper).then(() => {
@@ -205,9 +208,12 @@ function OrderRow({ o, type, displayName, onList }: {
     <div className={IMP_ORDER_ROW + (o.user.status === "offline" ? " opacity-50" : "")}>
       <span className={type === "sell" ? IMP_ORDER_PRICE_SELL : IMP_ORDER_PRICE_BUY}>{fmt(o.platinum)}p</span>
       <span className={IMP_ORDER_QTY}>×{o.quantity}</span>
+      {(o.perTrade ?? 1) > 1 && (
+        <span className={IMP_ORDER_RANK} title={`Fiyat ${o.perTrade} adetlik paket için`}>{o.perTrade}'li</span>
+      )}
       <StatusDot status={o.user.status} />
       <span className={IMP_ORDER_USER}>{o.user.ingameName}</span>
-      {o.mod_rank !== undefined && <span className={IMP_ORDER_RANK}>r{o.mod_rank}</span>}
+      {o.rank !== undefined && <span className={IMP_ORDER_RANK}>r{o.rank}</span>}
       {displayName && (
         <button
           className={copied ? IMP_COPY_BTN_DONE : IMP_COPY_BTN}
@@ -218,7 +224,7 @@ function OrderRow({ o, type, displayName, onList }: {
         </button>
       )}
       {onList && (
-        <button className={IMP_LIST_BTN} onClick={() => onList(o.platinum)} title="Bu fiyattan ilan aç">
+        <button className={IMP_LIST_BTN} onClick={() => onList(unitPrice(o))} title="Bu fiyattan ilan aç">
           {type === "sell" ? "↓ Eşitle" : "↑ Eşitle"}
         </button>
       )}
@@ -228,19 +234,23 @@ function OrderRow({ o, type, displayName, onList }: {
 
 // ── Create order form ─────────────────────────────────────────────────────────
 
-function CreateOrderForm({ urlName, itemId, prefillPrice, prefillType, modRank, modMaxRank, onModRankChange, onPosted, onDone }: {
+/** What the form starts from. A new object overwrites its price and type. */
+interface Prefill { price: number; type: "sell" | "buy" }
+
+function CreateOrderForm({ urlName, itemInfo, onItemInfo, prefill, modRank, modMaxRank, onModRankChange, subtype, onPosted, onDone }: {
   urlName: string;
-  itemId: string | null;
-  prefillPrice: number;
-  prefillType: "sell" | "buy";
+  itemInfo: WfmItemInfo | null;
+  onItemInfo: (info: WfmItemInfo) => void;
+  prefill: Prefill;
   modRank: number;
   modMaxRank: number | null;
   onModRankChange: (r: number) => void;
+  subtype: string | null;
   onPosted?: () => void;
   onDone: () => void;
 }) {
-  const [orderType, setOrderType] = useState<"sell" | "buy">(prefillType);
-  const [price, setPrice]         = useState(Math.round(prefillPrice));
+  const [orderType, setOrderType] = useState<"sell" | "buy">(prefill.type);
+  const [price, setPrice]         = useState(prefill.price);
   const [qty, setQty]             = useState(1);
   const [visible, setVisible]     = useState(true);
   const [loading, setLoading]     = useState(false);
@@ -249,20 +259,40 @@ function CreateOrderForm({ urlName, itemId, prefillPrice, prefillType, modRank, 
   const doneTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(doneTimer.current), []);
 
+  // "Eşitle" while the form is open: take the new price and type, and keep an
+  // earlier success from closing the form.
+  useEffect(() => {
+    clearTimeout(doneTimer.current);
+    setOrderType(prefill.type);
+    setPrice(prefill.price);
+    setError("");
+    setSuccess(false);
+  }, [prefill]);
+
   const submit = async () => {
     setLoading(true); setError("");
     try {
-      const id = itemId ?? (await invokeWfm<WfmItemInfo | null>(TAURI_COMMANDS.WFM_GET_ITEM_INFO, { urlName }).catch(() => null))?.id;
-      if (!id) throw new Error("Bu eşya warframe.market'te tek başına satılmıyor. Bunun yerine tam seti listelemeyi dene.");
+      let info = itemInfo;
+      if (!info) {
+        info = await invokeWfm<WfmItemInfo | null>(TAURI_COMMANDS.WFM_GET_ITEM_INFO, { urlName }).catch(() => null);
+        if (info?.id) {
+          onItemInfo(info);
+          // The rank and subtype choices only appear now; let the user see them first.
+          if (info.subtypes?.length || info.modMaxRank) throw new Error("Eşya bilgisi yüklendi. Seçimleri kontrol edip tekrar yayınla.");
+        }
+      }
+      if (!info?.id) throw new Error("Bu eşya warframe.market'te tek başına satılmıyor. Bunun yerine tam seti listelemeyi dene.");
       const args: WfmCreateOrderArgs = {
-        itemId: id, orderType, platinum: price, quantity: qty, visible,
+        itemId: info.id, orderType, platinum: price, quantity: qty, visible,
         modRank: modMaxRank !== null ? modRank : null,
+        subtype,
+        perTrade: info.bulkTradable ? 1 : null,
       };
       await invokeWfm(TAURI_COMMANDS.WFM_CREATE_ORDER, args);
       onPosted?.();
       setSuccess(true);
       doneTimer.current = setTimeout(onDone, 1500);
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     setLoading(false);
   };
 
@@ -302,21 +332,24 @@ function CreateOrderForm({ urlName, itemId, prefillPrice, prefillType, modRank, 
 
 // ── Main popup ────────────────────────────────────────────────────────────────
 
-export default function ItemMarketPopup({ urlName, displayName, imageName, onClose, isLoggedIn, editMode, prefillModRank, onOrderPosted }: Props) {
+export default function ItemMarketPopup({ urlName, displayName, imageName, onClose, isLoggedIn, editMode, prefillModRank, prefillSubtype, onOrderPosted }: Props) {
   const [orders, setOrders]     = useState<{ sell: WfmPublicOrder[]; buy: WfmPublicOrder[] } | null>(null);
   const [stats, setStats]       = useState<WfmStatPoint[]>([]);
   const [loadingO, setLoadingO] = useState(true);
   const [loadingS, setLoadingS] = useState(true);
   const [ordersError, setOrdersError] = useState("");
   const [showForm, setShowForm] = useState(false);
-  const [prefillPrice, setPrefillPrice] = useState(0);
-  const [prefillType, setPrefillType]   = useState<"sell" | "buy">("sell");
+  const [prefill, setPrefill]   = useState<Prefill>({ price: 0, type: "sell" });
 
   // Mod rank state — lifted here so orders re-fetch when rank changes
   const [modRankInput, setModRankInput] = useState(prefillModRank ?? 0);
   const [modRank, setModRank]           = useState(prefillModRank ?? 0);
-  const [modMaxRank, setModMaxRank]     = useState<number | null>(null);
-  const [itemId, setItemId]             = useState<string | null>(null);
+  const [itemInfo, setItemInfo]         = useState<WfmItemInfo | null>(null);
+  const [infoLoaded, setInfoLoaded]     = useState(false);
+  const [chosenSubtype, setSubtype]     = useState(prefillSubtype);
+  const modMaxRank = itemInfo?.modMaxRank || null;
+  const subtypes = itemInfo?.subtypes ?? [];
+  const subtype = pickSubtype(subtypes, chosenSubtype);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const handleModRankChange = (r: number) => {
@@ -334,44 +367,53 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  // Fetch item info once to determine modMaxRank and itemId
+  // Fetch item info once: it decides the rank and subtype choices
   useEffect(() => {
     invoke<WfmItemInfo | null>(TAURI_COMMANDS.WFM_GET_ITEM_INFO, { urlName })
-      .then(info => {
-        if (info?.id) setItemId(info.id);
-        if (info?.modMaxRank !== undefined && info.modMaxRank > 0) setModMaxRank(info.modMaxRank);
-      })
-      .catch(() => {});
+      .then(info => { if (info?.id) setItemInfo(info); })
+      .catch(() => {})
+      .finally(() => setInfoLoaded(true));
     invoke<WfmStatPoint[]>("wfm_get_item_statistics", { urlName })
       .then(s => { setStats(Array.isArray(s) ? s : []); setLoadingS(false); })
       .catch(() => setLoadingS(false));
   }, [urlName]); // eslint-disable-line
 
-  // Re-fetch orders whenever the item or the active mod rank changes
+  // Re-fetch orders whenever the item, mod rank or subtype changes
   useEffect(() => {
+    // Without the item info the first answer would mix every variant.
+    if (!infoLoaded) return;
     // Commands run concurrently, so an older request can answer after a newer one.
     let stale = false;
     setLoadingO(true);
+    setOrders(null); // Another variant's prices must not seed a new listing.
     setOrdersError("");
     invoke<WfmItemOrders>("wfm_get_item_orders", {
       urlName,
       modRank: modMaxRank !== null ? modRank : undefined,
+      subtype: subtype ?? undefined,
     })
       .then(o => { if (!stale) { setOrders(o); setLoadingO(false); } })
       .catch(e => { if (!stale) { setOrdersError(String(e)); setLoadingO(false); } });
     return () => { stale = true; };
-  }, [urlName, modRank, modMaxRank]); // eslint-disable-line
+  }, [urlName, infoLoaded, modRank, modMaxRank, subtype]); // eslint-disable-line
 
-  const lowestSell  = orders?.sell[0]?.platinum;
-  const highestBuy  = orders?.buy[0]?.platinum;
-  const median48h   = stats.slice(-2)[0]?.median;
+  const lowestSell  = orders?.sell[0] && unitPrice(orders.sell[0]);
+  const highestBuy  = orders?.buy[0] && unitPrice(orders.buy[0]);
+  const shownStats  = statsFor(stats, subtype);
+  const median48h   = shownStats.slice(-2)[0]?.median;
 
   const openForm = (type: "sell" | "buy", price?: number) => {
     const fallback = type === "sell" ? (lowestSell ?? median48h ?? 0) : (highestBuy ?? median48h ?? 0);
     // Always whole platinum — market shows decimals but you can't trade fractions.
-    setPrefillPrice(Math.round(price ?? fallback));
-    setPrefillType(type);
+    setPrefill({ price: Math.round(price ?? fallback), type });
     setShowForm(true);
+  };
+
+  // "Eşitle" on an order row. In edit mode the edit bar is the form, and a bulk
+  // order is priced per bundle.
+  const matchPrice = (type: "sell" | "buy", unit: number) => {
+    if (editMode) editMode.onPtChange(unit * (editMode.perTrade || 1));
+    else openForm(type, unit);
   };
 
   return (
@@ -392,7 +434,7 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
         </div>
 
         {/* ── Price chart ── */}
-        {!loadingS && stats.length > 0 && <Sparkline data={stats} />}
+        {!loadingS && shownStats.length > 0 && <Sparkline data={shownStats} />}
 
         {/* ── Rank selector (mods/arcanes only) ── */}
         {modMaxRank !== null && (
@@ -404,6 +446,19 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
               className={IMP_NUM_INPUT_SM}
             />
             <span className={IMP_RANK_LABEL}>/ {modMaxRank}</span>
+          </div>
+        )}
+
+        {/* ── Subtype selector (relics, veiled rivens, …) ── */}
+        {subtypes.length > 0 && (
+          <div className={IMP_RANK_ROW + " flex-wrap"} role="group" aria-label="Alt tür">
+            <span className={IMP_RANK_LABEL}>Alt tür</span>
+            {subtypes.map(s => (
+              <button key={s} className={s === subtype ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN}
+                aria-pressed={s === subtype} onClick={() => setSubtype(s)}>
+                {s}
+              </button>
+            ))}
           </div>
         )}
 
@@ -420,7 +475,7 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
              !orders?.sell.length ? <div className={IMP_MSG}>Satıcı bulunamadı</div> :
              orders.sell.map((o, i) => (
                <OrderRow key={o.id ?? i} o={o} type="sell" displayName={displayName}
-                 onList={isLoggedIn ? (p) => openForm("sell", p) : undefined} />
+                 onList={isLoggedIn ? (p) => matchPrice("sell", p) : undefined} />
              ))
             }
           </div>
@@ -436,7 +491,7 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
              !orders?.buy.length ? <div className={IMP_MSG}>Alıcı bulunamadı</div> :
              orders.buy.map((o, i) => (
                <OrderRow key={o.id ?? i} o={o} type="buy" displayName={displayName}
-                 onList={isLoggedIn ? (p) => openForm("buy", p) : undefined} />
+                 onList={isLoggedIn ? (p) => matchPrice("buy", p) : undefined} />
              ))
             }
           </div>
@@ -471,8 +526,8 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
                 </button>
               </>
             ) : (
-              <CreateOrderForm urlName={urlName} itemId={itemId} prefillPrice={prefillPrice} prefillType={prefillType}
-                modRank={modRankInput} modMaxRank={modMaxRank} onModRankChange={handleModRankChange}
+              <CreateOrderForm urlName={urlName} itemInfo={itemInfo} onItemInfo={setItemInfo} prefill={prefill}
+                modRank={modRankInput} modMaxRank={modMaxRank} onModRankChange={handleModRankChange} subtype={subtype}
                 onPosted={onOrderPosted} onDone={() => { setShowForm(false); }} />
             )}
           </div>

@@ -9,6 +9,9 @@ export interface WfmItem {
 export interface WfmItemInfo {
   id: string;
   modMaxRank?: number;
+  /** Relic refinements, riven states and the like; absent for most items. */
+  subtypes?: string[];
+  bulkTradable?: boolean;
 }
 
 export interface WfmItemOrders {
@@ -21,13 +24,18 @@ export interface WfmPublicOrder {
   platinum: number;
   quantity: number;
   user: { ingameName: string; reputation: number; status: string };
-  mod_rank?: number;
+  rank?: number;
+  subtype?: string;
+  /** Units per trade; `platinum` is the price of that whole bundle. */
+  perTrade?: number;
 }
 
 export interface WfmManagedOrder {
   id: string;
   itemId?: string;
   rank?: number;
+  subtype?: string;
+  perTrade?: number;
   type: "sell" | "buy";
   platinum: number;
   quantity: number;
@@ -79,4 +87,5 @@ export interface WfmStatPoint {
   datetime: string;
   median: number;
   volume: number;
+  subtype?: string;
 }

@@ -152,13 +152,14 @@ export default function App() {
       </main>
       {inspected && (
         <ItemMarketPopup
-          key={`${inspected.slug}:${inspected.rank ?? ""}`}
+          key={`${inspected.slug}:${inspected.rank ?? ""}:${inspected.subtype ?? ""}`}
           urlName={inspected.slug}
           displayName={inspected.name}
           imageName={imageMap.get(inspected.name.toLowerCase())}
           isLoggedIn={!!username}
           myUsername={username ?? undefined}
           prefillModRank={inspected.rank ?? undefined}
+          prefillSubtype={inspected.subtype ?? undefined}
           onClose={closeInspected}
           onOrderPosted={reloadListings}
         />

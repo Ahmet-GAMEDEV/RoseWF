@@ -569,8 +569,14 @@ impl Wfm {
     // ── Orders ────────────────────────────────────────────────────────────────
 
     /// Current buy + sell orders for an item, each sorted best-first and capped
-    /// at 15. When `mod_rank` is set, results are filtered to that rank.
-    pub fn item_orders(&self, url_name: &str, mod_rank: Option<u32>) -> Result<serde_json::Value, String> {
+    /// at 15. When `mod_rank` or `subtype` is set, only orders for that rank or
+    /// subtype (relic refinement, riven state, …) are kept.
+    pub fn item_orders(
+        &self,
+        url_name: &str,
+        mod_rank: Option<u32>,
+        subtype: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
         let auth = self.auth_opt();
         self.wait();
         let mut req = self.agent
@@ -597,14 +603,12 @@ impl Wfm {
             }
         }
         let all_orders = json["data"].as_array().cloned().unwrap_or_default();
-        let orders: Vec<serde_json::Value> = if let Some(rank) = mod_rank {
-            all_orders
-                .into_iter()
-                .filter(|o| o["rank"].as_u64().map(|r| r as u32 == rank).unwrap_or(false))
-                .collect()
-        } else {
-            all_orders
-        };
+        // Filtered before the cap, so a rare variant still fills its own list.
+        let orders: Vec<serde_json::Value> = all_orders
+            .into_iter()
+            .filter(|o| mod_rank.is_none_or(|rank| o["rank"].as_u64() == Some(rank.into())))
+            .filter(|o| subtype.is_none_or(|s| o["subtype"].as_str() == Some(s)))
+            .collect();
         let mut sell: Vec<serde_json::Value> = orders.iter().filter(|o| o["type"] == "sell").cloned().collect();
         sell.sort_by(|a, b| {
             status_rank(a).cmp(&status_rank(b)).then_with(|| {
@@ -1239,6 +1243,32 @@ mod tests {
             request
         });
         (address, server)
+    }
+
+    /// Platinum of the sell orders `item_orders` keeps from a fixed response.
+    fn sell_prices(rank: Option<u32>, subtype: Option<&str>) -> Vec<u64> {
+        let (base, server) = answer_once(200, r#"{"data":[
+            {"type":"sell","platinum":5,"subtype":"intact","user":{"status":"ingame"}},
+            {"type":"sell","platinum":20,"subtype":"radiant","user":{"status":"ingame"}},
+            {"type":"sell","platinum":30,"rank":0,"user":{"status":"ingame"}},
+            {"type":"sell","platinum":90,"rank":10,"user":{"status":"ingame"}}
+        ]}"#);
+        let book = Wfm::for_test(base).item_orders("x", rank, subtype).unwrap();
+        server.join().unwrap();
+        book["sell"].as_array().unwrap().iter().map(|o| o["platinum"].as_u64().unwrap()).collect()
+    }
+
+    #[test]
+    fn item_orders_filters_by_subtype() {
+        assert_eq!(sell_prices(None, Some("radiant")), [20]);
+        assert_eq!(sell_prices(None, Some("intact")), [5]);
+        assert!(sell_prices(None, Some("flawless")).is_empty());
+    }
+
+    #[test]
+    fn item_orders_filters_by_rank_and_keeps_all_without_a_filter() {
+        assert_eq!(sell_prices(Some(0), None), [30]);
+        assert_eq!(sell_prices(None, None), [5, 20, 30, 90]);
     }
 
     fn tokens(wfm: &Wfm) -> (String, String) {

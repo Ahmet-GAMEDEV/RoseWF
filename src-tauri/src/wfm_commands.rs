@@ -69,10 +69,15 @@ pub(crate) async fn wfm_login(state: State<'_, AppState>, email: String, passwor
 }
 
 /// Fetch current in-game buy and sell orders for an item, sorted by price.
-/// When `mod_rank` is provided the results are filtered to that specific rank only.
+/// `mod_rank` and `subtype`, when provided, filter the results to that variant.
 #[tauri::command]
-pub(crate) async fn wfm_get_item_orders(state: State<'_, AppState>, url_name: String, mod_rank: Option<u32>) -> Result<serde_json::Value, String> {
-    blocking(state.wfm.clone(), move |wfm| wfm.item_orders(&url_name, mod_rank)).await
+pub(crate) async fn wfm_get_item_orders(
+    state: State<'_, AppState>,
+    url_name: String,
+    mod_rank: Option<u32>,
+    subtype: Option<String>,
+) -> Result<serde_json::Value, String> {
+    blocking(state.wfm.clone(), move |wfm| wfm.item_orders(&url_name, mod_rank, subtype.as_deref())).await
 }
 
 /// Fetch 90-day price statistics for an item (daily medians for the chart).
@@ -138,6 +143,7 @@ pub(crate) async fn wfm_get_item_info(state: State<'_, AppState>, url_name: Stri
 
 /// Create an order from the item popup.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Each one is a named field of the frontend call.
 pub(crate) async fn wfm_create_order(
     state: State<'_, AppState>,
     item_id: String,
@@ -146,6 +152,8 @@ pub(crate) async fn wfm_create_order(
     quantity: u32,
     visible: bool,
     mod_rank: Option<u32>,
+    subtype: Option<String>,
+    per_trade: Option<u32>,
 ) -> Result<serde_json::Value, String> {
     let order = NewOrder {
         item_id,
@@ -154,8 +162,8 @@ pub(crate) async fn wfm_create_order(
         quantity,
         visible,
         rank: mod_rank,
-        subtype: None,
-        per_trade: None,
+        subtype,
+        per_trade,
     };
     blocking(state.wfm.clone(), move |wfm| wfm.create_order(&order)).await
 }

@@ -5,6 +5,9 @@ export interface WfmCreateOrderArgs extends Record<string, unknown> {
   quantity: number;
   visible: boolean;
   modRank?: number | null;
+  subtype?: string | null;
+  /** Required for bulk-tradable items, forbidden otherwise. */
+  perTrade?: number | null;
 }
 
 export interface WfmUpdateOrderArgs extends Record<string, unknown> {

@@ -4,7 +4,7 @@ import type { SellLine } from "./types";
 export * from "./format";
 
 /** What a screen hands over to open an item's live order book. */
-export type InspectedItem = { slug: string; name: string; rank?: number | null };
+export type InspectedItem = { slug: string; name: string; rank?: number | null; subtype?: string | null };
 
 /** An item name that opens the live market popup, or plain text without a handler. */
 export function ItemName({ item, onInspect, className = "" }: {
@@ -14,7 +14,7 @@ export function ItemName({ item, onInspect, className = "" }: {
   return (
     <button type="button" title="Canlı warframe.market emir defterini aç"
       className={`cursor-pointer border-0 bg-transparent p-0 text-left font-semibold decoration-orokin underline-offset-2 hover:text-orokin-bright hover:underline ${className}`}
-      onClick={() => onInspect({ slug: item.slug, name: item.name, rank: item.rank })}>
+      onClick={() => onInspect({ slug: item.slug, name: item.name, rank: item.rank, subtype: item.subtype })}>
       {item.name}
     </button>
   );

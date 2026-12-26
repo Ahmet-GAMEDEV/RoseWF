@@ -209,3 +209,19 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda `npm test` (15/15), `npm run build`, `cargo test` (145/145) ve `cargo clippy --all-targets` (0 uyarı) geçti. Claude'un tespit ettiği Relic `subtype` eksikliği, "Eşitle" fiyat güncelleme hatası ve `WfmTrading` kalan İngilizce etiketler `A5` görevi olarak havuza alındı.
 - **Değişen dosyalar:** `package.json`, `src/App.tsx`, `src/lib/wfm.ts`, `src/market/ItemMarketPopup.tsx`, `src/market/WfmTrading.tsx`, `src/seller/OpportunitiesView.tsx`, `src/seller/SellerView.tsx`, `src/seller/insights.ts`, `src/seller/lines.tsx`, `src/seller/tableTools.tsx`, `src/seller/format.ts` (yeni), `src/seller/tableLogic.ts` (yeni), `src/seller/format.test.ts` (yeni), `src/seller/insights.test.ts` (yeni), `src/seller/tableLogic.test.ts` (yeni)
 - **Doğrulama çıktıları:** `npm test` → **15 passed, 0 failed**; `cargo test` → **145 passed, 0 failed**; `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Otonom Denetim A5] Relic/Subtype Desteği, "Eşitle" Düzeltmesi & `WfmTrading` Türkçe Bütünlüğü
+- **Durum:** Tamamlandı
+- **Commit:** `audit-a5-subtype-popup-match-and-tr-l10n` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `wfm.rs` / `wfm_commands.rs`: `item_orders` üzerine 15 sınırı öncesinde uygulanan `subtype` filtresi ve `wfm_create_order` üzerine `subtype` + `per_trade` desteği eklendi (+2 Rust testi).
+  2. `ItemMarketPopup.tsx` / `popupLogic.ts` / `App.tsx`: Alt tür (Relic arıtma / Riven durumu) seçici, `bulkTradable` eşyalarda `perTrade: 1`, seçili alt türe göre filtrelenen sparkline/medyan, açık formda "Eşitle" fiyat/tür güncellemesi eklendi.
+  3. Ek gerçek bug düzeltmeleri: API'nin `mod_rank` yerine `rank` dönmesi kaynaklı gizli seviye rozeti/whisper hatası ve paketli emirlerde (`perTrade > 1`) birim fiyat yuvarlaması giderildi.
+  4. `WfmTrading.tsx`: Kalan tüm İngilizce UI etiketleri tutarlı Türkçeye çevrildi (kopyalanan WFM oyun içi mesajları standart İngilizce korundu).
+- **Nasıl yapıldı:**
+  - Saf popup hesaplamaları `src/market/popupLogic.ts` modülüne ayrılıp `popupLogic.test.ts` ile testlendi (`npm test` 19/19).
+- **Supervisor Denetimi:** İlk turda `npm test` (19/19), `npm run build`, `cargo test` (147/147) ve `cargo clippy --all-targets` (0 uyarı) geçti. Son kalan `item_orders` toplu emir birim fiyat sıralaması ve `paths.rs::atomic_write` dayanıklılığı `A6` olarak planlandı.
+- **Değişen dosyalar:** `src-tauri/src/wfm.rs`, `src-tauri/src/wfm_commands.rs`, `src/App.tsx`, `src/types/market.ts`, `src/types/tauri.ts`, `src/seller/lines.tsx`, `src/market/ItemMarketPopup.tsx`, `src/market/WfmTrading.tsx`, `src/market/popupLogic.ts` (yeni), `src/market/popupLogic.test.ts` (yeni)
+- **Doğrulama çıktıları:** `npm test` → **19 passed, 0 failed**; `cargo test` → **147 passed, 0 failed**; `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
