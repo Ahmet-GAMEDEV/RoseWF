@@ -50,5 +50,9 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 
 ## Kod İncelemesinde Tespit Edilen Geliştirme Alanları (Otonom Denetim Havuzu)
 
-- [ ] **A1. Eskiyen ilanın indirimli fiyatının `min_price` / dukat eşiği altına düşüp silinip yeniden açılma döngüsü (`planner.rs`):** 48/96 saatlik indirim bir ilanı `min_price` (veya `beats_ducats`) altına çekerse silinip ertesi turda sıfırdan yüksek fiyatla yeniden açılabilir; bunu önleyen taban/yaş kuralı ve test ekle.
-- [ ] **A2. Oyun odaktayken yerel Windows pano kopyalama (`platform/windows.rs` / `lib.rs`):** `auto_copy_thank_you` açıkken Warframe odakta olsa bile WebView2 clipboard kısıtına takılmadan Alt-Tab gerektirmeden panoya yazma (yalnızca pano API'si, sıfır tuş/fare girdisi).
+- [x] **A1. Eskiyen ilanın indirimli fiyatının `min_price` / dukat eşiği altına düşüp silinip yeniden açılma döngüsü (`planner.rs`):**
+  - *Tamamlandı:* `floored_list_price()` ile piyasa tazeyken eşiğin üstünde olan ilanların yaş indirimi `min_price` / dukat eşiğinde duruyor (sil-aç döngüsü önlendi); gerçek piyasa çöküşünde normal eleniyor.
+- [x] **A2. Oyun odaktayken yerel Windows pano kopyalama (`platform/windows.rs` / `lib.rs`):**
+  - *Tamamlandı:* `platform::copy_to_clipboard` (`OpenClipboard`/`SetClipboardData`, `CF_UNICODETEXT`, 5×10ms yeniden deneme, sıfır tuş girdisi) ve `TradeEvent.copied` + WebView yedeği eklendi.
+- [ ] **A3. UI Donmalarını Önleme — Senkron `wfm_commands.rs` Ağ Komutlarını `spawn_blocking`'e Taşıma (`wfm_commands.rs`):** Tüm bloklayan HTTP/rate-limit WFM komutlarını `async fn` + `tauri::async_runtime::spawn_blocking` yaparak arayüz iş parçacığının asla donmamasını sağla.
+- [ ] **A4. `WfmTrading` & `ItemMarketPopup` Orokin Tema Bütünleşmesi + Satıcıdan Tek Tık Canlı Piyasa Penceresi + Frontend Unit Testleri (`src/market/`, `src/seller/`, `package.json`):** `WfmTrading`/`ItemMarketPopup` Orokin/Void estetiği ve Türkçe uyumu, `OrderRow` timer sızıntısı düzeltmesi, Satıcı/Fırsatlar satırlarından tek tık canlı order book/sparkline açma ve `insights.ts`/yardımcılar için sıfır bağımlılıklı Node 22 unit testleri (`npm test`).

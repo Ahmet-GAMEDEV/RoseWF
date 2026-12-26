@@ -131,6 +131,67 @@ fn is_game_process(name: &str) -> bool {
         && !name.contains("updater")
 }
 
+// ── Clipboard ──────────────────────────────────────────────────────────────────
+
+/// Puts `text` on the clipboard. It only writes the clipboard: nothing is typed
+/// or pasted into any window.
+pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::GlobalFree,
+        System::{
+            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+            Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+        },
+    };
+    // The standard format number; its constant sits behind the whole OLE feature.
+    const CF_UNICODETEXT: u32 = 13;
+
+    let wide: Vec<u16> = OsStr::new(text).encode_wide().chain(Some(0)).collect();
+
+    // Filled before the clipboard is opened, so a failure leaves its contents alone.
+    // SAFETY: the block holds `wide.len()` u16 values and is written while locked.
+    let memory = unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(wide.as_slice()));
+        if memory.is_null() {
+            return Err("Could not allocate clipboard memory".into());
+        }
+        let target = GlobalLock(memory).cast::<u16>();
+        if target.is_null() {
+            GlobalFree(memory);
+            return Err("Could not lock clipboard memory".into());
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), target, wide.len());
+        GlobalUnlock(memory);
+        memory
+    };
+
+    // Another program may be holding the clipboard for a moment.
+    let opened = (0..5).any(|attempt| {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // SAFETY: no window is needed to hold the clipboard open.
+        unsafe { OpenClipboard(0) != 0 }
+    });
+
+    // SAFETY: the clipboard is used only while open. The system owns `memory`
+    // once SetClipboardData succeeds; until then it is ours to free.
+    unsafe {
+        let copied = opened && EmptyClipboard() != 0 && SetClipboardData(CF_UNICODETEXT, memory as _) != 0;
+        if opened {
+            CloseClipboard();
+        }
+        if copied {
+            Ok(())
+        } else {
+            GlobalFree(memory);
+            Err("Could not write to the clipboard".into())
+        }
+    }
+}
+
 // ── File Identity ──────────────────────────────────────────────────────────────
 
 /// Identity of an open file: volume serial plus file index. Two launches write

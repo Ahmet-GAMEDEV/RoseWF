@@ -141,11 +141,12 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
 
   useEffect(() => {
     const unlisten = listen<TradeCompleted>(TAURI_EVENTS.TRADE_COMPLETED, ({ payload }) => {
-      const { thankYou, autoCopy } = payload;
+      const { thankYou, autoCopy, copied } = payload;
       if (!thankYou) return;
       setLastTrade({ ...payload, thankYou });
-      setThankYouCopy(null);
-      if (autoCopy) void copyThankYou(thankYou);
+      // The app may have written the clipboard itself; if not, try from here.
+      setThankYouCopy(copied ? "copied" : null);
+      if (autoCopy && !copied) void copyThankYou(thankYou);
     });
     return () => { unlisten.then(off => off()); };
   }, []);

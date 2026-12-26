@@ -11,6 +11,8 @@ struct Fake {
     prices: HashMap<String, (f64, f64)>,
     offline: HashSet<String>,
     trends: HashMap<String, f64>,
+    /// Order books that differ from three asks at the sale price.
+    asks: HashMap<String, Vec<f64>>,
 }
 impl MarketData for Fake {
     fn quick(&self, item: &MarketItem, _: Option<u32>, _: Option<&str>) -> Option<super::super::market::Quick> {
@@ -25,7 +27,8 @@ impl MarketData for Fake {
     }
     fn book(&mut self, item: &MarketItem, _: Option<u32>, _: Option<&str>) -> Result<Book, String> {
         let p = self.prices.get(&item.slug).map_or(0.0, |p| p.0);
-        Ok(Book { asks: vec![p, p, p], bids: vec![] })
+        let asks = self.asks.get(&item.slug).cloned().unwrap_or_else(|| vec![p, p, p]);
+        Ok(Book { asks, bids: vec![] })
     }
 }
 
@@ -525,4 +528,48 @@ fn a_ducat_line_knows_what_the_part_fetches() {
     assert_eq!(values(&w.plan()), vec![Some(4.4), Some(2.1)]);
     w.market.prices.remove("Foo_Prime_B");
     assert_eq!(values(&w.plan()), vec![Some(4.4), None]);
+}
+
+/// Plans with `slug` already listed for `hours`, against the given asks.
+fn plan_listed(w: &mut World, slug: &str, key: &str, asks: &[f64], hours: f64) -> Plan {
+    w.market.asks.insert(slug.into(), asks.to_vec());
+    w.listed.insert(key.into(), Listed { hours, hours_since_reprice: None, current_price: None });
+    w.plan()
+}
+
+#[test]
+fn an_age_discount_stops_at_the_minimum_price() {
+    let mut w = World::new();
+    w.add("slow_seller", &["mod"], 6.0, 100.0).max_rank = Some(5);
+    w.own("slow_seller", 5, Some(&[("0", 5)]));
+    w.cfg.min_price = 5;
+    let key = listing_key("slow_seller", Some(0), None);
+    // Undercutting the 5p seller would ask 4p.
+    for hours in [50.0, 100.0, 1000.0] {
+        let p = plan_listed(&mut w, "slow_seller", &key, &[5.0, 7.0], hours);
+        assert_eq!((p.sell.len(), p.sell[0].price), (1, 5), "after {hours} hours");
+    }
+    // A cheaper rival does not push the old listing under the minimum either.
+    let p = plan_listed(&mut w, "slow_seller", &key, &[4.0, 7.0], 50.0);
+    assert_eq!(p.sell[0].price, 5);
+    // The market itself fell below the minimum: a fresh price would too.
+    let p = plan_listed(&mut w, "slow_seller", &key, &[4.0, 4.0], 100.0);
+    assert!(p.sell.is_empty() && p.waiting.is_empty());
+}
+
+#[test]
+fn an_age_discount_does_not_turn_a_part_into_ducats() {
+    let mut w = World::new();
+    w.prime(50.0, (6.0, 6.0), 25);
+    w.game.mastered.insert("/L/foo".into());
+    w.own("Foo_Prime_A", 2, None);
+    let key = listing_key("Foo_Prime_A", None, None);
+    // The threshold for a 25 ducat part is 6p; undercutting would ask 5p.
+    let p = plan_listed(&mut w, "Foo_Prime_A", &key, &[6.0, 6.0], 100.0);
+    assert_eq!((sold(&p), p.sell[0].price), (vec![("Foo_Prime_A", 2)], 6));
+    assert!(p.ducats.is_empty());
+    // Asks of 5p price a fresh listing below the threshold as well.
+    let p = plan_listed(&mut w, "Foo_Prime_A", &key, &[5.0, 5.0], 100.0);
+    assert!(p.sell.is_empty());
+    assert_eq!(p.ducats.len(), 1);
 }

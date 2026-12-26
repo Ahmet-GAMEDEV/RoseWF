@@ -16,6 +16,10 @@ pub fn delete_credentials(_target: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn copy_to_clipboard(_text: &str) -> Result<(), String> {
+    Err("Native clipboard is only used on Windows".into())
+}
+
 pub fn find_warframe_pid() -> Option<u32> {
     None
 }

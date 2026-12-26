@@ -495,6 +495,19 @@ pub fn list_price(sales: Sales, book: &Book, listed: Option<Listed>) -> u32 {
     price.round().max(1.0) as u32
 }
 
+/// `list_price`, except that the discounts for age stop at `floor`, the least
+/// this item is listed for. Otherwise a discount would remove the listing, and
+/// the next round would open it afresh at the full price, again and again. A
+/// market that is below the floor without any discount still drops the item.
+fn floored_list_price(sales: Sales, book: &Book, listed: Option<Listed>, floor: u32) -> u32 {
+    let price = list_price(sales, book, listed);
+    if price < floor && list_price(sales, book, None) >= floor {
+        floor
+    } else {
+        price
+    }
+}
+
 struct Candidate<'a> {
     key: String,
     item: &'a MarketItem,
@@ -705,17 +718,18 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
             None
         };
         let listed = input.listed.get(key).copied();
+        // The least this item is listed for.
+        let floor = match c.kind {
+            Kind::PrimePart => cfg.ducat_thresholds.for_part(c.ducats),
+            _ => cfg.min_price,
+        };
         let base = match &book {
-            Some(b) => list_price(c.sales, b, listed),
+            Some(b) => floored_list_price(c.sales, b, listed, floor),
             None => c.sales.value.round() as u32,
         };
         // Judged without the margin: an item that only qualified thanks to it
         // would be removed after 48 hours and then listed afresh, again and again.
-        let worth = match c.kind {
-            Kind::PrimePart => beats_ducats_with(base, c.ducats, cfg.ducat_thresholds),
-            _ => base >= cfg.min_price,
-        };
-        if !worth {
+        if base < floor {
             continue;
         }
         let raised = book.as_ref().and_then(|b| rising_price(base, c.sales, b, listed, cfg.rising_margin_pct));

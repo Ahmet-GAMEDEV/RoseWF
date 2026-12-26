@@ -9,9 +9,11 @@ mod unix;
 
 #[cfg(target_os = "windows")]
 pub use windows::{
-    delete_credentials, file_identity, find_warframe_pid, load_credentials, save_credentials, FileId,
+    copy_to_clipboard, delete_credentials, file_identity, find_warframe_pid, load_credentials,
+    save_credentials, FileId,
 };
 #[cfg(not(target_os = "windows"))]
 pub use unix::{
-    delete_credentials, file_identity, find_warframe_pid, load_credentials, save_credentials, FileId,
+    copy_to_clipboard, delete_credentials, file_identity, find_warframe_pid, load_credentials,
+    save_credentials, FileId,
 };

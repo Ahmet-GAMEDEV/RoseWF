@@ -177,6 +177,8 @@ struct TradeEvent {
     platinum: i64,
     thank_you: Option<String>,
     auto_copy: bool,
+    /// The message is already on the clipboard.
+    copied: bool,
 }
 
 fn notifier(app: tauri::AppHandle) -> Box<dyn Fn(Notice) + Send + Sync> {
@@ -192,7 +194,9 @@ fn notifier(app: tauri::AppHandle) -> Box<dyn Fn(Notice) + Send + Sync> {
             }
             Notice::TradeCompleted { sale, auto_copy } => {
                 let seller::engine::Sale { player, items, platinum, thank_you, .. } = sale;
-                let _ = app.emit("trade-completed", TradeEvent { player, items, platinum, thank_you, auto_copy });
+                // Written here because the webview may be refused while the game has focus.
+                let copied = auto_copy && thank_you.as_deref().is_some_and(|text| platform::copy_to_clipboard(text).is_ok());
+                let _ = app.emit("trade-completed", TradeEvent { player, items, platinum, thank_you, auto_copy, copied });
                 return;
             }
             Notice::Offer(o) => (format!("{}: {} ({}p)", o.from, o.item, o.price), o.verdict),

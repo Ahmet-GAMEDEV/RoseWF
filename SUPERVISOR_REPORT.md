@@ -162,3 +162,18 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** Diff, `OpportunitiesView.tsx` ve `AnalyticsView.tsx` incelendi. Supervisor tarafından iki ince düzeltme eklendi: (1) `tauri.conf.json` `backgroundColor` değeri açılış geçişi olmaması için `#080b11` ile eşitlendi; (2) `DailyChart` içine boş `series` dizisine karşı sıfıra bölme koruması eklendi. Ardından `npm run build`, `cargo test` ve `cargo clippy --all-targets` yeniden doğrulandı.
 - **Değişen dosyalar:** `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/tauri.conf.json`, `src/styles/tailwind.css`, `src/App.tsx`, `src/seller/types.ts`, `src/seller/SellerView.tsx`, `src/seller/SellerSettings.tsx`, `src/seller/tableTools.tsx`, `src/seller/OpportunitiesView.tsx` (yeni), `src/seller/AnalyticsView.tsx` (yeni), `src/seller/insights.ts` (yeni), `src/seller/lines.tsx` (yeni), `src/seller/cards.tsx` (yeni)
 - **Doğrulama çıktıları:** `cargo test` → **137 passed, 0 failed** (+1 yeni 14 günlük seri testi); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Otonom Denetim A1 + A2] Eskiyen İlan Sil-Aç Koruması & Yerel Windows Pano Yazma
+- **Durum:** Tamamlandı
+- **Commit:** `audit-a1-a2-aged-floor-and-native-clipboard` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `planner.rs`: `floored_list_price()` eklendi — piyasa yaşsız fiyatla eşiğin (`min_price` veya `ducat_thresholds`) üstündeyken 48/96 saatlik yaş indirimi fiyatı eşiğin altına düşürüyorsa fiyat eşikte durduruluyor; böylece ilan silinip ertesi turda tekrar yüksek fiyattan açılmıyor. Piyasa gerçekten eşiğin altına düşerse ilan normal şekilde eleniyor.
+  2. `platform/windows.rs` / `unix.rs` / `mod.rs` / `Cargo.toml` / `lib.rs` / `SellerView.tsx`: `windows-sys` üzerine `Win32_System_DataExchange` + `Win32_System_Memory` özellikleri eklenerek `platform::copy_to_clipboard()` yazıldı (UTF-16 bellek ayırma + 5×10ms `OpenClipboard` yeniden denemesi + `SetClipboardData(CF_UNICODETEXT)`, sıfır tuş/fare girdisi). `auto_copy_thank_you` açıkken Rust doğrudan panoya yazıyor ve `TradeEvent.copied = true` gönderiyor; başarısız olursa mevcut WebView + focus retry yedeği devreye giriyor.
+- **Nasıl yapıldı:**
+  - `windows-sys` 0.52 crate kaynağından `HWND`, `HANDLE`, `HGLOBAL`, `GlobalFree` (`Foundation`) ve `CF_UNICODETEXT = 13` imzaları doğrudan doğrulandı.
+  - Bellek pano açılmadan önce doldurularak ayırma hatasında mevcut panonun silinmesi önlendi; başarısızlıkta `GlobalFree`, başarıda OS sahipliği kuralı eksiksiz uygulandı.
+- **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build sıfır uyarı/hata ile geçti. `platform/windows.rs` FFI güvenliği ve `planner.rs` taban mantığı satır satır incelendi.
+- **Değişen dosyalar:** `src-tauri/Cargo.toml`, `src-tauri/src/platform/windows.rs`, `src-tauri/src/platform/unix.rs`, `src-tauri/src/platform/mod.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src/seller/types.ts`, `src/seller/SellerView.tsx`
+- **Doğrulama çıktıları:** `cargo test` → **139 passed, 0 failed** (+2 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.

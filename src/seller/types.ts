@@ -85,7 +85,7 @@ export interface SalesSummary {
   dailySeries: DailyStat[];
 }
 /** Payload of the `trade-completed` event. */
-export interface TradeCompleted { player: string; items: string[]; platinum: number; thankYou: string | null; autoCopy: boolean }
+export interface TradeCompleted { player: string; items: string[]; platinum: number; thankYou: string | null; autoCopy: boolean; copied?: boolean }
 export interface LogLine { at: string; level: string; text: string }
 export interface Managed { key: string; name: string; slug: string; price: number; quantity: number; visible: boolean; listedAt: string; repricedAt?: string | null }
 
