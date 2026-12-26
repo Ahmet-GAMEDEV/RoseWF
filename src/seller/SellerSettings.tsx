@@ -2,7 +2,7 @@ import { memo, useEffect, useState } from "react";
 import type { SellerConfig } from "./types";
 
 type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes" | "risingMarginPct";
-type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart" | "autoCopyThankYou";
+type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart" | "autoCopyThankYou" | "minimizeToTray";
 
 interface NumberField {
   key: string;
@@ -41,6 +41,7 @@ const SWITCHES: { key: SwitchKey; label: string; hint: string }[] = [
   { key: "autoStatus", label: "Çevrimiçi durumumu yönet", hint: "Warframe açıkken “oyunda”, kapalıyken görünmez." },
   { key: "resumeOnStart", label: "Program açılınca canlı satışa devam et", hint: "Yalnızca kapanırken canlıysa." },
   { key: "autoCopyThankYou", label: "Takas bitince teşekkür mesajını otomatik panoya kopyala", hint: "Oyuna tuş basmaz; sadece panoya kopyalar, Ctrl+V + Enter ile gönderirsin." },
+  { key: "minimizeToTray", label: "Pencereyi kapatınca sistem tepsisine küçült", hint: "Kapatma tuşu programı kapatmak yerine tepsiye alır; tamamen çıkmak için tepsi ikonuna sağ tıkla." },
 ];
 
 function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: SellerConfig) => void }) {

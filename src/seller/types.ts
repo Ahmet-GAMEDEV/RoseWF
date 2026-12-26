@@ -17,6 +17,7 @@ export interface SellerConfig {
   thankYouMessage: string;
   autoCopyThankYou: boolean;
   ducatThresholds: DucatThresholds;
+  minimizeToTray: boolean;
 }
 
 /** Least platinum to list a prime part worth up to 25, up to 65 and more ducats. */

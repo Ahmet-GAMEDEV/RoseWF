@@ -386,6 +386,16 @@ impl Engine {
         (inner.version != since).then(|| inner.snapshot())
     }
 
+    pub fn mode(&self) -> Mode {
+        self.lock().mode
+    }
+
+    /// Whether closing the window should only hide it. A second copy of the app
+    /// cannot sell, so it closes rather than linger unseen.
+    pub fn should_minimize_to_tray(&self) -> bool {
+        self._lock.is_some() && self.lock().store.config.minimize_to_tray
+    }
+
     pub fn set_mode(&self, mode: Mode) -> Result<(), String> {
         if mode != Mode::Stopped && self._lock.is_none() {
             return Err("Program zaten açık; ikinci kopya satış yapamaz.".into());

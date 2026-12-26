@@ -16,6 +16,8 @@ mod wfm_commands;
 
 use std::sync::{Arc, Mutex};
 
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
 
@@ -88,6 +90,75 @@ fn seller_dismiss_offer(state: State<AppState>, id: u64) {
     state.engine.dismiss_offer(id);
 }
 
+// ─── System tray ──────────────────────────────────────────────────────────────
+
+const TRAY_ID: &str = "main";
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn toggle_live(app: &tauri::AppHandle) {
+    let engine = &app.state::<AppState>().engine;
+    let next = if engine.mode() == Mode::Live { Mode::Stopped } else { Mode::Live };
+    if let Err(error) = engine.set_mode(next) {
+        // Usually a missing login, which is fixed in the window.
+        show_main_window(app);
+        let _ = app.notification().builder().title("Canlı satış başlatılamadı").body(error).show();
+    }
+}
+
+/// Without a tray the app still works; closing the window then quits as usual.
+fn setup_tray(app: &tauri::App) {
+    // On Linux the tray library is loaded at run time and panics when missing.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build_tray(app))) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("sistem tepsisi kurulamadı: {e}"),
+        Err(_) => tracing::warn!("sistem tepsisi kurulamadı: tepsi kitaplığı yüklenemedi"),
+    }
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let Some(icon) = app.default_window_icon().cloned() else {
+        tracing::warn!("sistem tepsisi kurulamadı: uygulama simgesi yok");
+        return Ok(());
+    };
+    let show = MenuItem::with_id(app, "show", "Pencereyi göster", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle_live", "Canlı satışı başlat / Durdur", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Çıkış", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &toggle, &quit])?;
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon)
+        .tooltip("FrameForge Trader")
+        .menu(&menu)
+        // The left button opens the window; the menu is on the right button.
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => show_main_window(app),
+            "toggle_live" => toggle_live(app),
+            "quit" => {
+                app.state::<AppState>().engine.shutdown();
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if matches!(
+                event,
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
+                    | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. }
+            ) {
+                show_main_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
 // ─── App entry point ──────────────────────────────────────────────────────────
 
 #[derive(Clone, serde::Serialize)]
@@ -146,6 +217,8 @@ pub fn run() {
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
             app.manage(AppState { wfm, engine, auction_ids: Mutex::new(auction_ids) });
+            // Its menu reads the state managed above.
+            setup_tray(app);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -183,10 +256,18 @@ pub fn run() {
             wfm_commands::wfm_update_auction,
             wfm_commands::wfm_set_auction_visible,
         ])
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                window.state::<AppState>().engine.shutdown();
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                // Never hide without a tray icon: nothing could bring the window back.
+                if window.state::<AppState>().engine.should_minimize_to_tray()
+                    && window.app_handle().tray_by_id(TRAY_ID).is_some()
+                    && window.hide().is_ok()
+                {
+                    api.prevent_close();
+                }
             }
+            tauri::WindowEvent::Destroyed => window.state::<AppState>().engine.shutdown(),
+            _ => {}
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

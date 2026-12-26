@@ -40,8 +40,8 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 - [x] **6. Ticaret UX Güçlendirmeleri (Anında Alıcı Fısıltısı, Ayarlanabilir Dukat & Tablo Araçları):**
   - *Tamamlandı:* `DucatThresholds` (ayarlanabilir 15–25d / 45–65d / 100d eşikleri), `DucatLine.platValue` (`p/100d` oranı + Baro listesi kopyalama), anında alıcıya WFM fısıltı kopyalama, `tableTools.tsx` (arama, kategori filtresi, 3 durumlu sütun sıralama) ve `SalesSummary` (günlük/haftalık/toplam + ilk 5 kazandıran) eklendi.
 
-- [ ] **7. Windows Sistem Tepsisi (Minimize to Tray):**
-  - `src-tauri/Cargo.toml`, `lib.rs`, `tauri.conf.json`, `SellerSettings.tsx`: Windows'ta pencere kapatılınca sistem tepsisine küçültme seçeneği (aç/kapat ayarı), tepsi menüsü ("Göster", "Canlı/Durdur", "Çıkış"); Linux derlemesi ve testleri bozulmadan platform-güvenli uygulanmalı.
+- [x] **7. Windows Sistem Tepsisi (Minimize to Tray):**
+  - *Tamamlandı:* Tauri v2 `tray-icon` özelliği, `Config.minimize_to_tray` (varsayılan kapalı), sağ tık tepsi menüsü (`Pencereyi göster`, `Canlı satışı başlat / Durdur`, `Çıkış`), sol tık pencere açma, `catch_unwind` ile güvenli Linux/Windows kurulumu ve ikinci kopya koruması eklendi.
 
 - [ ] **8. Premium Orokin/Warframe Arayüz Yenilemesi & Yeni Analitik/Fırsat Ekranları:**
   - `src/styles/tailwind.css`, `src/App.tsx`, `src/seller/`, `src/market/`: Modern Orokin/Void koyu estetik (altın & teal vurgular, zarif kart hiyerarşisi, canlı üst durum barı, net trend/marj rozetleri, duyarlı düzen).

@@ -69,6 +69,8 @@ pub struct Config {
     /// Put that whisper on the clipboard by itself. Never types into the game.
     pub auto_copy_thank_you: bool,
     pub ducat_thresholds: DucatThresholds,
+    /// Closing the window hides it in the system tray and keeps selling.
+    pub minimize_to_tray: bool,
 }
 
 const THANK_YOU_MAX_CHARS: usize = 200;
@@ -99,6 +101,7 @@ impl Default for Config {
             thank_you_message: "Ty for the trade! Have a great day!".into(),
             auto_copy_thank_you: false,
             ducat_thresholds: DucatThresholds::default(),
+            minimize_to_tray: false,
         }
     }
 }

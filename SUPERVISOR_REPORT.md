@@ -127,3 +127,20 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build uyarısız geçti. `git diff` ve yeni `tableTools.tsx` satır satır incelendi; Türkçe karakter katlama, bellek/timer temizliği ve Windows bloklarının korunduğu doğrulandı.
 - **Değişen dosyalar:** `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src/seller/types.ts`, `src/seller/SellerSettings.tsx`, `src/seller/SellerView.tsx`, `src/seller/tableTools.tsx` (yeni)
 - **Doğrulama çıktıları:** `cargo test` → **133 passed, 0 failed** (+8 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Görev 7] Windows Sistem Tepsisi (Minimize to Tray)
+- **Durum:** Tamamlandı
+- **Commit:** `task7-system-tray` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `src-tauri/Cargo.toml`: `tauri` bağımlılığına `tray-icon` özelliği eklendi.
+  2. `planner.rs` / `engine.rs`: `Config.minimize_to_tray` (varsayılan `false`, eski JSON dosyalarıyla uyumlu), `Engine::mode()` ve `Engine::should_minimize_to_tray()` (ikinci kopya `_lock.is_none()` iken tepsiye saklamaz) eklendi.
+  3. `lib.rs`: `setup_tray()` + `build_tray()` ile "Pencereyi göster", "Canlı satışı başlat / Durdur" ve "Çıkış" menü öğeleri, sol/çift tıkla pencere açma ve `WindowEvent::CloseRequested` yakalama eklendi.
+  4. `SellerSettings.tsx` / `types.ts`: "Pencereyi kapatınca sistem tepsisine küçült" anahtarı eklendi.
+- **Nasıl yapıldı:**
+  - Tepsi kurulumu `catch_unwind` ile sarıldı ve `tray_by_id(TRAY_ID).is_some()` + `window.hide().is_ok()` doğrulanmadan pencere kapatma engellenmiyor; böylece tepsi desteklemeyen ortamda pencerenin kaybolması önleniyor.
+  - Canlı moda geçiş hata verirse (ör. giriş yapılmamışsa) pencere öne getiriliyor ve "Canlı satış başlatılamadı" bildirimi gösteriliyor.
+- **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build sıfır uyarı/hata ile geçti. `git diff` satır satır incelendi; Windows blokları ve Linux derleme güvenliği tam korundu.
+- **Değişen dosyalar:** `src-tauri/Cargo.toml`, `src-tauri/src/lib.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src/seller/types.ts`, `src/seller/SellerSettings.tsx`
+- **Doğrulama çıktıları:** `cargo test` → **136 passed, 0 failed** (+3 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.

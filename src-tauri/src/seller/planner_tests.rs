@@ -456,6 +456,16 @@ fn the_thank_you_message_is_one_short_line() {
     assert_eq!((old.thank_you_message, old.auto_copy_thank_you), (Config::default().thank_you_message, false));
 }
 
+#[test]
+fn closing_to_the_tray_is_off_by_default_and_for_old_settings() {
+    assert!(!Config::default().minimize_to_tray);
+    let old: Config = serde_json::from_str(r#"{ "minPrice": 7 }"#).unwrap();
+    assert!(!old.minimize_to_tray);
+    // The name the settings screen sends, which sanitizing keeps.
+    let on: Config = serde_json::from_str(r#"{ "minimizeToTray": true }"#).unwrap();
+    assert!(on.sanitized().minimize_to_tray);
+}
+
 // ── Ducat thresholds ─────────────────────────────────────────────────────────
 
 #[test]

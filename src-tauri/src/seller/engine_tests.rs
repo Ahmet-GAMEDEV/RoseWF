@@ -269,6 +269,12 @@ fn a_second_copy_of_the_app_cannot_sell() {
     let rig = Rig::new("second", "old");
     let second = Engine::new(Arc::new(Wfm::for_test("http://127.0.0.1:9".into())), rig.dir.clone(), Box::new(|_| {}));
     assert!(second.set_mode(Mode::Live).is_err());
+
+    // Nor may it hide in the tray, even with the shared settings asking for it.
+    rig.engine.set_config(Config { minimize_to_tray: true, ..Config::default() });
+    let third = Engine::new(Arc::new(Wfm::for_test("http://127.0.0.1:9".into())), rig.dir.clone(), Box::new(|_| {}));
+    assert!(rig.engine.should_minimize_to_tray());
+    assert!(!third.should_minimize_to_tray());
 }
 
 #[test]
@@ -413,6 +419,30 @@ fn saved_settings_are_read_back_within_bounds() {
     write("{ \"config\": ");
     assert_eq!(load_saved_config(&dir), Config::default(), "broken file");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── System tray ──────────────────────────────────────────────────────────────
+
+#[test]
+fn closing_to_the_tray_follows_the_saved_setting() {
+    let rig = Rig::new("tray", "old");
+    assert!(!rig.engine.should_minimize_to_tray(), "off until asked for");
+
+    rig.engine.set_config(Config { minimize_to_tray: true, ..Config::default() });
+    assert!(rig.engine.should_minimize_to_tray());
+    assert!(load_saved_config(&rig.dir).minimize_to_tray);
+
+    rig.engine.set_config(Config::default());
+    assert!(!rig.engine.should_minimize_to_tray());
+}
+
+#[test]
+fn the_mode_is_readable_without_a_snapshot() {
+    let rig = Rig::new("mode", "old");
+    for mode in [Mode::Stopped, Mode::Trial, Mode::Live] {
+        rig.engine.set_mode(mode).unwrap();
+        assert_eq!(rig.engine.mode(), mode);
+    }
 }
 
 // ── Whisper prices ───────────────────────────────────────────────────────────
