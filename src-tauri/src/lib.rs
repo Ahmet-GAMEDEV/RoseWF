@@ -18,11 +18,11 @@ use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, Manager, State, UserAttentionType};
 use tauri_plugin_notification::NotificationExt;
 
-use seller::engine::{Engine, Mode, Notice, Snapshot};
-use seller::planner::Config;
+use seller::engine::{Engine, Mode, Notice, Offer, Sale, Snapshot};
+use seller::planner::{Config, Trend};
 use wfm::Wfm;
 
 pub(crate) struct AppState {
@@ -88,6 +88,85 @@ fn seller_clear_listings(state: State<AppState>) -> Result<(), String> {
 #[tauri::command]
 fn seller_dismiss_offer(state: State<AppState>, id: u64) {
     state.engine.dismiss_offer(id);
+}
+
+/// A made-up offer, so the user can see and hear what a real one does. It is not
+/// added to the offer list and nothing is sent to anyone.
+fn sample_offer() -> Offer {
+    Offer {
+        id: 0,
+        at: chrono::Utc::now(),
+        from: "OrdisTest".into(),
+        item: "Primed Flow (rank 0)".into(),
+        price: 45,
+        listed_price: Some(45),
+        market_value: Some(42.0),
+        diff_pct: Some(0),
+        accept: true,
+        verdict: "Tam fiyat (ilan: 45p) — kabul et.".into(),
+        reply: "/w OrdisTest Hi! Sure, inviting you now.".into(),
+        trend_pct: Some(18.5),
+        trend: Some(Trend::Rising),
+    }
+}
+
+/// Long enough to switch to another window after pressing the test button:
+/// a focused window does not flash.
+const TEST_FLASH_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The frontend plays the sound and shows the card for the returned offer.
+#[tauri::command]
+fn seller_test_notification(app: tauri::AppHandle, state: State<AppState>) -> Result<Offer, String> {
+    let offer = sample_offer();
+    let (title, body) = format_offer_notification(&offer);
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| format!("Masaüstü bildirimi gösterilemedi: {e}"))?;
+    if state.engine.should_flash_taskbar() {
+        std::thread::spawn(move || {
+            std::thread::sleep(TEST_FLASH_DELAY);
+            flash_taskbar(&app);
+        });
+    }
+    Ok(offer)
+}
+
+// ─── Notifications ────────────────────────────────────────────────────────────
+
+/// Title and body of the desktop notification for a buyer.
+fn format_offer_notification(o: &Offer) -> (String, String) {
+    let title = format!("{} almak istiyor: {} ({}p)", o.from, o.item, o.price);
+    let trend = match (o.trend, o.trend_pct) {
+        (Some(Trend::Rising), Some(pct)) => format!(" · 1 haftalık trend: ↗ +{pct:.0}% (artıyor)"),
+        (Some(Trend::Falling), Some(pct)) => format!(" · 1 haftalık trend: ↘ {pct:.0}% (düşüyor)"),
+        _ => String::new(),
+    };
+    (title, format!("{}{trend}", o.verdict))
+}
+
+/// Title and body for a finished trade. The sign of the platinum already says
+/// what kind of trade it was, so `_trade_type` is not consulted.
+fn format_sale_notification(s: &Sale, _trade_type: &str) -> (String, String) {
+    // The log does not always give the other player's name.
+    let player = if s.player.trim().is_empty() { String::new() } else { format!(" · {}", s.player) };
+    let title = match s.platinum {
+        p if p > 0 => format!("Satıldı: +{p}p{player}"),
+        p if p < 0 => format!("Alındı: {p}p{player}"),
+        _ => format!("Takas tamamlandı{player}"),
+    };
+    let body = if s.items.is_empty() { "Takas tamamlandı".to_string() } else { s.items.join(", ") };
+    (title, body)
+}
+
+/// Ask for attention unless the user is already looking at the window.
+fn flash_taskbar(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    if !window.is_focused().unwrap_or(false) {
+        let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+    }
 }
 
 // ─── System tray ──────────────────────────────────────────────────────────────
@@ -193,14 +272,26 @@ fn notifier(app: tauri::AppHandle) -> Box<dyn Fn(Notice) + Send + Sync> {
                 return;
             }
             Notice::TradeCompleted { sale, auto_copy } => {
-                let seller::engine::Sale { player, items, platinum, thank_you, .. } = sale;
+                // A sale (platinum received) was already announced by `Notice::Sale`.
+                if sale.platinum <= 0 {
+                    let (title, body) = format_sale_notification(&sale, "trade");
+                    let _ = app.notification().builder().title(title).body(body).show();
+                }
+                let Sale { player, items, platinum, thank_you, .. } = sale;
                 // Written here because the webview may be refused while the game has focus.
                 let copied = auto_copy && thank_you.as_deref().is_some_and(|text| platform::copy_to_clipboard(text).is_ok());
                 let _ = app.emit("trade-completed", TradeEvent { player, items, platinum, thank_you, auto_copy, copied });
                 return;
             }
-            Notice::Offer(o) => (format!("{}: {} ({}p)", o.from, o.item, o.price), o.verdict),
-            Notice::Sale(s) => (format!("Satıldı: +{}p", s.platinum), s.items.join(", ")),
+            Notice::Offer(o) => {
+                let _ = app.emit("offer-received", &o);
+                // `try_state`: the engine starts before the state is managed.
+                if app.try_state::<AppState>().is_some_and(|state| state.engine.should_flash_taskbar()) {
+                    flash_taskbar(&app);
+                }
+                format_offer_notification(&o)
+            }
+            Notice::Sale(s) => format_sale_notification(&s, "sale"),
             Notice::Trouble(text) => ("Satıcı durdu".to_string(), text),
         };
         let _ = app.notification().builder().title(title).body(body).show();
@@ -234,6 +325,7 @@ pub fn run() {
             seller_set_config,
             seller_clear_listings,
             seller_dismiss_offer,
+            seller_test_notification,
             credentials::wfm_save_credentials,
             credentials::wfm_load_credentials,
             wfm_commands::fetch_wfm_items,
@@ -314,4 +406,50 @@ pub fn plan_once() -> Result<seller::planner::Plan, String> {
         sold: &sold,
     };
     Ok(seller::planner::plan(&inputs, &mut market, chrono::Utc::now()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offer(trend: Option<Trend>, trend_pct: Option<f64>) -> Offer {
+        Offer { trend, trend_pct, ..sample_offer() }
+    }
+
+    fn sale(player: &str, items: &[&str], platinum: i64) -> Sale {
+        let items = items.iter().map(|i| i.to_string()).collect();
+        Sale { at: chrono::Utc::now(), player: player.into(), items, platinum, thank_you: None }
+    }
+
+    fn pair(title: &str, body: &str) -> (String, String) {
+        (title.into(), body.into())
+    }
+
+    #[test]
+    fn an_offer_notification_names_the_buyer_and_the_moving_trend() {
+        let (title, body) = format_offer_notification(&offer(Some(Trend::Rising), Some(18.4)));
+        assert_eq!(title, "OrdisTest almak istiyor: Primed Flow (rank 0) (45p)");
+        assert_eq!(body, "Tam fiyat (ilan: 45p) — kabul et. · 1 haftalık trend: ↗ +18% (artıyor)");
+        let (_, body) = format_offer_notification(&offer(Some(Trend::Falling), Some(-14.0)));
+        assert_eq!(body, "Tam fiyat (ilan: 45p) — kabul et. · 1 haftalık trend: ↘ -14% (düşüyor)");
+    }
+
+    #[test]
+    fn a_stable_or_unknown_trend_is_left_out() {
+        for (trend, pct) in [(Some(Trend::Stable), Some(3.0)), (None, None), (Some(Trend::Rising), None)] {
+            assert_eq!(format_offer_notification(&offer(trend, pct)).1, "Tam fiyat (ilan: 45p) — kabul et.");
+        }
+    }
+
+    #[test]
+    fn a_trade_notification_says_whether_it_sold_bought_or_swapped() {
+        let sold = format_sale_notification(&sale("Bob", &["Flow", "Forma ×2"], 50), "sale");
+        assert_eq!(sold, pair("Satıldı: +50p · Bob", "Flow, Forma ×2"));
+        let bought = format_sale_notification(&sale("Bob", &[], -20), "purchase");
+        assert_eq!(bought, pair("Alındı: -20p · Bob", "Takas tamamlandı"));
+        let swapped = format_sale_notification(&sale("Bob", &["Flow"], 0), "trade");
+        assert_eq!(swapped, pair("Takas tamamlandı · Bob", "Flow"));
+        let nameless = format_sale_notification(&sale(" ", &["Flow"], 5), "sale");
+        assert_eq!(nameless, pair("Satıldı: +5p", "Flow"));
+    }
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buyerWhisper, detail, lineValue, signed, totalValue } from "./format.ts";
+import { buyerWhisper, detail, inviteWhisper, lineValue, signed, totalValue } from "./format.ts";
 import type { SellLine } from "./types.ts";
 
 const line = (over: Partial<SellLine> = {}): SellLine => ({
@@ -26,6 +26,11 @@ test("whisper adds a relic's refinement", () => {
 
 test("whisper adds rank before subtype", () => {
   assert.equal(buyerWhisper(line({ rank: 3, subtype: "radiant" }), buyer), whisper("Serration (rank 3, radiant)"));
+});
+
+test("the invite command names the player without stray spaces", () => {
+  assert.equal(inviteWhisper("Tenno"), "/invite Tenno");
+  assert.equal(inviteWhisper("  Winter.Mine \n"), "/invite Winter.Mine");
 });
 
 test("values and signs", () => {

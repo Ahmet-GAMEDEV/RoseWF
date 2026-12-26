@@ -246,3 +246,17 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Kod Sağlığı:** `cargo clippy --all-targets` → **0 uyarı**, `npm run build` (`tsc && vite build`) → temiz, `git status` → temiz
 - **Dal:** `supervisor/overnight` (tüm commit'ler `origin/supervisor/overnight`'a push'landı; `main` dalına dokunulmadı)
 - **Warframe ToS Uyumu:** %100 korundu (sıfır oyun belleği okuma, sıfır tuş/fare girdisi otomasyonu, 3 istek/sn ve 10 riven/dk hız sınırları korundu, elle açılan/düzenlenen ilanlara dokunulmadı)
+
+---
+
+### [Otonom Denetim A7] Arka Plan Bildirim Güçlendirmesi — Sesli Uyarı, Görev Çubuğu Parlatma, Sağ Üst Trend Kartları & `/invite`
+- **Durum:** Tamamlandı
+- **Commit:** `audit-a7-rich-alerts-sound-taskbar-invite` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `planner.rs` / `engine.rs`: `Config` içine `sound_alerts` ve `flash_taskbar` (varsayılan `true`, eski JSON uyumlu) eklendi; `Offer` artık eşleşen plan satırındaki 1 haftalık `trend_pct` ve `trend` bilgisini taşıyor.
+  2. `lib.rs`: `format_offer_notification()` (alıcı, eşya, teklif, karar ve yükselen/düşen 1 haftalık trend), `format_sale_notification()` (satış/alım/eşya takası + oyuncu adı, çift bildirim olmadan), görev çubuğu parlatma (`request_user_attention`), `offer-received` olayı ve `seller_test_notification` Tauri komutu (3 sn gecikmeli test parlatmasıyla) eklendi.
+  3. `src/seller/sound.ts`: Sıfır harici dosya ve sıfır npm paketiyle Web Audio API tabanlı normal teklif zili, düşük teklif (lowball) uyarı tonu ve satış akoru eklendi.
+  4. `src/seller/ToastStack.tsx` / `SellerView.tsx` / `SellerSettings.tsx` / `format.ts`: Sağ üstte sabit Orokin bildirim kartları (yalnızca pencere odaktayken işleyen 18 sn sayaç, hover/focus duraklatma, en fazla 4 kart), 1 haftalık trend rozeti, tek tık `Davet kopyala` (`/invite <oyuncu>`) ve ayarlardan 1 tık "Test bildirimi gönder" butonu eklendi.
+- **Supervisor Denetimi:** İlk turda `npm test` (23/23), `npm run build`, `cargo test` (156/156) ve `cargo clippy --all-targets` (0 uyarı) geçti. `ToastStack.tsx`, `lib.rs`, `engine.rs` diff'leri eksiksiz incelendi; Windows bloklarına dokunulmadı.
+- **Değişen dosyalar:** `src-tauri/src/lib.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src/constants/tauri.ts`, `src/App.tsx`, `src/seller/types.ts`, `src/seller/format.ts`, `src/seller/format.test.ts`, `src/seller/lines.tsx`, `src/seller/SellerView.tsx`, `src/seller/SellerSettings.tsx`, `src/seller/ToastStack.tsx` (yeni), `src/seller/sound.ts` (yeni), `src/seller/sound.test.ts` (yeni)
+- **Doğrulama çıktıları:** `npm test` → **23 passed, 0 failed**; `cargo test` → **156 passed, 0 failed** (+5 yeni Rust testi); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.

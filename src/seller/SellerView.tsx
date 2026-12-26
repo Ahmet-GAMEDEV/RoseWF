@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
 import type { DucatLine, KeepLine, Mode, Sale, SalesSummary, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
-import { buyerWhisper, detail, ItemName, KINDS, signed, totalValue, TrendBadge, type InspectedItem } from "./lines";
+import { buyerWhisper, detail, inviteWhisper, ItemName, KINDS, signed, totalValue, TrendBadge, type InspectedItem } from "./lines";
 import SellerSettings from "./SellerSettings";
 import { BTN, CopyButton, NUM, PLAIN_VIEW, SortHeader, TH, Toolbar, useRows, type Columns, type View } from "./tableTools";
 
@@ -329,7 +329,9 @@ export default function SellerView({ state, onChanged, onInspect }: {
                     ilan {o.listedPrice}p · {o.diffPct > 0 ? "+" : ""}{o.diffPct}%
                   </span>
                 )}
+                <TrendBadge line={o} />
                 <span className={`flex-1 ${o.accept ? "text-success" : "text-warning"}`}>{o.verdict}</span>
+                <CopyButton label="Davet kopyala" text={inviteWhisper(o.from)} />
                 <button className={BTN} onClick={() => navigator.clipboard.writeText(o.reply).then(() => {
                   setCopied(o.id);
                   setTimeout(() => setCopied(null), 1500);

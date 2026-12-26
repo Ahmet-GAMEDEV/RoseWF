@@ -1,8 +1,12 @@
 import { memo, useEffect, useState, type ReactNode } from "react";
-import type { SellerConfig } from "./types";
+import { invoke } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
+import { TAURI_EVENTS } from "../constants/tauri";
+import { BTN } from "./tableTools";
+import type { Offer, SellerConfig } from "./types";
 
 type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes" | "risingMarginPct";
-type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart" | "autoCopyThankYou" | "minimizeToTray";
+type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart" | "autoCopyThankYou" | "minimizeToTray" | "soundAlerts" | "flashTaskbar";
 
 interface NumberField {
   key: string;
@@ -42,6 +46,8 @@ const SWITCHES: { key: SwitchKey; label: string; hint: string }[] = [
   { key: "resumeOnStart", label: "Program açılınca canlı satışa devam et", hint: "Yalnızca kapanırken canlıysa." },
   { key: "autoCopyThankYou", label: "Takas bitince teşekkür mesajını otomatik panoya kopyala", hint: "Oyuna tuş basmaz; sadece panoya kopyalar, Ctrl+V + Enter ile gönderirsin." },
   { key: "minimizeToTray", label: "Pencereyi kapatınca sistem tepsisine küçült", hint: "Kapatma tuşu programı kapatmak yerine tepsiye alır; tamamen çıkmak için tepsi ikonuna sağ tıkla." },
+  { key: "soundAlerts", label: "Yeni teklifte sesli uyarı çal", hint: "Düşük teklifte farklı bir ton çalar. Takas bitince de kısa bir ses duyarsın." },
+  { key: "flashTaskbar", label: "Yeni teklifte görev çubuğunu parlat", hint: "Pencere öndeyken veya tepsideyken parlamaz." },
 ];
 
 const INPUT = "rounded-6 border border-border bg-background px-2 py-1 text-foreground outline-none focus:border-orokin/60";
@@ -66,6 +72,15 @@ function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: 
     const value = thankYou.trim();
     setThankYou(value);
     if (value !== config.thankYouMessage) onSave({ ...config, thankYouMessage: value });
+  };
+
+  const [testError, setTestError] = useState<string | null>(null);
+  // Sent as a real offer's event, so the sound and the card take the same path.
+  const test = () => {
+    setTestError(null);
+    invoke<Offer>("seller_test_notification")
+      .then(offer => emit(TAURI_EVENTS.OFFER_RECEIVED, offer))
+      .catch(e => setTestError(String(e)));
   };
 
   const commit = ({ key, min, max, get, set }: NumberField) => {
@@ -112,7 +127,12 @@ function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: 
         </Group>
         <Group title="Otomasyon & Konfor">
           {numberRow("cycleMinutes")}
-          {(["autoStatus", "resumeOnStart", "autoCopyThankYou", "minimizeToTray"] as const).map(switchRow)}
+          {(["autoStatus", "resumeOnStart", "autoCopyThankYou", "minimizeToTray", "soundAlerts", "flashTaskbar"] as const).map(switchRow)}
+          <div className="flex flex-col items-start gap-1">
+            <button type="button" className={BTN} onClick={test}>Test bildirimi gönder</button>
+            <span className="text-muted">Örnek bir teklif gösterir. Parlamayı görmek için bastıktan sonra 3 saniye içinde başka pencereye geç.</span>
+            {testError && <span className="text-danger" role="alert">{testError}</span>}
+          </div>
           <label className="flex flex-col gap-1">
             <span><span className="font-semibold">Takas sonrası teşekkür kalıbı</span><br />
               <span className="text-muted">Takas bitince /w &lt;oyuncu&gt; ile başlayan kopyalanabilir mesaj üretilir. Boş bırakırsan kapalı.</span></span>

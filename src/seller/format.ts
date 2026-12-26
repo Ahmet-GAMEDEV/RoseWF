@@ -17,6 +17,11 @@ export function detail(l: SellLine) {
   return parts.join(" · ");
 }
 
+/** The chat command that invites a buyer. Only ever copied; the player pastes it. */
+export function inviteWhisper(player: string) {
+  return `/invite ${player.trim()}`;
+}
+
 /** The message a buyer expects, as warframe.market itself writes it. */
 export function buyerWhisper(l: SellLine, buyer: { user: string; price: number }) {
   const variant = [l.rank != null ? `rank ${l.rank}` : null, l.subtype].filter(Boolean).join(", ");

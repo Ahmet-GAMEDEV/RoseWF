@@ -71,6 +71,10 @@ pub struct Config {
     pub ducat_thresholds: DucatThresholds,
     /// Closing the window hides it in the system tray and keeps selling.
     pub minimize_to_tray: bool,
+    /// Play a sound for a new offer or a finished trade.
+    pub sound_alerts: bool,
+    /// Flash the taskbar button for a new offer while the window is not focused.
+    pub flash_taskbar: bool,
 }
 
 const THANK_YOU_MAX_CHARS: usize = 200;
@@ -102,6 +106,8 @@ impl Default for Config {
             auto_copy_thank_you: false,
             ducat_thresholds: DucatThresholds::default(),
             minimize_to_tray: false,
+            sound_alerts: true,
+            flash_taskbar: true,
         }
     }
 }

@@ -18,6 +18,8 @@ export interface SellerConfig {
   autoCopyThankYou: boolean;
   ducatThresholds: DucatThresholds;
   minimizeToTray: boolean;
+  soundAlerts: boolean;
+  flashTaskbar: boolean;
 }
 
 /** Least platinum to list a prime part worth up to 25, up to 65 and more ducats. */
@@ -67,6 +69,8 @@ export interface Offer {
   accept: boolean;
   verdict: string;
   reply: string;
+  trendPct?: number | null;
+  trend?: "falling" | "stable" | "rising" | null;
 }
 
 export interface Sale { at: string; player: string; items: string[]; platinum: number; thankYou?: string | null }

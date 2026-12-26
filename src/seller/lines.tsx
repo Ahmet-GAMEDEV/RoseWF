@@ -20,13 +20,16 @@ export function ItemName({ item, onInspect, className = "" }: {
   );
 }
 
-export function TrendBadge({ line }: { line: SellLine }) {
-  if (line.trend === "stable") return null;
+/** For a sell line or an offer; `verbose` spells out the direction. */
+export function TrendBadge({ line, verbose }: {
+  line: { trend?: SellLine["trend"] | null; trendPct?: number | null }; verbose?: boolean;
+}) {
+  if (!line.trend || line.trend === "stable" || line.trendPct == null) return null;
   const rising = line.trend === "rising";
   return (
     <span className={`orokin-badge ${rising ? "text-success" : "text-danger"}`}
       title="Son 7 günün satış fiyatı, 15–90 gün öncesine göre">
-      {rising ? "↗ +" : "↘ "}{Math.round(line.trendPct)}%
+      {rising ? "↗ +" : "↘ "}{Math.round(line.trendPct)}%{verbose && (rising ? " kâr artıyor" : " düşüyor")}
     </span>
   );
 }

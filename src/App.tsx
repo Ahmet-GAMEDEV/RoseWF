@@ -9,6 +9,7 @@ import AnalyticsView from "./seller/AnalyticsView";
 import { opportunityCount } from "./seller/insights";
 import OpportunitiesView from "./seller/OpportunitiesView";
 import SellerView from "./seller/SellerView";
+import ToastStack from "./seller/ToastStack";
 import type { Mode, SellerState } from "./seller/types";
 import type { WfmItem } from "./types/market";
 
@@ -150,6 +151,7 @@ export default function App() {
             refreshKey={refreshKey} autoStatus={state?.mode === "live" && state.config.autoStatus} />
         </div>
       </main>
+      <ToastStack soundAlerts={state?.config.soundAlerts ?? true} />
       {inspected && (
         <ItemMarketPopup
           key={`${inspected.slug}:${inspected.rank ?? ""}:${inspected.subtype ?? ""}`}

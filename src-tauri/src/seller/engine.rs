@@ -202,6 +202,9 @@ pub struct Offer {
     pub verdict: String,
     /// Ready to paste into the game chat.
     pub reply: String,
+    /// The item's one-week price change in percent, if the plan has the item.
+    pub trend_pct: Option<f64>,
+    pub trend: Option<planner::Trend>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -421,6 +424,11 @@ impl Engine {
     /// cannot sell, so it closes rather than linger unseen.
     pub fn should_minimize_to_tray(&self) -> bool {
         self._lock.is_some() && self.lock().store.config.minimize_to_tray
+    }
+
+    /// Whether a new offer should flash the taskbar button.
+    pub fn should_flash_taskbar(&self) -> bool {
+        self.lock().store.config.flash_taskbar
     }
 
     pub fn set_mode(&self, mode: Mode) -> Result<(), String> {
@@ -978,8 +986,9 @@ impl Engine {
         let price = w.price.unwrap_or(0) as u32;
         let mut offer = {
             let inner = self.lock();
-            let (asking, value) = our_price(&item, &inner.store.managed, inner.plan.as_deref());
-            judge_offer(&w.from, &item, price, asking, value, Utc::now())
+            let (asking, line) = our_price(&item, &inner.store.managed, inner.plan.as_deref());
+            let offer = judge_offer(&w.from, &item, price, asking, line.map(|l| l.value), Utc::now());
+            Offer { trend_pct: line.map(|l| l.trend_pct), trend: line.map(|l| l.trend), ..offer }
         };
         self.log("offer", format!("{} → {} için {}p teklif etti. {}", offer.from, offer.item, offer.price, offer.verdict));
         {
@@ -1109,9 +1118,13 @@ fn new_order(line: &SellLine) -> NewOrder {
     }
 }
 
-/// What we ask for the whispered item and what it sells for. An open listing
+/// What we ask for the whispered item, and its line in the plan. An open listing
 /// is what the buyer saw, so it wins over the plan.
-fn our_price(whispered: &str, managed: &HashMap<String, Managed>, plan: Option<&Plan>) -> (Option<u32>, Option<f64>) {
+fn our_price<'a>(
+    whispered: &str,
+    managed: &HashMap<String, Managed>,
+    plan: Option<&'a Plan>,
+) -> (Option<u32>, Option<&'a SellLine>) {
     let mut lines = plan.into_iter().flat_map(|p| p.sell.iter().chain(&p.waiting));
     let open = managed
         .values()
@@ -1125,8 +1138,8 @@ fn our_price(whispered: &str, managed: &HashMap<String, Managed>, plan: Option<&
         // A name without a detail may fit several; always pick the same one.
         .min_by(|a, b| a.key.cmp(&b.key));
     match open {
-        Some(m) => (Some(m.price), lines.find(|l| l.key == m.key).map(|l| l.value)),
-        None => lines.find(|l| is_about(whispered, l)).map_or((None, None), |l| (Some(l.price), Some(l.value))),
+        Some(m) => (Some(m.price), lines.find(|l| l.key == m.key)),
+        None => lines.find(|l| is_about(whispered, l)).map_or((None, None), |l| (Some(l.price), Some(l))),
     }
 }
 
@@ -1176,6 +1189,7 @@ fn judge_offer(from: &str, item: &str, price: u32, asking: Option<u32>, value: O
     Offer {
         id: 0, at: now, from: from.into(), item: item.into(), price,
         listed_price: asking, market_value: value, diff_pct, accept, verdict, reply,
+        trend_pct: None, trend: None,
     }
 }
 

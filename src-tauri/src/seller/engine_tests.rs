@@ -352,6 +352,40 @@ fn a_whisper_is_matched_by_rank_and_subtype() {
     assert!(is_about("Pistol Riven Mod (Veiled)", &riven));
 }
 
+#[test]
+fn an_offer_carries_the_trend_of_its_plan_line() {
+    let rig = Rig::new("offer-trend", "old");
+    let rising = SellLine { trend_pct: 18.5, trend: Trend::Rising, ..line("flow", Some(0), 40, 1) };
+    let falling = SellLine { trend_pct: -14.0, trend: Trend::Falling, ..line("part", None, 20, 1) };
+    {
+        let mut inner = rig.engine.lock();
+        inner.plan = Some(Arc::new(Plan { waiting: vec![falling], ..plan(vec![rising]) }));
+        inner.store.managed.insert("o1".into(), open_listing("flow|0|", "flow", 50));
+    }
+    // Priced from the open listing, with the trend of the line behind it.
+    let open = whisper(&rig, "flow (rank 0)", 50);
+    assert_eq!((open.listed_price, open.trend_pct, open.trend), (Some(50), Some(18.5), Some(Trend::Rising)));
+    let waiting = whisper(&rig, "part", 20);
+    assert_eq!((waiting.trend_pct, waiting.trend), (Some(-14.0), Some(Trend::Falling)));
+    let unknown = whisper(&rig, "other", 20);
+    assert_eq!((unknown.trend_pct, unknown.trend), (None, None));
+}
+
+#[test]
+fn alerts_are_on_by_default_and_for_old_settings_and_can_be_switched_off() {
+    let defaults = Config::default();
+    assert!(defaults.sound_alerts && defaults.flash_taskbar);
+    let old: Config = serde_json::from_str(r#"{ "minPrice": 7 }"#).unwrap();
+    assert!(old.sound_alerts && old.flash_taskbar);
+    let off: Config = serde_json::from_str(r#"{ "soundAlerts": false, "flashTaskbar": false }"#).unwrap();
+    assert!(!off.sound_alerts && !off.flash_taskbar);
+
+    let rig = Rig::new("flash", "old");
+    assert!(rig.engine.should_flash_taskbar());
+    rig.engine.set_config(off.sanitized());
+    assert!(!rig.engine.should_flash_taskbar());
+}
+
 // ── Controls ─────────────────────────────────────────────────────────────────
 
 #[test]
