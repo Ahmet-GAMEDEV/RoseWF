@@ -223,6 +223,65 @@ export type StockpileRow = {
   history: HistoryPoint[];
 };
 
+export type BaroVerdict = "buyProfit" | "buyFair" | "skip" | "untradable";
+
+export type BaroItemRow = {
+  name: string;
+  slug: string | null;
+  ducats: number;
+  credits: number;
+  tradable: boolean;
+  median_price: number | null;
+  daily_volume: number;
+  plat_per_100_ducats: number | null;
+  /** What the ducats of the item cost in platinum. */
+  implied_plat_cost: number | null;
+  net_profit: number | null;
+  owned: number;
+  verdict: BaroVerdict;
+};
+
+export type BaroReport = {
+  active: boolean;
+  location: string;
+  /** ISO 8601. */
+  activation: string | null;
+  expiry: string | null;
+  implied_ducats_per_plat: number | null;
+  items: BaroItemRow[];
+};
+
+/** A prime part as a source of ducats. */
+export type DucanatorRow = {
+  name: string;
+  slug: string;
+  ducats: number;
+  median: number;
+  daily_volume: number;
+  ducats_per_plat: number;
+  plat_per_100_ducats: number;
+  owned: number;
+};
+
+export type SyndicateKind = "augment" | "weaponAugment" | "weapon" | "archwingPart" | "special";
+
+export type SyndicateOfferRow = {
+  name: string;
+  slug: string;
+  kind: SyndicateKind;
+  /** The warframe an augment is for. */
+  warframe: string | null;
+  /** Everyone who sells it; ids as in `SYNDICATES` of helpers.ts. */
+  syndicates: string[];
+  /** Kahl's prices are in Stock. */
+  standing_cost: number;
+  median: number;
+  daily_volume: number;
+  /** 0 for what is not paid in standing. */
+  plat_per_25k: number;
+  liquidity: LiquidityTier;
+};
+
 export type MarketIntelReport = {
   window_days: number;
   sampled_days: number;
@@ -240,6 +299,9 @@ export type MarketIntelReport = {
   relic_advisor: RelicAdvisorRow[];
   set_arbitrage: SetArbitrageRow[];
   stockpile_signals: StockpileRow[];
+  baro: BaroReport | null;
+  ducanator: DucanatorRow[];
+  syndicate_offers: SyndicateOfferRow[];
   notes: string[];
 };
 

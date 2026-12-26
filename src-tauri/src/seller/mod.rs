@@ -9,6 +9,7 @@
 //! * `reconcile` pure diff between the plan and the listings that exist
 //! * `engine`    the loop that ties them together and is the only writer
 //! * `intel`     market research, farm guide and riven prices (read-only)
+//! * `syndicate_data` what syndicates sell for standing, a fixed table
 
 pub mod buyer;
 pub mod catalog;
@@ -20,6 +21,7 @@ pub mod market;
 pub mod planner;
 pub mod reconcile;
 pub mod source;
+mod syndicate_data;
 
 /// Identity of one listing: the same item at another rank or refinement is a
 /// different product with a different price.

@@ -608,6 +608,33 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`76` modül, `412.66 kB` JS / `124.90 kB` gzip)
 
+---
+
+### [Product Director P10 · Kullanıcı Talebi & Öncelik #2] Sendika Standing En Pahalılar + Canlı Baro Ki'Teer & Ducanator (`🏛️ Sendika & Baro`)
+- **Durum:** Tamamlandı
+- **Commit:** `feat(intel): add Syndicate Standing Most Expensive list, live Baro Ki'Teer and Ducanator` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Sendika Statik Kataloğu (`src-tauri/src/seller/syndicate_data.rs`, `mod.rs`):**
+     - 6 Ana Sendika (`Steel Meridian`, `Arbiters of Hexis`, `Cephalon Suda`, `The Perrin Sequence`, `Red Veil`, `New Loka`) + `Cephalon Simaris` + `Kahl (Archon Modları)` için temiz `offers!` makrolu tablo (90+ Warframe Augment, 24 Silah Augment, 18 Sendika Silahı, 29 Archwing Parçası, Simaris & Kahl özel modları).
+     - `slug_key` apostrof/alt-çizgi toleransı (`mesa_s_waltz` = `mesas_waltz`), Kahl'ın `Stock` para birimi için `is_stock_currency: true` bayrağı, bütünlük unit testi ve isteğe bağlı canlı doğrulama testi.
+  2. **Rust Analitik Motoru (`src-tauri/src/seller/intel.rs`):**
+     - `sales_by_slug()`: Yalnız rank 0 mod/arcane fiyatlarını kullanarak yüksek seviyeli satışların standing fiyatını şişirmesini engeller.
+     - `syndicate_offers()`: En pahalı medyan fiyata göre sıralı (Kahl Stock `plat_per_25k = 0.0` ile Standing verimlilik KPI'sını bozmaz).
+     - `ducanator()`: Prime parçaları (setler hariç) `ducats_per_plat` azalan sıralar ve FrameForge envanter sahipliğini ekler.
+     - `parse_void_trader()` + `baro_report()`: `api.warframestat.us/pc/voidTrader` 15 dk önbellekli, tarih tabanlı aktiflik hesabı, `/StoreItems/` yol normalize + envanter sahipliği ve 4 kararlı (`BuyProfit`/`BuyFair`/`Skip`/`Untradable`) Baro kâr değerlendirmesi; ağ hatasında güvenli fallback.
+     - Rust JSON ↔ `src/intel/types.ts` alan adı uyumluluk testi.
+  3. **9. Şablon — "🏛️ Sendika & Baro" (`src/intel/baroSyndicate.tsx`, `types.ts`, `helpers.ts`, `helpers.test.ts`, `MarketIntelView.tsx`):**
+     - Varsayılan alt görünüm **"⚔️ Sendika Standing — En Pahalılar"**: `localStorage` (`ff_my_syndicates`) destekli "Bağlı Sendikalarım" chip seçici, 3 KPI (`En Pahalı`, `En Verimli Plat/25k`, `En Hızlı Satan`), tür/likidite/Türkçe `İ`/`ı` Warframe+mod arama, varsayılan **"En Pahalı (Fiyat)"** sıralaması, Kahl `40 Stock` gösterimi, 50'şerli sayfalama ve tek tık canlı WFM inceleme.
+     - İkinci alt görünüm **"🏛️ Baro Ki'Teer & Ducanator"**: Canlı geri sayımlı Baro durum kartı + envanter kâr tablosu ve 3 KPI'lı Prime Ducanator tablosu.
+- **Supervisor Denetimi:**
+  - Kök dizinde kabuk genişlemesinden kalan 3 boş dosya (`0`, `0.0`, `=`) temizlendi; `syndicate_data.rs`, `intel.rs` ve `baroSyndicate.tsx` incelendi; Linux + Windows çapraz derleme ve tüm testler 0 hata / 0 uyarıyla geçti.
+- **Doğrulama çıktıları:**
+  - `cargo test` → **309 passed, 0 failed** (+8 yeni Rust testi)
+  - `npm test` → **111 passed, 0 failed** (+9 yeni frontend testi; **toplam 420 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`77` modül, `430.30 kB` JS / `129.09 kB` gzip)
+
+
 
 
 

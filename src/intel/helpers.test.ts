@@ -6,9 +6,13 @@ import {
   type RelicFilter, type RelicSort,
   filterSetArbitrage, summarizeSetArbitrage, type SetArbitrageFilter, type SetArbitrageSort,
   filterStockpileSignals, summarizeStockpileSignals, type StockpileFilter, type StockpileSort,
+  filterBaroItems, filterDucanator, filterSyndicateOffers, formatCountdown, parseSyndicates, summarizeDucanator,
+  summarizeSyndicateOffers, SYNDICATES,
+  type DucanatorFilter, type DucanatorSort, type SyndicateFilter, type SyndicateSort,
 } from "./helpers.ts";
 import type {
-  CategoryShare, LiveRivenAuction, ModFarmRow, PrimeFarmRow, RelicAdvisorRow, RivenMarketRow, SetArbitrageRow, StockpileRow,
+  BaroItemRow, CategoryShare, DucanatorRow, LiveRivenAuction, ModFarmRow, PrimeFarmRow, RelicAdvisorRow, RivenMarketRow,
+  SetArbitrageRow, StockpileRow, SyndicateOfferRow,
 } from "./types";
 
 const share = (category: CategoryShare["category"], turnover: number, volume: number): CategoryShare =>
@@ -343,4 +347,138 @@ test("the stockpile summary prefers clear signals", () => {
   assert.equal(summarizeStockpileSignals(STOCK.slice(1)).bestDip?.name, "Arcane Energize");
   assert.deepEqual(summarizeStockpileSignals([]),
     { bestDip: null, vaultedDip: null, bestPeak: null, ownedPeaks: [], ownedPeakValue: 0, ownedRows: 0 });
+});
+
+const offer = (name: string, over: Partial<SyndicateOfferRow>): SyndicateOfferRow => ({
+  name, slug: name, kind: "augment", warframe: null, syndicates: [], standing_cost: 25_000, median: 10, daily_volume: 1,
+  plat_per_25k: 10, liquidity: "low", ...over,
+});
+
+const OFFERS = [
+  offer("Mesa's Waltz", {
+    warframe: "Mesa", syndicates: ["steel_meridian", "cephalon_suda"], median: 20, plat_per_25k: 20, daily_volume: 9, liquidity: "high",
+  }),
+  offer("Infiltrate", { warframe: "Ivara", syndicates: ["new_loka", "perrin_sequence"], median: 15, plat_per_25k: 15, daily_volume: 25, liquidity: "high" }),
+  offer("Rakta Cernos", { kind: "weapon", syndicates: ["red_veil"], standing_cost: 125_000, median: 50, plat_per_25k: 10, daily_volume: 2, liquidity: "medium" }),
+  offer("Archon Vitality", { kind: "special", syndicates: ["kahl"], median: 40, plat_per_25k: 40, daily_volume: 0.25 }),
+];
+const ANY_OFFER: SyndicateFilter = { query: "", syndicates: [], kind: "all", liquidity: "all", sortBy: "price" };
+const offerNames = (over: Partial<SyndicateFilter>) =>
+  filterSyndicateOffers(OFFERS, { ...ANY_OFFER, ...over }).map(r => r.name.split(" ")[0]);
+
+test("syndicate offers match any of the chosen syndicates, none chosen being all", () => {
+  assert.deepEqual(offerNames({}), ["Rakta", "Archon", "Mesa's", "Infiltrate"]);
+  assert.deepEqual(offerNames({ syndicates: ["cephalon_suda"] }), ["Mesa's"]);
+  // Both of its sellers chosen: still one row.
+  assert.deepEqual(offerNames({ syndicates: ["cephalon_suda", "steel_meridian", "red_veil"] }), ["Rakta", "Mesa's"]);
+  assert.deepEqual(offerNames({ syndicates: ["simaris"] }), []);
+});
+
+test("syndicate offers are found by item or warframe name and narrowed by kind and liquidity", () => {
+  assert.deepEqual(offerNames({ query: " İvara " }), ["Infiltrate"]);
+  assert.deepEqual(offerNames({ query: "ıvara" }), ["Infiltrate"]);
+  assert.deepEqual(offerNames({ query: "Mesa" }), ["Mesa's"]);
+  assert.deepEqual(offerNames({ query: "İNFILTRATE" }), ["Infiltrate"]);
+  assert.deepEqual(offerNames({ query: "ivara", syndicates: ["red_veil"] }), []);
+  assert.deepEqual(offerNames({ kind: "weapon" }), ["Rakta"]);
+  assert.deepEqual(offerNames({ liquidity: "high" }), ["Mesa's", "Infiltrate"]);
+  assert.deepEqual(offerNames({ liquidity: "mediumPlus" }), ["Rakta", "Mesa's", "Infiltrate"]);
+});
+
+test("syndicate offers sort four ways without touching the input", () => {
+  const before = OFFERS.map(r => r.name);
+  const expected: Record<SyndicateSort, string[]> = {
+    price: ["Rakta", "Archon", "Mesa's", "Infiltrate"],
+    platPer25k: ["Archon", "Mesa's", "Infiltrate", "Rakta"],
+    // 75, 60, 20 and 14.1.
+    score: ["Infiltrate", "Mesa's", "Archon", "Rakta"],
+    volume: ["Infiltrate", "Mesa's", "Rakta", "Archon"],
+  };
+  for (const [sortBy, names] of Object.entries(expected)) {
+    assert.deepEqual(offerNames({ sortBy: sortBy as SyndicateSort }), names, sortBy);
+  }
+  assert.deepEqual(OFFERS.map(r => r.name), before);
+});
+
+test("the syndicate summary keeps to the chosen syndicates and prefers what sells", () => {
+  const names = (syndicates: string[]) => {
+    const { priciest, efficient, fastest } = summarizeSyndicateOffers(OFFERS, syndicates);
+    return [priciest, efficient, fastest].map(r => r?.name.split(" ")[0]);
+  };
+  // The archon mod yields the most, but hardly sells.
+  assert.deepEqual(names([]), ["Rakta", "Mesa's", "Infiltrate"]);
+  assert.deepEqual(names(["kahl"]), ["Archon", "Archon", "Archon"]);
+  assert.deepEqual(names(["simaris"]), [undefined, undefined, undefined]);
+  // Bought with Kahl's Stock, so it has no yield per standing.
+  const stock = summarizeSyndicateOffers([offer("Archon Flow", { syndicates: ["kahl"], plat_per_25k: 0 })], ["kahl"]);
+  assert.deepEqual([stock.priciest?.name, stock.efficient], ["Archon Flow", null]);
+});
+
+test("remembered syndicates survive only if they are known", () => {
+  assert.equal(SYNDICATES.filter(s => s.group === "main").length, 6);
+  assert.equal(new Set(SYNDICATES.map(s => s.id)).size, 8);
+  assert.deepEqual(parseSyndicates('["red_veil","gone",3,"kahl"]'), ["red_veil", "kahl"]);
+  for (const raw of [null, "", "{", "null", '"red_veil"', "{}"]) assert.deepEqual(parseSyndicates(raw), []);
+});
+
+const ducat = (name: string, over: Partial<DucanatorRow>): DucanatorRow =>
+  ({ name, slug: name, ducats: 45, median: 5, daily_volume: 2, ducats_per_plat: 9, plat_per_100_ducats: 11.1, owned: 0, ...over });
+
+const DUCATS = [
+  ducat("Ivara Prime Systems", { ducats: 100, median: 10, ducats_per_plat: 10, daily_volume: 8 }),
+  ducat("Ash Prime Chassis", { ducats: 65, median: 5, ducats_per_plat: 13, daily_volume: 3, owned: 2 }),
+  ducat("Braton Prime Stock", { ducats: 15, median: 1, ducats_per_plat: 15, daily_volume: 1 }),
+  ducat("Soma Prime Barrel", { ducats: 100, median: 8, ducats_per_plat: 12.5, daily_volume: 5, owned: 1 }),
+];
+const ANY_DUCAT: DucanatorFilter = { query: "", ducats: null, onlyOwned: false, sortBy: "ducatsPerPlat" };
+const ducatNames = (over: Partial<DucanatorFilter>) =>
+  filterDucanator(DUCATS, { ...ANY_DUCAT, ...over }).map(r => r.name.split(" ")[0]);
+
+test("ducanator rows are narrowed by band, inventory and text, and sort four ways", () => {
+  assert.deepEqual(ducatNames({ ducats: 100 }), ["Soma", "Ivara"]);
+  assert.deepEqual(ducatNames({ ducats: 25 }), []);
+  assert.deepEqual(ducatNames({ onlyOwned: true }), ["Ash", "Soma"]);
+  assert.deepEqual(ducatNames({ query: "İVARA" }), ["Ivara"]);
+  assert.deepEqual(ducatNames({ query: "prime", ducats: 100, onlyOwned: true }), ["Soma"]);
+
+  const expected: Record<DucanatorSort, string[]> = {
+    ducatsPerPlat: ["Braton", "Ash", "Soma", "Ivara"],
+    volume: ["Ivara", "Soma", "Ash", "Braton"],
+    price: ["Ivara", "Soma", "Ash", "Braton"],
+    // Equal ducats: the better deal first.
+    ducats: ["Soma", "Ivara", "Ash", "Braton"],
+  };
+  for (const [sortBy, names] of Object.entries(expected)) {
+    assert.deepEqual(ducatNames({ sortBy: sortBy as DucanatorSort }), names, sortBy);
+  }
+  assert.equal(DUCATS[0].name, "Ivara Prime Systems", "the report is not reordered");
+});
+
+test("the ducanator summary prefers liquid parts", () => {
+  const sum = summarizeDucanator(DUCATS);
+  assert.deepEqual([sum.best?.name, sum.liquid, sum.ownedRows], ["Ash Prime Chassis", 3, 2]);
+  assert.equal(summarizeDucanator([DUCATS[2]]).best?.name, "Braton Prime Stock");
+  assert.deepEqual(summarizeDucanator([]), { best: null, liquid: 0, ownedRows: 0 });
+});
+
+test("Baro's items can be limited to tradable and missing ones", () => {
+  const item = (name: string, tradable: boolean, owned: number): BaroItemRow => ({
+    name, slug: null, ducats: 100, credits: 1, tradable, median_price: null, daily_volume: 0, plat_per_100_ducats: null,
+    implied_plat_cost: null, net_profit: null, owned, verdict: "skip",
+  });
+  const rows = [item("A", true, 1), item("B", false, 0), item("C", true, 0)];
+  const names = (tradable: boolean, missing: boolean) => filterBaroItems(rows, tradable, missing).map(r => r.name).join("");
+  assert.deepEqual([names(false, false), names(true, false), names(false, true), names(true, true)], ["ABC", "AC", "BC", "C"]);
+});
+
+test("a countdown shows its two largest units", () => {
+  const now = Date.parse("2026-12-26T12:00:00Z");
+  assert.equal(formatCountdown("2026-12-28T17:30:00Z", now), "2 gün 5 sa");
+  assert.equal(formatCountdown("2026-12-27T12:00:00Z", now), "1 gün 0 sa");
+  assert.equal(formatCountdown("2026-12-26T16:18:59Z", now), "4 sa 18 dk");
+  assert.equal(formatCountdown("2026-12-26T12:12:00Z", now), "12 dk");
+  assert.equal(formatCountdown("2026-12-26T12:00:30Z", now), "1 dk'dan az");
+  for (const iso of [null, "", "bozuk", "2026-12-26T12:00:00Z", "2026-12-25T12:00:00Z"]) {
+    assert.equal(formatCountdown(iso, now), "—");
+  }
 });

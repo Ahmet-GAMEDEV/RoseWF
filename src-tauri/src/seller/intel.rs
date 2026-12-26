@@ -18,6 +18,7 @@ use super::catalog::{lenient, Catalog, MarketItem};
 use super::market::load_market_items;
 use super::planner::prime_recipes;
 use super::source::{load_inventory, load_owned_rivens, Component, GameData, GameItem, OwnedItem, OwnedRiven, RivenStatEntry};
+use super::syndicate_data::{slug_key, SyndicateKind, SYNDICATE_OFFERS};
 use crate::paths;
 use crate::wfm::Wfm;
 
@@ -25,6 +26,7 @@ const HISTORY_KEEP_DAYS: i64 = 35;
 const DROPS_TTL: Duration = Duration::from_secs(24 * 3600);
 const WEEKLY_TTL: Duration = Duration::from_secs(24 * 3600);
 const MIRROR_TTL: Duration = Duration::from_secs(6 * 3600);
+const BARO_TTL: Duration = Duration::from_secs(15 * 60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// This many failures in a row (not counting missing days) and the host is
 /// taken to be down, so that a dead one does not cost a timeout per day.
@@ -64,6 +66,13 @@ const TOP_STOCKPILE: usize = 60;
 const TOP_STOCKPILE_BUYS: usize = 35;
 const STOCKPILE_CATEGORIES: [&str; 5] = ["primeSet", "primePart", "arcane", "mod", "relic"];
 
+// What ducats are worth and whether Baro's items are, see `baro_report`.
+const DUCAT_RATE_PARTS: usize = 10;
+const FALLBACK_DUCATS_PER_PLAT: f64 = 10.0;
+const BARO_MIN_PROFIT: f64 = 5.0;
+/// Of the ducats' value: this much above is a profit, this much below still fair.
+const BARO_MARGIN: f64 = 0.10;
+
 const CATEGORIES: [(&str, &str); 7] = [
     ("arcane", "Arcane"),
     ("primeSet", "Prime Set"),
@@ -99,6 +108,12 @@ pub struct MarketIntelReport {
     pub set_arbitrage: Vec<SetArbitrageRow>,
     /// Items far from their usual price: dips first, then peaks and rises.
     pub stockpile_signals: Vec<StockpileRow>,
+    /// `None` when his schedule could not be read.
+    pub baro: Option<BaroReport>,
+    /// Every priced prime part, most ducats per platinum first.
+    pub ducanator: Vec<DucanatorRow>,
+    /// Every priced item syndicates sell, most expensive first.
+    pub syndicate_offers: Vec<SyndicateOfferRow>,
     /// What is missing or out of date, for the user.
     pub notes: Vec<String>,
 }
@@ -352,6 +367,78 @@ pub struct StockpileRow {
     pub owned: u32,
     /// Oldest first.
     pub history: Vec<HistoryPoint>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BaroVerdict {
+    BuyProfit,
+    BuyFair,
+    Skip,
+    Untradable,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BaroItemRow {
+    pub name: String,
+    /// `None` for what warframe.market does not list.
+    pub slug: Option<String>,
+    pub ducats: u32,
+    pub credits: u64,
+    pub tradable: bool,
+    /// Of the unranked item, as is the volume.
+    pub median_price: Option<f64>,
+    pub daily_volume: f64,
+    pub plat_per_100_ducats: Option<f64>,
+    /// What the ducats of the item cost in platinum.
+    pub implied_plat_cost: Option<f64>,
+    pub net_profit: Option<f64>,
+    /// Copies in the inventory, leveled ones too.
+    pub owned: u32,
+    pub verdict: BaroVerdict,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BaroReport {
+    pub active: bool,
+    pub location: String,
+    pub activation: Option<DateTime<Utc>>,
+    pub expiry: Option<DateTime<Utc>>,
+    pub implied_ducats_per_plat: Option<f64>,
+    /// Most profitable first; empty while he is away.
+    pub items: Vec<BaroItemRow>,
+}
+
+/// A prime part as a source of ducats.
+#[derive(Clone, Debug, Serialize)]
+pub struct DucanatorRow {
+    pub name: String,
+    pub slug: String,
+    pub ducats: u32,
+    pub median: f64,
+    pub daily_volume: f64,
+    pub ducats_per_plat: f64,
+    pub plat_per_100_ducats: f64,
+    pub owned: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SyndicateOfferRow {
+    pub name: String,
+    pub slug: String,
+    pub kind: SyndicateKind,
+    /// The warframe an augment is for.
+    pub warframe: Option<&'static str>,
+    /// Everyone who sells it.
+    pub syndicates: &'static [&'static str],
+    /// Kahl's prices are in Stock.
+    pub standing_cost: u32,
+    pub median: f64,
+    pub daily_volume: f64,
+    /// 0 for what is not paid in standing.
+    pub plat_per_25k: f64,
+    /// "high", "medium" or "low".
+    pub liquidity: &'static str,
 }
 
 // ─── Price aggregation ────────────────────────────────────────────────────────
@@ -1564,6 +1651,277 @@ fn stockpile_signals(input: &Inputs, all: &[MarketMover]) -> Vec<StockpileRow> {
     buys
 }
 
+// ─── Standing and ducats ──────────────────────────────────────────────────────
+
+/// Price and daily sales of an item in the form it is bought in.
+#[derive(Clone, Copy)]
+struct Sales {
+    price: f64,
+    daily: f64,
+}
+
+/// Market slug → sales. A mod of which only ranked copies sold is left out: their
+/// price says nothing about the unranked one.
+fn sales_by_slug(input: &Inputs) -> HashMap<&str, Sales> {
+    let days = f64::from(input.sampled_days.max(1));
+    input
+        .aggregates
+        .iter()
+        .filter_map(|(name, sum)| {
+            let item = input.catalog.by_name(name)?;
+            let ranked = (item.has_tag("mod") || item.has_tag("arcane_enhancement")) && !item.has_subtypes;
+            let (price, volume) = match sum.base_price() {
+                Some(price) => (price, sum.base_volume),
+                None if ranked => return None,
+                None => (sum.price(), sum.volume),
+            };
+            (price.is_finite() && price > 0.0).then(|| (item.slug.as_str(), Sales { price, daily: volume / days }))
+        })
+        .collect()
+}
+
+/// What each syndicate item sells for, most expensive first.
+fn syndicate_offers(catalog: &Catalog, sales: &HashMap<&str, Sales>) -> Vec<SyndicateOfferRow> {
+    let by_key: HashMap<String, &MarketItem> = catalog.items().iter().map(|i| (slug_key(&i.slug), i)).collect();
+    let mut rows: Vec<SyndicateOfferRow> = SYNDICATE_OFFERS
+        .iter()
+        .filter_map(|offer| {
+            let item = by_key.get(&slug_key(offer.slug))?;
+            let sold = sales.get(item.slug.as_str())?;
+            Some(SyndicateOfferRow {
+                name: item.name.clone(),
+                slug: item.slug.clone(),
+                kind: offer.kind,
+                warframe: offer.warframe,
+                syndicates: offer.syndicates,
+                standing_cost: offer.standing_cost,
+                median: sold.price,
+                daily_volume: sold.daily,
+                plat_per_25k: if offer.is_stock_currency {
+                    0.0
+                } else {
+                    sold.price * 25_000.0 / f64::from(offer.standing_cost)
+                },
+                liquidity: liquidity(sold.daily),
+            })
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.median
+            .total_cmp(&a.median)
+            .then_with(|| b.daily_volume.total_cmp(&a.daily_volume))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    rows
+}
+
+/// The prime parts Baro's kiosk takes, most ducats per platinum first.
+fn ducanator(catalog: &Catalog, sales: &HashMap<&str, Sales>, owned: &HashMap<String, u32>) -> Vec<DucanatorRow> {
+    let mut rows: Vec<DucanatorRow> = catalog
+        .items()
+        .iter()
+        // A set trades as its parts; the kiosk does not know it.
+        .filter(|i| i.has_tag("prime") && !i.has_tag("set"))
+        .filter_map(|item| {
+            let ducats = item.ducats.filter(|d| *d > 0)?;
+            let sold = sales.get(item.slug.as_str())?;
+            Some(DucanatorRow {
+                name: item.name.clone(),
+                slug: item.slug.clone(),
+                ducats,
+                median: sold.price,
+                daily_volume: sold.daily,
+                ducats_per_plat: f64::from(ducats) / sold.price,
+                plat_per_100_ducats: sold.price * 100.0 / f64::from(ducats),
+                owned: owned.get(&item.slug).copied().unwrap_or(0),
+            })
+        })
+        .collect();
+    rows.sort_by(|a, b| b.ducats_per_plat.total_cmp(&a.ducats_per_plat).then_with(|| a.name.cmp(&b.name)));
+    rows
+}
+
+/// Baro Ki'Teer's schedule and stock.
+#[derive(Clone, Debug, Default)]
+pub struct VoidTrader {
+    /// As of the download, which the dates outlast.
+    active: Option<bool>,
+    location: String,
+    activation: Option<DateTime<Utc>>,
+    expiry: Option<DateTime<Utc>>,
+    items: Vec<TraderItem>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct TraderItem {
+    /// The game's path, as in the inventory; may be empty.
+    unique_name: String,
+    name: String,
+    ducats: u32,
+    credits: u64,
+    owned: u32,
+}
+
+/// A field or an item of an unexpected form is skipped, but an answer that says
+/// nothing about his visit is an error.
+fn parse_void_trader(bytes: &[u8]) -> Result<VoidTrader, String> {
+    #[derive(Deserialize)]
+    struct Raw {
+        #[serde(default, deserialize_with = "lenient")]
+        active: Option<bool>,
+        #[serde(default, deserialize_with = "lenient")]
+        location: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        activation: Option<DateTime<Utc>>,
+        #[serde(default, deserialize_with = "lenient")]
+        expiry: Option<DateTime<Utc>>,
+        #[serde(default, deserialize_with = "lenient")]
+        inventory: Option<Vec<serde_json::Value>>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawItem {
+        #[serde(default, deserialize_with = "lenient")]
+        unique_name: Option<String>,
+        item: String,
+        #[serde(default, deserialize_with = "lenient")]
+        ducats: Option<u32>,
+        #[serde(default, deserialize_with = "lenient")]
+        credits: Option<u64>,
+    }
+    let raw: Raw = parse_json(bytes)?;
+    if raw.active.is_none() && (raw.activation.is_none() || raw.expiry.is_none()) {
+        return Err("ziyaret bilgisi yok".into());
+    }
+    let mut seen = HashSet::new();
+    let items = raw
+        .inventory
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<RawItem>(v).ok())
+        .filter(|i| !i.item.trim().is_empty() && seen.insert(i.item.clone()))
+        .map(|i| TraderItem {
+            // Shops name an item by its path under /StoreItems/.
+            unique_name: i.unique_name.unwrap_or_default().replacen("/StoreItems/", "/", 1),
+            name: i.item.trim().to_string(),
+            ducats: i.ducats.unwrap_or(0),
+            credits: i.credits.unwrap_or(0),
+            owned: 0,
+        })
+        .collect();
+    Ok(VoidTrader {
+        active: raw.active,
+        location: raw.location.unwrap_or_default(),
+        activation: raw.activation,
+        expiry: raw.expiry,
+        items,
+    })
+}
+
+/// Notes how many copies of Baro's items the inventory holds, by path or by name.
+/// Leveled weapons and ranked mods count: the question is whether to buy one.
+fn count_owned(trader: &mut VoidTrader, inventory: &HashMap<String, OwnedItem>, game: &HashMap<String, GameItem>) {
+    if trader.items.is_empty() {
+        return;
+    }
+    let mut by_name: HashMap<String, u32> = HashMap::new();
+    let amount = |item: &OwnedItem| u32::try_from(item.amount.max(0)).unwrap_or(u32::MAX);
+    for (unique_name, item) in inventory.iter().filter(|(_, i)| i.amount > 0) {
+        let name = match game.get(unique_name) {
+            Some(g) if item.name.is_empty() => &g.name,
+            _ => &item.name,
+        };
+        if !name.is_empty() {
+            let count = by_name.entry(name.trim().to_lowercase()).or_default();
+            *count = count.saturating_add(amount(item));
+        }
+    }
+    for item in &mut trader.items {
+        let by_path = inventory.get(&item.unique_name).map_or(0, amount);
+        item.owned = by_path.max(by_name.get(&item.name.to_lowercase()).copied().unwrap_or(0));
+    }
+}
+
+/// How many ducats a platinum buys: the median of the best parts that sell daily.
+fn ducats_per_plat(ducanator: &[DucanatorRow]) -> f64 {
+    let mut best: Vec<f64> = ducanator
+        .iter()
+        .filter(|r| r.daily_volume >= LIQUID_MEDIUM_PER_DAY)
+        .map(|r| r.ducats_per_plat)
+        .take(DUCAT_RATE_PARTS)
+        .collect();
+    if best.is_empty() {
+        return FALLBACK_DUCATS_PER_PLAT;
+    }
+    best.sort_by(f64::total_cmp);
+    percentile(&best, 0.5)
+}
+
+fn baro_verdict(net_profit: f64, cost: f64) -> BaroVerdict {
+    if net_profit >= BARO_MIN_PROFIT && net_profit >= cost * BARO_MARGIN {
+        BaroVerdict::BuyProfit
+    } else if net_profit >= -cost * BARO_MARGIN {
+        BaroVerdict::BuyFair
+    } else {
+        BaroVerdict::Skip
+    }
+}
+
+/// Whether Baro is here at `now` and what his items are worth against their ducats.
+fn baro_report(
+    trader: &VoidTrader,
+    now: DateTime<Utc>,
+    catalog: &Catalog,
+    sales: &HashMap<&str, Sales>,
+    ducanator: &[DucanatorRow],
+) -> BaroReport {
+    // The dates decide: the flag may be from before he came or left.
+    let active = match (trader.activation, trader.expiry) {
+        (Some(from), Some(to)) => from <= now && now < to,
+        _ => trader.active.unwrap_or(false),
+    };
+    let rate = ducats_per_plat(ducanator);
+    let row = |item: &TraderItem| {
+        let market = catalog.by_ref(&item.unique_name).or_else(|| catalog.resolve_trade_name(&item.name).map(|(m, _)| m));
+        let sold = market.and_then(|m| sales.get(m.slug.as_str()));
+        let cost = f64::from(item.ducats) / rate;
+        let net_profit = sold.map(|s| s.price - cost);
+        BaroItemRow {
+            name: item.name.clone(),
+            slug: market.map(|m| m.slug.clone()),
+            ducats: item.ducats,
+            credits: item.credits,
+            tradable: market.is_some(),
+            median_price: sold.map(|s| s.price),
+            daily_volume: sold.map_or(0.0, |s| s.daily),
+            plat_per_100_ducats: sold.filter(|_| item.ducats > 0).map(|s| s.price * 100.0 / f64::from(item.ducats)),
+            implied_plat_cost: market.map(|_| cost),
+            net_profit,
+            owned: item.owned,
+            verdict: match net_profit {
+                _ if market.is_none() => BaroVerdict::Untradable,
+                Some(profit) => baro_verdict(profit, cost),
+                None => BaroVerdict::Skip,
+            },
+        }
+    };
+    let mut items: Vec<BaroItemRow> = if active { trader.items.iter().map(row).collect() } else { Vec::new() };
+    // Unpriced ones after all others, untradable ones last.
+    let rank = |r: &BaroItemRow| (r.tradable, r.net_profit.unwrap_or(f64::NEG_INFINITY));
+    items.sort_by(|a, b| {
+        let ((a_trades, a_profit), (b_trades, b_profit)) = (rank(a), rank(b));
+        b_trades.cmp(&a_trades).then_with(|| b_profit.total_cmp(&a_profit)).then_with(|| a.name.cmp(&b.name))
+    });
+    BaroReport {
+        active,
+        location: trader.location.clone(),
+        activation: trader.activation,
+        expiry: trader.expiry,
+        implied_ducats_per_plat: Some(rate),
+        items,
+    }
+}
+
 // ─── Rivens ───────────────────────────────────────────────────────────────────
 
 /// One line of DE's weekly riven trade statistics.
@@ -1819,6 +2177,7 @@ pub struct Inputs {
     pub game_recipes: HashMap<String, Vec<Component>>,
     pub owned_parts: HashMap<String, u32>,
     pub owned_mods: HashMap<String, u32>,
+    pub baro: Option<VoidTrader>,
     pub notes: Vec<String>,
 }
 
@@ -1829,6 +2188,10 @@ pub fn build_report(mut input: Inputs) -> MarketIntelReport {
     let veiled_rivens = veiled_rivens(&input.weekly);
     let set_arbitrage = set_arbitrage(&input, &all);
     let stockpile_signals = stockpile_signals(&input, &all);
+    let sales = sales_by_slug(&input);
+    let ducanator = ducanator(&input.catalog, &sales, &input.owned_parts);
+    let syndicate_offers = syndicate_offers(&input.catalog, &sales);
+    let baro = input.baro.as_ref().map(|t| baro_report(t, Utc::now(), &input.catalog, &sales, &ducanator));
     let my_rivens = value_rivens(std::mem::take(&mut input.owned_rivens), &input.game_items, &riven_market, &veiled_rivens);
     let relic_advisor = relic_advisor(&input.drops, &all, &input.aggregates, scale, &input.catalog, &input.owned_relics);
     MarketIntelReport {
@@ -1848,6 +2211,9 @@ pub fn build_report(mut input: Inputs) -> MarketIntelReport {
         relic_advisor,
         set_arbitrage,
         stockpile_signals,
+        baro,
+        ducanator,
+        syndicate_offers,
         notes: input.notes,
     }
 }
@@ -1859,6 +2225,7 @@ struct Urls {
     mirror: String,
     drops: String,
     weekly: String,
+    baro: String,
 }
 
 impl Default for Urls {
@@ -1868,6 +2235,7 @@ impl Default for Urls {
             mirror: "https://raw.githubusercontent.com/WyrmStudios/FrameForgePricing/main/price_history_latest.json".into(),
             drops: "https://drops.warframestat.us/data".into(),
             weekly: "https://www-static.warframe.com/repos/weeklyRivensPC.json".into(),
+            baro: "https://api.warframestat.us/pc/voidTrader".into(),
         }
     }
 }
@@ -2049,6 +2417,14 @@ fn load_public(wfm: &Wfm, cache: &Path, urls: &Urls, window_days: u32, force: bo
     );
     load!(drops.join("modLocations.json"), url("modLocations.json"), DROPS_TTL, parse_mod_locations, input.drops.mods, "Mod tablosu");
     load!(cache.join("weekly_rivens_pc.json"), urls.weekly, WEEKLY_TTL, parse_weekly, input.weekly, "Haftalık riven verisi");
+    load!(
+        cache.join("void_trader.json"),
+        urls.baro,
+        BARO_TTL,
+        |bytes: &[u8]| parse_void_trader(bytes).map(Some),
+        input.baro,
+        "Baro Ki'Teer bilgisi"
+    );
     input
 }
 
@@ -2090,6 +2466,9 @@ pub(crate) fn load(wfm: &Wfm, window_days: u32, force_refresh: bool) -> Result<M
     input.owned_parts = owned_parts(&inventory, &input.game_items, &input.catalog);
     input.owned_mods = owned_mods(&inventory, &input.game_items, &input.catalog);
     input.owned_relics = owned_relics(&inventory, &input.game_items, &input.catalog);
+    if let Some(trader) = &mut input.baro {
+        count_owned(trader, &inventory, &input.game_items);
+    }
     Ok(build_report(input))
 }
 
@@ -2542,10 +2921,17 @@ mod tests {
     fn without_history_the_stored_mirror_is_used_and_missing_tables_are_noted() {
         // Nothing listens on port 9.
         let down = "http://127.0.0.1:9".to_string();
-        let urls = Urls { history: down.clone(), mirror: down.clone(), drops: down.clone(), weekly: down.clone() };
+        let urls = Urls {
+            history: down.clone(),
+            mirror: down.clone(),
+            drops: down.clone(),
+            weekly: down.clone(),
+            baro: down.clone(),
+        };
         let (cache, wfm) = (scratch("fallback"), Wfm::for_test(down));
         let nothing = load_public(&wfm, &cache, &urls, 7, false, today());
-        assert_eq!((nothing.price_source, nothing.sampled_days, nothing.notes.len()), ("none", 0, 5));
+        assert_eq!((nothing.price_source, nothing.sampled_days, nothing.notes.len()), ("none", 0, 6));
+        assert!(nothing.baro.is_none() && nothing.notes[5].starts_with("Baro Ki'Teer bilgisi alınamadı"), "{:?}", nothing.notes);
 
         std::fs::write(cache.join("price_mirror.json"), r#"{"X":[{"order_type":"closed","median":10,"volume":2}]}"#).unwrap();
         std::fs::write(cache.join("weekly_rivens_pc.json"), r#"[{"itemType":"Rifle Riven Mod","median":9}]"#).unwrap();
@@ -2889,5 +3275,214 @@ mod tests {
         for list in [&rows[..35], &rows[35..]] {
             assert!(list.windows(2).all(|r| r[0].z_score.abs() >= r[1].z_score.abs()));
         }
+    }
+
+    /// Seven days of sales of what syndicates and Baro sell, and of prime parts.
+    fn trade_inputs() -> Inputs {
+        let part = |slug: &str, name: &str, ducats| MarketItem { ducats: Some(ducats), ..item(slug, name, &["prime"]) };
+        let ranked = |median: f64, volume: f64| json!({ "order_type": "closed", "median": median, "volume": volume, "mod_rank": 3 });
+        Inputs {
+            window_days: 7,
+            sampled_days: 7,
+            catalog: Catalog::from_items(vec![
+                // An apostrophe left out, where the table has an underscore.
+                item("mesas_waltz", "Mesa's Waltz", &["mod"]),
+                item("despoil", "Despoil", &["mod"]),
+                item("infiltrate", "Infiltrate", &["mod"]),
+                item("gilded_truth", "Gilded Truth", &["mod"]),
+                item("vaykor_hek", "Vaykor Hek", &[]),
+                item("archon_vitality", "Archon Vitality", &["mod"]),
+                part("ash_prime_systems_blueprint", "Ash Prime Systems Blueprint", 100),
+                part("soma_prime_barrel", "Soma Prime Barrel", 45),
+                part("lex_prime_barrel", "Lex Prime Barrel", 15),
+                part("fang_prime_blade", "Fang Prime Blade", 45),
+                part("bo_prime_ornament", "Bo Prime Ornament", 0),
+                MarketItem { ducats: Some(300), ..item("ash_prime_set", "Ash Prime Set", &["prime", "set"]) },
+                MarketItem { game_ref: "/Lotus/Mods/PrimedFlow".into(), ..item("primed_flow", "Primed Flow", &["mod"]) },
+                item("prisma_grinlok", "Prisma Grinlok", &[]),
+                item("primed_chamber", "Primed Chamber", &["mod"]),
+                item("primed_ravage", "Primed Ravage", &["mod"]),
+            ]),
+            aggregates: day(json!({
+                "Mesa's Waltz": [closed(20.0, 70.0), ranked(60.0, 700.0)],
+                "Despoil": [closed(20.0, 7.0)],
+                // Never sold unranked.
+                "Infiltrate": [ranked(90.0, 7.0)],
+                "Vaykor Hek": [closed(50.0, 14.0)],
+                "Archon Vitality": [closed(40.0, 7.0)],
+                "Ash Prime Systems Blueprint": [closed(20.0, 14.0)],
+                "Soma Prime Barrel": [closed(3.0, 70.0)],
+                // The best deal, but hardly sold.
+                "Lex Prime Barrel": [closed(0.5, 7.0)],
+                "Bo Prime Ornament": [closed(5.0, 70.0)],
+                "Ash Prime Set": [closed(10.0, 70.0)],
+                "Primed Flow": [closed(60.0, 70.0), ranked(200.0, 7.0)],
+                "Prisma Grinlok": [closed(19.0, 7.0)],
+                "Primed Ravage": [closed(10.0, 7.0)],
+            })),
+            owned_parts: HashMap::from([("soma_prime_barrel".to_string(), 4)]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn syndicate_offers_are_most_expensive_first() {
+        let rows = build_report(trade_inputs()).syndicate_offers;
+        // Gilded Truth never sold; of the two at 20p Mesa's sells more.
+        let got: Vec<(&str, f64, f64)> = rows.iter().map(|r| (r.slug.as_str(), r.median, r.plat_per_25k)).collect();
+        assert_eq!(
+            got,
+            [("vaykor_hek", 50.0, 10.0), ("archon_vitality", 40.0, 0.0), ("mesas_waltz", 20.0, 20.0), ("despoil", 20.0, 20.0)]
+        );
+        let (hek, archon, waltz) = (&rows[0], &rows[1], &rows[2]);
+        assert_eq!((hek.standing_cost, hek.liquidity, hek.warframe), (125_000, "medium", None));
+        assert_eq!((archon.standing_cost, archon.syndicates), (40, &["kahl"][..]));
+        // Ranked copies count neither for the price nor for the volume.
+        assert_eq!((waltz.daily_volume, waltz.liquidity, waltz.warframe), (10.0, "high", Some("Mesa")));
+        assert_eq!(waltz.syndicates.len(), 2);
+    }
+
+    #[test]
+    fn the_ducanator_weighs_ducats_against_the_price() {
+        let rows = build_report(trade_inputs()).ducanator;
+        // Neither the set, nor a part without ducats or without a price.
+        let got: Vec<(&str, f64)> = rows.iter().map(|r| (r.name.as_str(), r.ducats_per_plat)).collect();
+        assert_eq!(got, [("Lex Prime Barrel", 30.0), ("Soma Prime Barrel", 15.0), ("Ash Prime Systems Blueprint", 5.0)]);
+        assert_eq!((rows[2].plat_per_100_ducats, rows[2].daily_volume, rows[2].owned), (20.0, 2.0, 0));
+        assert_eq!(rows[1].owned, 4);
+        // The median of the two that sell daily.
+        assert_eq!(ducats_per_plat(&rows), 10.0);
+        assert_eq!(ducats_per_plat(&rows[..1]), FALLBACK_DUCATS_PER_PLAT);
+    }
+
+    fn trader() -> VoidTrader {
+        let answer = json!({
+            "activation": "2026-12-25T14:00:00.000Z", "expiry": "2026-12-27T14:00:00.000Z", "active": false,
+            "location": "Strata Relay (Earth)", "character": "Baro Ki'Teer",
+            "inventory": [
+                { "uniqueName": "/Lotus/StoreItems/Mods/PrimedFlow", "item": "Primed Flow (x)", "ducats": 350, "credits": 110_000 },
+                { "item": "Prisma Grinlok", "ducats": 200, "credits": 5 },
+                { "item": "Primed Ravage", "ducats": 300, "credits": "?" },
+                { "item": "Primed Chamber", "ducats": 100 },
+                { "item": "Sands of Inaros", "ducats": 100, "credits": 25_000 },
+                { "item": 5 }, null, "junk",
+            ],
+        });
+        parse_void_trader(answer.to_string().as_bytes()).unwrap()
+    }
+
+    fn baro_at(trader: &VoidTrader, now: &str) -> BaroReport {
+        let input = trade_inputs();
+        let sales = sales_by_slug(&input);
+        let parts = ducanator(&input.catalog, &sales, &input.owned_parts);
+        baro_report(trader, now.parse().unwrap(), &input.catalog, &sales, &parts)
+    }
+
+    #[test]
+    fn baros_items_are_weighed_against_their_ducats() {
+        let mut trader = trader();
+        let owned = |name: &str, amount| OwnedItem { name: name.into(), amount, ..Default::default() };
+        let inventory = HashMap::from([
+            ("/Lotus/Mods/PrimedFlow".to_string(), owned("Primed Flow", 2)),
+            ("/Lotus/Grinlok".to_string(), OwnedItem { mastery_rank: Some(30), ..owned("PRISMA Grinlok", 1) }),
+            ("/Lotus/Sands".to_string(), owned("Sands of Inaros", 0)),
+        ]);
+        count_owned(&mut trader, &inventory, &HashMap::new());
+
+        // The flag is out of date; the dates say that he is here.
+        let baro = baro_at(&trader, "2026-12-26T12:00:00Z");
+        assert!(baro.active && baro.location == "Strata Relay (Earth)");
+        assert_eq!(baro.implied_ducats_per_plat, Some(10.0));
+        let got: Vec<(&str, BaroVerdict, Option<f64>, u32)> =
+            baro.items.iter().map(|r| (r.name.as_str(), r.verdict, r.net_profit, r.owned)).collect();
+        assert_eq!(
+            got,
+            [
+                ("Primed Flow (x)", BaroVerdict::BuyProfit, Some(25.0), 2),
+                ("Prisma Grinlok", BaroVerdict::BuyFair, Some(-1.0), 1),
+                ("Primed Ravage", BaroVerdict::Skip, Some(-20.0), 0),
+                // Listed, but never sold.
+                ("Primed Chamber", BaroVerdict::Skip, None, 0),
+                ("Sands of Inaros", BaroVerdict::Untradable, None, 0),
+            ]
+        );
+        let flow = &baro.items[0];
+        assert_eq!((flow.slug.as_deref(), flow.median_price, flow.daily_volume), (Some("primed_flow"), Some(60.0), 10.0));
+        assert_eq!((flow.implied_plat_cost, flow.credits), (Some(35.0), 110_000));
+        assert!((flow.plat_per_100_ducats.unwrap() - 6000.0 / 350.0).abs() < 1e-9);
+        let sands = &baro.items[4];
+        assert!(!sands.tradable && sands.slug.is_none() && sands.implied_plat_cost.is_none());
+    }
+
+    #[test]
+    fn a_verdict_needs_a_clear_profit() {
+        let verdicts = [(5.0, 10.0), (4.9, 10.0), (9.0, 100.0), (10.0, 100.0), (-10.0, 100.0), (-10.1, 100.0)];
+        use BaroVerdict::{BuyFair, BuyProfit, Skip};
+        assert_eq!(verdicts.map(|(net, cost)| baro_verdict(net, cost)), [BuyProfit, BuyFair, BuyFair, BuyProfit, BuyFair, Skip]);
+    }
+
+    #[test]
+    fn an_absent_baro_has_a_schedule_but_no_items() {
+        for now in ["2026-12-25T13:59:59Z", "2026-12-27T14:00:00Z"] {
+            let baro = baro_at(&trader(), now);
+            assert!(!baro.active && baro.items.is_empty(), "{now}");
+            assert_eq!(baro.activation, Some("2026-12-25T14:00:00Z".parse().unwrap()));
+        }
+        // Without dates the flag decides.
+        let flagged = parse_void_trader(br#"{"active":true,"inventory":[{"item":"Primed Flow"}]}"#).unwrap();
+        assert_eq!(baro_at(&flagged, "2026-12-26T12:00:00Z").items.len(), 1);
+    }
+
+    #[test]
+    fn an_unusable_baro_answer_is_an_error_and_is_not_stored() {
+        for text in ["", "<html>", "[", "[]", "null", "{}", r#"{"error":"x"}"#, r#"{"activation":"soon","expiry":5}"#] {
+            assert!(parse_void_trader(text.as_bytes()).is_err(), "{text:?}");
+        }
+        let (base, server) = crate::wfm::tests::answer_in_order(vec![(200, r#"{"error":"x"}"#)]);
+        let (dir, wfm) = (scratch("baro"), Wfm::for_test(base.clone()));
+        let path = dir.join("void_trader.json");
+        assert!(cached(&wfm, &path, &base, BARO_TTL, false, parse_void_trader).is_err());
+        assert!(!path.exists());
+        server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The field names of `type name = { … }` in the frontend's types.ts.
+    fn ts_fields(name: &str) -> Vec<String> {
+        let types = include_str!("../../../src/intel/types.ts").replace("\r\n", "\n");
+        let start = types.find(&format!("export type {name} = {{\n")).unwrap_or_else(|| panic!("{name} is missing"));
+        let body = types[start..].split("\n};").next().unwrap();
+        let mut fields: Vec<String> = body
+            .lines()
+            .skip(1)
+            .filter(|l| !l.trim_start().starts_with(['/', '*']))
+            .filter_map(|l| l.trim().split_once(':').map(|(field, _)| field.to_string()))
+            .collect();
+        fields.sort();
+        fields
+    }
+
+    #[test]
+    fn the_new_rows_have_the_fields_the_frontend_expects() {
+        let mut input = trade_inputs();
+        input.baro = Some(VoidTrader { active: Some(true), activation: None, ..trader() });
+        let report = serde_json::to_value(build_report(input)).unwrap();
+        let baro = &report["baro"];
+        for (name, value) in [
+            ("MarketIntelReport", &report),
+            ("BaroReport", baro),
+            ("BaroItemRow", &baro["items"][0]),
+            ("DucanatorRow", &report["ducanator"][0]),
+            ("SyndicateOfferRow", &report["syndicate_offers"][0]),
+        ] {
+            let mut fields: Vec<String> = value.as_object().unwrap_or_else(|| panic!("{name}: {value}")).keys().cloned().collect();
+            fields.sort();
+            assert_eq!(fields, ts_fields(name), "{name}");
+        }
+        assert_eq!(baro["items"][0]["verdict"], "buyProfit");
+        assert_eq!(baro["expiry"], "2026-12-27T14:00:00Z");
+        use SyndicateKind::{ArchwingPart, Augment, Special, Weapon, WeaponAugment};
+        let kinds = json!([Augment, WeaponAugment, Weapon, ArchwingPart, Special]);
+        assert_eq!(kinds, json!(["augment", "weaponAugment", "weapon", "archwingPart", "special"]));
     }
 }

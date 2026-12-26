@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Empty, Panel } from "../seller/cards";
 import type { InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
+import { BaroSyndicate } from "./baroSyndicate";
 import { buildDonutSlices, CATEGORY_COLORS, formatCompact, formatPlat, type Metric } from "./helpers";
 import { RelicAdvisor } from "./relicAdvisor";
 import { SetArbitrage } from "./setArbitrage";
@@ -10,7 +11,7 @@ import { StockpileAdvisor } from "./stockpileAdvisor";
 import { Leaders, ModFarms, MyRivens, PrimeFarms, RivenMarket } from "./templates";
 import type { CategoryShare, IntelCategory, MarketIntelReport } from "./types";
 
-type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics" | "sets" | "stockpile";
+type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics" | "sets" | "stockpile" | "baro";
 type WindowDays = 7 | 30;
 
 const TEMPLATES: [Template, string][] = [
@@ -22,6 +23,7 @@ const TEMPLATES: [Template, string][] = [
   ["relics", "🔮 Relic Danışmanı"],
   ["sets", "⚖️ Set vs Parça"],
   ["stockpile", "📈 Stokla & Grafikler"],
+  ["baro", "🏛️ Sendika & Baro"],
 ];
 
 function Segments<T extends string | number>({ value, onChange, label, options }: {
@@ -178,6 +180,7 @@ function MarketIntelView({ onInspect }: { onInspect: (item: InspectedItem) => vo
           {template === "relics" && <RelicAdvisor report={report} onInspect={onInspect} />}
           {template === "sets" && <SetArbitrage report={report} onInspect={onInspect} />}
           {template === "stockpile" && <StockpileAdvisor report={report} onInspect={onInspect} />}
+          {template === "baro" && <BaroSyndicate report={report} onInspect={onInspect} />}
         </>
       )}
     </div>
