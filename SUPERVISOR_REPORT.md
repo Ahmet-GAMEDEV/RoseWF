@@ -434,3 +434,27 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `npm run build` → başarılı (`64` modül, `345.63 kB` JS / `106.07 kB` gzip)
   - `cargo build --release` (`lto = true`, `strip = true`, `opt-level = "s"`) → başarılı (`frameforge-trader`: **8.4 MB**, `plan`: **1.1 MB**)
 
+---
+
+### [Product Director P1] Relic EV, Arıtma ROI & "Aç mı, Sat mı?" Danışmanı (`Relic Advisor`)
+- **Durum:** Tamamlandı · **Product Director Üst Denetimi: `KARAR: ONAYLANDI`**
+- **Commit:** `feat(intel): add Relic EV, refinement ROI, and open-vs-sell advisor template` (bu raporla birlikte push'landı)
+- **Kaynak / İlham:** `product-director` subagent araştırması — `r/wartrade` (2026 relic değerlendirme/arıtma talebi), `Izuulo/Warframe-Item-Tracker`, `eduair94/warframe`, `WFHelper/WFHelper`.
+- **Ne yapıldı:**
+  1. **Rust Analitik Motoru (`src-tauri/src/seller/intel.rs`):**
+     - `ItemAgg` içine `radiant_volume` / `radiant_turnover` ve `base_price()` / `radiant_price()` eklenerek kapalı `Intact` ve `Radiant` relic fiyatları ayrı takip ediliyor.
+     - `squad_ev(entries, squad_size)`: ödülleri değere göre sıralayıp kesin CDF farkıyla $\sum v_i (F_i^n - F_{i-1}^n)$ hesaplıyor; `Forma Blueprint` ve fiyatsız ödüller `0.0` ile dağılımda korunuyor (`debug_assert!` invaryantlı).
+     - `owned_relics()`: FrameForge `inventory_state_cache.json` önbelleğinden salt-okunur olarak tüm relic adetlerini (`intact`, `exceptional`, `flawless`, `radiant`, `total`) çıkarıyor; `GameData::load` yalnızca `owned_rivens` doluysa veya isimsiz `/Projections/` relic'i varsa yükleniyor.
+     - `relic_advisor()` & `relic_verdict()`: `drops.relics` + `drops.missions` (`Requiem` hariç vaulted tespiti) + `aggregates` birleştirilip 5 deterministik karar (`radshare`, `sellSealed`, `openIntact`, `ducatFodder`, `noData`) ve sayısal Türkçe gerekçe üretiyor; `reward_rarity` DE etiket tutarsızlığını Intact olasılığından (`>=20%` Common, `>=5%` Uncommon, `<5%` Rare) düzeltiyor.
+  2. **Frontend 6. Şablon (`src/intel/relicAdvisor.tsx`, `types.ts`, `helpers.ts`, `templates.tsx`, `MarketIntelView.tsx`):**
+     - **"🔮 Relic Danışmanı"**: 4 KPI kartı (Envanter Relic, Kapalı Satış Değeri, 4'lü Radshare Potansiyeli, En İyi Arıtma ROI — tamamı Radiant olanlar hariç), Envanterimdekiler/Tüm Relicler + Era + Vaulted + Karar + Türkçe `fold()` arama (relic & Prime parça) + 7 sıralama, `content-visibility: auto` destekli ARIA grid tablosu, 50'şerli sayfalama ve 6 ödüllü genişletilebilir panel (her parça + kapalı Intact/Radiant relic için tek tık canlı WFM `onInspect`).
+- **Nasıl yapıldı:** Sıfır yeni crate, sıfır yeni npm paketi ve sıfır yeni HTTP isteği ile mevcut önbellekler yeniden kullanıldı.
+- **Supervisor & Product Director Denetimi:** Antigravity denetiminde negatif trace kazancında `+-2.5p` format hatası (`{:+.1}p`), `-0p` gösterimi ve `LAZY` boşluğu düzeltilip yeniden doğrulandı; ardından `product-director` subagent'ı tüm diff'leri ve testleri bağımsız inceleyerek **`KARAR: ONAYLANDI`** verdi.
+- **Değişen dosyalar:** `src-tauri/src/seller/intel.rs`, `src/intel/types.ts`, `src/intel/helpers.ts`, `src/intel/helpers.test.ts`, `src/intel/relicAdvisor.tsx` (yeni), `src/intel/templates.tsx`, `src/intel/MarketIntelView.tsx`
+- **Doğrulama çıktıları:**
+  - `npm test` → **56 passed, 0 failed** (+3 yeni frontend testi)
+  - `cargo test` → **228 passed, 0 failed** (+4 yeni Rust testi; **toplam 284 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`65` modül, `355.87 kB` JS / `108.88 kB` gzip)
+
+

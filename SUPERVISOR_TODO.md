@@ -83,3 +83,17 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 - [x] **A16. "Piyasa Rehberi & Şablonlar" Arayüzü + Riven Fiyatlandırıcı + Optimizasyon & Tam Çapraz Doğrulama (`src/intel/`, `src/App.tsx`):**
   - *Tamamlandı:* Tembel yüklenen 5. sekme **"Piyasa Rehberi"**, 7 Gün / 1 Ay seçici, kategori pazar payı SVG Donut + yatay bar grafiği (Ciro % / Hacim %), 5 hazır kâr şablonu (`Liderler`, `Prime & Relic Farm`, `Mod Farm`, `Canlı Riven Piyasası` + on-demand `Canlı WFM` ilanları, `Envanterimdeki Rivenler + Manuel Fiyat Hesaplayıcı`), `content-visibility:auto` + 50'şerli sayfalama optimizasyonu eklendi; 277 test (224 Rust + 53 frontend), Linux + Windows (`x86_64-pc-windows-gnu`) clippy (0 uyarı) ve `[profile.release]` (`8.4 MB` GUI / `1.1 MB` CLI) doğrulandı.
 
+---
+
+## Product Director Subagent Yol Haritası (Araştırma → Uygulama → Üst Denetim)
+
+- [x] **P1. Relic EV, Arıtma ROI & "Aç mı, Sat mı?" Danışmanı (`src-tauri/src/seller/intel.rs`, `src/intel/relicAdvisor.tsx`):**
+  - *Tamamlandı & Product Director Onaylı:* Kesin `E[max(X1..X4)]` CDF formülüyle Solo Intact/Radiant + 4'lü Intshare/Radshare EV, Arıtma ROI (`+p/100 trace`), kapalı Intact/Radiant piyasa fiyatı, 5 kararlı şeffaf karar motoru, FrameForge envanterinden salt-okunur relic sayımı, 6. şablon **"🔮 Relic Danışmanı"** (KPI kartları, 7 sıralama, 50'şerli ARIA grid + açılır 6 ödül kırılımı + tek tık canlı WFM) eklendi; 284 test (228 Rust + 56 frontend), Linux & Windows clippy 0 uyarı.
+- [ ] **P2. Prime Set Bozdurma vs Birleştirme & Likidite Analizi (`Set vs. Parts`):**
+  - *Product Director Brifi #2:* Kesin/fallback tarif üzerinden tüm Prime Set'ler için Set vs Parça toplamı arbitraj makası, darboğaz günlük likidite sınıfı, envanter parça tamamlama ve 7. şablon **"⚖️ Set vs Parça"**.
+- [ ] **P3. Hedef Fiyat İzleme Listesi & Alarm (`Watchlist & Price Alerts`):**
+  - WFM 3 istek/sn limitine saygılı hedef alış/satış fiyat takibi ve mevcut A7 ses/toast/bildirim altyapısıyla tek tık fısıltı uyarısı.
+- [ ] **P4. Mod Yükseltme (R0→R10 Endo ROI) & Loid Vosfor/Arcane Paket EV Hesaplayıcısı:**
+  - `relics.run` `mod_rank=0` vs `max_rank` farkından 1000 Endo başına en yüksek platin getiren modlar ve Vosfor paket EV analizi.
+
+

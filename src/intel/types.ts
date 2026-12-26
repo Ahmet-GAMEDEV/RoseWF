@@ -103,6 +103,51 @@ export type OwnedRivenValuation = {
   basis: string;
 };
 
+export type OwnedRelicCounts = {
+  intact: number;
+  exceptional: number;
+  flawless: number;
+  radiant: number;
+  total: number;
+};
+
+export type RelicVerdict = "radshare" | "sellSealed" | "openIntact" | "ducatFodder" | "noData";
+
+export type RelicRewardLine = {
+  name: string;
+  slug: string | null;
+  rarity: string;
+  intact_chance: number;
+  radiant_chance: number;
+  price: number;
+  ducats: number;
+};
+
+export type RelicAdvisorRow = {
+  name: string;
+  slug: string;
+  tier: string;
+  vaulted: boolean;
+  best_node: DropSource | null;
+  owned: OwnedRelicCounts;
+  solo_intact_ev: number;
+  solo_radiant_ev: number;
+  intshare_ev: number;
+  radshare_ev: number;
+  solo_intact_ducats: number;
+  solo_radiant_ducats: number;
+  trace_gain_solo: number;
+  trace_gain_radshare: number;
+  sealed_intact_price: number | null;
+  sealed_radiant_price: number | null;
+  sealed_volume: number;
+  top_reward: string | null;
+  top_reward_price: number;
+  verdict: RelicVerdict;
+  verdict_reason: string;
+  rewards: RelicRewardLine[];
+};
+
 export type MarketIntelReport = {
   window_days: number;
   sampled_days: number;
@@ -117,6 +162,7 @@ export type MarketIntelReport = {
   riven_market: RivenMarketRow[];
   veiled_rivens: VeiledRivenRow[];
   my_rivens: OwnedRivenValuation[];
+  relic_advisor: RelicAdvisorRow[];
   notes: string[];
 };
 

@@ -15,17 +15,17 @@ type Props = { report: MarketIntelReport; onInspect: Inspect };
 
 const FIELD = "rounded-6 border border-border bg-background px-2 py-1 text-12 text-foreground outline-none focus:border-orokin/60";
 /** Rows off screen are not laid out or painted. */
-const LAZY = "[content-visibility:auto] [contain-intrinsic-size:auto_64px]";
+export const LAZY = "[content-visibility:auto] [contain-intrinsic-size:auto_64px]";
 
 const shortType = (itemType: string) => itemType.replace(" Riven Mod", "");
 const rivenKey = (row: RivenMarketRow) => `${row.weapon_slug}|${row.item_type}`;
 
-function Search({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
+export function Search({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
   return <input type="search" value={value} placeholder={label} aria-label={label}
     onChange={e => onChange(e.target.value)} className={`w-52 ${FIELD}`} />;
 }
 
-function Select<T extends string>({ value, onChange, label, options }: {
+export function Select<T extends string>({ value, onChange, label, options }: {
   value: T; onChange: (v: T) => void; label: string; options: [T, string][];
 }) {
   return (

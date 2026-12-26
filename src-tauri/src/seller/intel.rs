@@ -16,7 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::catalog::{lenient, Catalog, MarketItem};
 use super::market::load_market_items;
-use super::source::{load_owned_rivens, GameData, GameItem, OwnedRiven, RivenStatEntry};
+use super::source::{load_inventory, load_owned_rivens, GameData, GameItem, OwnedItem, OwnedRiven, RivenStatEntry};
 use crate::paths;
 use crate::wfm::Wfm;
 
@@ -36,6 +36,15 @@ const SOURCES_PER_MOD: usize = 3;
 const MIN_FARM_PRICE: f64 = 8.0;
 const MIN_MOD_VOLUME: f64 = 5.0;
 const MIN_PRICE_RANK_VOLUME: f64 = 5.0;
+
+// Relic verdicts, see `relic_verdict`.
+const SEALED_MIN_VOLUME: f64 = 2.0;
+const SEALED_NEAR_RADSHARE: f64 = 0.90;
+const SEALED_NEAR_PLAT: f64 = 3.0;
+const RADSHARE_MIN_TRACE_GAIN: f64 = 10.0;
+const DUCAT_MAX_RADSHARE: f64 = 8.0;
+const DUCAT_MAX_SEALED: f64 = 6.0;
+const DUCAT_MIN_DUCATS: f64 = 20.0;
 
 const CATEGORIES: [(&str, &str); 7] = [
     ("arcane", "Arcane"),
@@ -66,6 +75,8 @@ pub struct MarketIntelReport {
     pub riven_market: Vec<RivenMarketRow>,
     pub veiled_rivens: Vec<VeiledRivenRow>,
     pub my_rivens: Vec<OwnedRivenValuation>,
+    /// Every relic in the drop tables, best radshare first.
+    pub relic_advisor: Vec<RelicAdvisorRow>,
     /// What is missing or out of date, for the user.
     pub notes: Vec<String>,
 }
@@ -179,6 +190,61 @@ pub struct OwnedRivenValuation {
     pub basis: String,
 }
 
+/// Copies of one relic in the inventory, by refinement.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct OwnedRelicCounts {
+    pub intact: u32,
+    pub exceptional: u32,
+    pub flawless: u32,
+    pub radiant: u32,
+    pub total: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RelicRewardLine {
+    pub name: String,
+    /// `None` for what warframe.market does not list (Forma and the like).
+    pub slug: Option<String>,
+    pub rarity: String,
+    pub intact_chance: f64,
+    pub radiant_chance: f64,
+    pub price: f64,
+    pub ducats: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RelicAdvisorRow {
+    /// "Axi A1", without " Relic".
+    pub name: String,
+    pub slug: String,
+    pub tier: String,
+    pub vaulted: bool,
+    pub best_node: Option<DropSource>,
+    pub owned: OwnedRelicCounts,
+    /// Expected platinum of one run, alone or as the best of four.
+    pub solo_intact_ev: f64,
+    pub solo_radiant_ev: f64,
+    pub intshare_ev: f64,
+    pub radshare_ev: f64,
+    pub solo_intact_ducats: f64,
+    pub solo_radiant_ducats: f64,
+    /// What refining to radiant adds.
+    pub trace_gain_solo: f64,
+    pub trace_gain_radshare: f64,
+    /// What the unopened relic sells for.
+    pub sealed_intact_price: Option<f64>,
+    pub sealed_radiant_price: Option<f64>,
+    /// Intact relics sold in the window.
+    pub sealed_volume: f64,
+    pub top_reward: Option<String>,
+    pub top_reward_price: f64,
+    /// "radshare", "sellSealed", "openIntact", "ducatFodder" or "noData".
+    pub verdict: &'static str,
+    pub verdict_reason: String,
+    /// Most valuable, then rarest, first.
+    pub rewards: Vec<RelicRewardLine>,
+}
+
 // ─── Price aggregation ────────────────────────────────────────────────────────
 
 /// Sums over the closed sales of one item. The `base` pair counts only the
@@ -189,6 +255,9 @@ pub struct ItemAgg {
     pub turnover: f64,
     base_volume: f64,
     base_turnover: f64,
+    /// Sealed radiant relics.
+    radiant_volume: f64,
+    radiant_turnover: f64,
 }
 
 impl ItemAgg {
@@ -197,6 +266,18 @@ impl ItemAgg {
         self.turnover += other.turnover;
         self.base_volume += other.base_volume;
         self.base_turnover += other.base_turnover;
+        self.radiant_volume += other.radiant_volume;
+        self.radiant_turnover += other.radiant_turnover;
+    }
+
+    /// Price of the unranked, intact form, if it sold.
+    pub fn base_price(&self) -> Option<f64> {
+        (self.base_volume > 0.0).then(|| self.base_turnover / self.base_volume)
+    }
+
+    /// Price of a radiant relic, if one sold.
+    pub fn radiant_price(&self) -> Option<f64> {
+        (self.radiant_volume > 0.0).then(|| self.radiant_turnover / self.radiant_volume)
     }
 
     /// Volume-weighted median price, of the base form if it sold at all.
@@ -249,11 +330,14 @@ impl<'de> Deserialize<'de> for Summed {
                         continue;
                     }
                     let base = r.mod_rank.unwrap_or(0) == 0 && r.subtype.as_deref().is_none_or(|s| s == "intact");
+                    let radiant = r.subtype.as_deref() == Some("radiant");
                     sum.add(ItemAgg {
                         volume,
                         turnover: volume * median,
                         base_volume: if base { volume } else { 0.0 },
                         base_turnover: if base { volume * median } else { 0.0 },
+                        radiant_volume: if radiant { volume } else { 0.0 },
+                        radiant_turnover: if radiant { volume * median } else { 0.0 },
                     });
                 }
                 Ok(Summed(sum))
@@ -677,6 +761,269 @@ fn mod_farms(drops: &Drops, all: &[MarketMover]) -> Vec<ModFarmRow> {
         .collect()
 }
 
+// ─── Relic advisor ────────────────────────────────────────────────────────────
+
+/// Expected value of the best pick when `squad_size` players each roll the same
+/// relic. `entries` are `(chance, value)`; worthless rewards belong in it with
+/// value 0, or the others would look likelier than they are.
+fn squad_ev(entries: &[(f64, f64)], squad_size: u32) -> f64 {
+    let mut list: Vec<(f64, f64)> = entries.iter().copied().filter(|(chance, _)| *chance > 0.0).collect();
+    let sum: f64 = list.iter().map(|(chance, _)| chance).sum();
+    if sum <= 0.0 {
+        return 0.0;
+    }
+    list.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let n = i32::try_from(squad_size).unwrap_or(i32::MAX);
+    let last = list.len() - 1;
+    // P(best of n ≤ value i) = F_i^n.
+    let (mut cumulative, mut below, mut ev, mut single) = (0.0_f64, 0.0_f64, 0.0, 0.0);
+    for (i, (chance, value)) in list.iter().enumerate() {
+        cumulative = if i == last { 1.0 } else { (cumulative + chance / sum).min(1.0) };
+        let reached = cumulative.powi(n);
+        ev += value * (reached - below);
+        single += value * chance / sum;
+        below = reached;
+    }
+    debug_assert!(
+        ev.is_finite() && ev >= 0.0 && ev <= list[last].1 + 1e-6 && (n < 1 || ev >= single - 1e-6),
+        "squad_ev: {ev} (n = {n}, {list:?})"
+    );
+    ev
+}
+
+/// Relic name ("Axi A1") → copies in the inventory, by refinement.
+fn owned_relics(
+    inventory: &HashMap<String, OwnedItem>,
+    game: &HashMap<String, GameItem>,
+    catalog: &Catalog,
+) -> HashMap<String, OwnedRelicCounts> {
+    let mut owned: HashMap<String, OwnedRelicCounts> = HashMap::new();
+    for (unique_name, item) in inventory.iter().filter(|(_, i)| i.amount > 0) {
+        let name = match game.get(unique_name) {
+            Some(g) if item.name.is_empty() => &g.name,
+            _ => &item.name,
+        };
+        let Some((market, subtype)) = catalog.resolve(unique_name, name) else { continue };
+        let Some(relic) = market.name.strip_suffix(" Relic").filter(|_| market.has_tag("relic")) else { continue };
+        let amount = u32::try_from(item.amount).unwrap_or(u32::MAX);
+        let counts = owned.entry(relic.to_string()).or_default();
+        let slot = match subtype.as_deref() {
+            Some("exceptional") => &mut counts.exceptional,
+            Some("flawless") => &mut counts.flawless,
+            Some("radiant") => &mut counts.radiant,
+            _ => &mut counts.intact,
+        };
+        *slot = slot.saturating_add(amount);
+        counts.total = counts.total.saturating_add(amount);
+    }
+    owned
+}
+
+/// DE's rarity words do not match the in-game colours (a 25% reward is labelled
+/// "Uncommon"), so the intact chance decides.
+fn reward_rarity(intact_chance: f64, label: &str) -> String {
+    match intact_chance {
+        c if c >= 20.0 => "Common",
+        c if c >= 5.0 => "Uncommon",
+        c if c > 0.0 => "Rare",
+        _ => label,
+    }
+    .to_string()
+}
+
+/// The figures a verdict rests on.
+struct Verdict {
+    has_rewards: bool,
+    any_priced: bool,
+    sealed: Option<f64>,
+    sealed_volume: f64,
+    solo_intact_ev: f64,
+    radshare_ev: f64,
+    trace_gain_radshare: f64,
+    solo_intact_ducats: f64,
+}
+
+fn relic_verdict(v: &Verdict) -> (&'static str, String) {
+    if !v.has_rewards {
+        return ("noData", "Drop tablosunda Intact/Radiant ödül bilgisi eksik.".into());
+    }
+    if !v.any_priced && v.sealed.is_none() {
+        return ("noData", "Ne ödüllerin ne de kapalı relic'in satış verisi var.".into());
+    }
+    if let Some(sealed) = v.sealed {
+        if v.sealed_volume >= SEALED_MIN_VOLUME
+            && sealed > v.solo_intact_ev
+            && (sealed >= v.radshare_ev * SEALED_NEAR_RADSHARE || v.radshare_ev - sealed < SEALED_NEAR_PLAT)
+        {
+            return (
+                "sellSealed",
+                format!(
+                    "Kapalı {sealed:.1}p; solo Intact {:.1}p, 4'lü Radshare {:.1}p. Açmaya değmez.",
+                    v.solo_intact_ev, v.radshare_ev
+                ),
+            );
+        }
+    }
+    let sealed = v.sealed.unwrap_or(0.0);
+    let sealed_text = v.sealed.map_or_else(|| "satış yok".to_string(), |p| format!("{p:.1}p"));
+    if v.radshare_ev > sealed && v.trace_gain_radshare >= RADSHARE_MIN_TRACE_GAIN {
+        return (
+            "radshare",
+            format!(
+                "4'lü Radshare {:.1}p (kapalı: {sealed_text}); arıtma +{:.1}p kazandırıyor.",
+                v.radshare_ev, v.trace_gain_radshare
+            ),
+        );
+    }
+    if v.radshare_ev < DUCAT_MAX_RADSHARE && sealed < DUCAT_MAX_SEALED && v.solo_intact_ducats >= DUCAT_MIN_DUCATS {
+        return (
+            "ducatFodder",
+            format!(
+                "Platin değeri düşük (Radshare {:.1}p, kapalı: {sealed_text}); açılışta ortalama {:.0} dukat.",
+                v.radshare_ev, v.solo_intact_ducats
+            ),
+        );
+    }
+    (
+        "openIntact",
+        format!(
+            "Intact aç: solo {:.1}p; arıtma 4'lüde yalnızca {:+.1}p ekliyor.",
+            v.solo_intact_ev, v.trace_gain_radshare
+        ),
+    )
+}
+
+fn relic_advisor(
+    drops: &Drops,
+    all: &[MarketMover],
+    aggregates: &Aggregates,
+    scale: f64,
+    catalog: &Catalog,
+    owned: &HashMap<String, OwnedRelicCounts>,
+) -> Vec<RelicAdvisorRow> {
+    // Without the mission table every relic would look vaulted.
+    if drops.relics.is_empty() || drops.missions.is_empty() {
+        return Vec::new();
+    }
+    // Reward name → (DE rarity, intact chance, radiant chance).
+    type Rewards<'a> = BTreeMap<&'a str, (&'a str, f64, f64)>;
+    let mut relics: BTreeMap<(&str, &str), Rewards> = BTreeMap::new();
+    for relic in &drops.relics {
+        let intact = relic.state == "Intact";
+        if !intact && relic.state != "Radiant" {
+            continue;
+        }
+        let rewards = relics.entry((&relic.tier, &relic.name)).or_default();
+        for reward in &relic.rewards {
+            let Some(name) = reward.item_name.as_deref() else { continue };
+            let entry = rewards.entry(name).or_default();
+            let chance = reward.chance.filter(|c| c.is_finite() && *c > 0.0).unwrap_or(0.0);
+            if entry.0.is_empty() {
+                entry.0 = reward.rarity.as_deref().unwrap_or_default();
+            }
+            if intact {
+                entry.1 += chance;
+            } else {
+                entry.2 += chance;
+            }
+        }
+    }
+
+    let by_slug: HashMap<&str, &MarketMover> = all.iter().map(|m| (m.slug.as_str(), m)).collect();
+    let nodes = relic_nodes(&drops.missions);
+    let mut rows: Vec<RelicAdvisorRow> = relics
+        .into_iter()
+        .map(|((tier, short), rewards)| {
+            let name = format!("{tier} {short}");
+            let requiem = tier == "Requiem";
+            let mut lines: Vec<RelicRewardLine> = rewards
+                .into_iter()
+                .map(|(reward, (label, intact_chance, radiant_chance))| {
+                    let item = catalog.resolve_trade_name(reward).map(|(item, _)| item);
+                    let slug = item.map(|i| i.slug.clone()).or_else(|| {
+                        let slug = slugify(reward);
+                        by_slug.contains_key(slug.as_str()).then_some(slug)
+                    });
+                    let price = slug.as_deref().and_then(|s| by_slug.get(s)).map_or(0.0, |m| m.median);
+                    let ducats = if requiem { 0 } else { item.and_then(|i| i.ducats).unwrap_or(0) };
+                    RelicRewardLine {
+                        name: reward.to_string(),
+                        slug,
+                        rarity: reward_rarity(intact_chance, label),
+                        intact_chance,
+                        radiant_chance,
+                        price,
+                        ducats,
+                    }
+                })
+                .collect();
+            lines.sort_by(|a, b| {
+                b.price
+                    .total_cmp(&a.price)
+                    .then_with(|| a.intact_chance.total_cmp(&b.intact_chance))
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+
+            let ev = |squad: u32, chance: fn(&RelicRewardLine) -> f64, value: fn(&RelicRewardLine) -> f64| {
+                let entries: Vec<(f64, f64)> = lines.iter().map(|l| (chance(l), value(l))).collect();
+                squad_ev(&entries, squad)
+            };
+            let solo_intact_ev = ev(1, |l| l.intact_chance, |l| l.price);
+            let solo_radiant_ev = ev(1, |l| l.radiant_chance, |l| l.price);
+            let intshare_ev = ev(4, |l| l.intact_chance, |l| l.price);
+            let radshare_ev = ev(4, |l| l.radiant_chance, |l| l.price);
+            let solo_intact_ducats = ev(1, |l| l.intact_chance, |l| f64::from(l.ducats));
+            let solo_radiant_ducats = ev(1, |l| l.radiant_chance, |l| f64::from(l.ducats));
+
+            let full = format!("{name} Relic");
+            let market = catalog.by_name(&full);
+            let sum = aggregates.get(market.map_or(full.as_str(), |m| m.name.as_str()));
+            let sealed_intact_price = sum.and_then(ItemAgg::base_price);
+            let sealed_volume = sum.map_or(0.0, |s| s.base_volume * scale);
+            let trace_gain_radshare = radshare_ev - intshare_ev;
+            let (verdict, verdict_reason) = relic_verdict(&Verdict {
+                has_rewards: lines.iter().any(|l| l.intact_chance > 0.0) && lines.iter().any(|l| l.radiant_chance > 0.0),
+                any_priced: lines.iter().any(|l| l.price > 0.0),
+                sealed: sealed_intact_price,
+                sealed_volume,
+                solo_intact_ev,
+                radshare_ev,
+                trace_gain_radshare,
+                solo_intact_ducats,
+            });
+            let best_node = nodes.get(&name).cloned();
+            let top = lines.first().filter(|l| l.price > 0.0);
+            RelicAdvisorRow {
+                slug: market.map_or_else(|| slugify(&full), |m| m.slug.clone()),
+                tier: tier.to_string(),
+                // Requiem relics come from outside the mission table and are never vaulted.
+                vaulted: !requiem && best_node.is_none(),
+                best_node,
+                owned: owned.get(&name).cloned().unwrap_or_default(),
+                solo_intact_ev,
+                solo_radiant_ev,
+                intshare_ev,
+                radshare_ev,
+                solo_intact_ducats,
+                solo_radiant_ducats,
+                trace_gain_solo: solo_radiant_ev - solo_intact_ev,
+                trace_gain_radshare,
+                sealed_intact_price,
+                sealed_radiant_price: sum.and_then(ItemAgg::radiant_price),
+                sealed_volume,
+                top_reward: top.map(|l| l.name.clone()),
+                top_reward_price: top.map_or(0.0, |l| l.price),
+                verdict,
+                verdict_reason,
+                rewards: lines,
+                name,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| b.radshare_ev.total_cmp(&a.radshare_ev).then_with(|| a.name.cmp(&b.name)));
+    rows
+}
+
 // ─── Rivens ───────────────────────────────────────────────────────────────────
 
 /// One line of DE's weekly riven trade statistics.
@@ -925,6 +1272,7 @@ pub struct Inputs {
     pub weekly: Vec<WeeklyRiven>,
     pub owned_rivens: Vec<OwnedRiven>,
     pub game_items: HashMap<String, GameItem>,
+    pub owned_relics: HashMap<String, OwnedRelicCounts>,
     pub notes: Vec<String>,
 }
 
@@ -934,6 +1282,7 @@ pub fn build_report(input: Inputs) -> MarketIntelReport {
     let riven_market = riven_market(&input.weekly);
     let veiled_rivens = veiled_rivens(&input.weekly);
     let my_rivens = value_rivens(input.owned_rivens, &input.game_items, &riven_market, &veiled_rivens);
+    let relic_advisor = relic_advisor(&input.drops, &all, &input.aggregates, scale, &input.catalog, &input.owned_relics);
     MarketIntelReport {
         window_days: input.window_days,
         sampled_days: input.sampled_days,
@@ -948,6 +1297,7 @@ pub fn build_report(input: Inputs) -> MarketIntelReport {
         riven_market,
         veiled_rivens,
         my_rivens,
+        relic_advisor,
         notes: input.notes,
     }
 }
@@ -1148,13 +1498,25 @@ pub(crate) fn load(wfm: &Wfm, window_days: u32, force_refresh: bool) -> Result<M
 
     let frameforge = paths::frameforge_dir();
     input.owned_rivens = load_owned_rivens(&frameforge);
-    // The item list is large: read it only when there is a riven to name.
-    if !input.owned_rivens.is_empty() {
+    let inventory = match load_inventory(&frameforge) {
+        Ok(inventory) => inventory.items,
+        Err(e) => {
+            input.notes.push(format!("Relic adetleri okunamadı: {e}"));
+            HashMap::new()
+        }
+    };
+    // Relic paths lie under "…/Projections/"; a nameless one needs the item list.
+    let nameless_relic = inventory.iter().any(|(unique, i)| {
+        i.amount > 0 && i.name.is_empty() && unique.contains("/Projections/") && input.catalog.by_ref(unique).is_none()
+    });
+    // The item list is large: read it only when there is something to name.
+    if !input.owned_rivens.is_empty() || nameless_relic {
         match GameData::load(&frameforge) {
             Ok(game) => input.game_items = game.items,
             Err(e) => input.notes.push(e),
         }
     }
+    input.owned_relics = owned_relics(&inventory, &input.game_items, &input.catalog);
     Ok(build_report(input))
 }
 
@@ -1389,6 +1751,168 @@ mod tests {
         assert_eq!((unknown.est_typical, unknown.weapon.as_deref()), (None, None));
         assert_eq!(riven_type("/L/Randomized/LotusModularPistolRandomModRare"), "Kitgun Riven Mod");
         assert_eq!(riven_type("/L/Randomized/PlayerMeleeWeaponRandomModRare"), "Melee Riven Mod");
+    }
+
+    #[test]
+    fn squad_ev_takes_the_best_of_n_and_keeps_worthless_rewards() {
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} != {b}");
+        // Half the time nothing, half the time 10p.
+        let coin = [(50.0, 0.0), (50.0, 10.0)];
+        near(squad_ev(&coin, 1), 5.0);
+        near(squad_ev(&coin, 4), 10.0 * (1.0 - 0.5_f64.powi(4)));
+        // Dropping the worthless reward would promise 10p for certain.
+        assert!(squad_ev(&coin, 1) < squad_ev(&coin[1..], 1));
+        // Chances are normalized.
+        near(squad_ev(&[(1.0, 10.0), (1.0, 0.0)], 4), squad_ev(&coin, 4));
+        let relic = [(25.33, 0.0), (25.33, 3.0), (25.34, 5.0), (11.0, 8.0), (11.0, 15.0), (2.0, 120.0)];
+        let mut reversed = relic;
+        reversed.reverse();
+        for n in 1..=4 {
+            near(squad_ev(&relic, n), squad_ev(&reversed, n));
+            assert!(squad_ev(&relic, n) >= squad_ev(&relic, 1) - 1e-9);
+            assert!(squad_ev(&relic, n) <= 120.0);
+        }
+        // No chance at all, nothing listed, and zero-chance entries.
+        assert_eq!((squad_ev(&[], 4), squad_ev(&[(0.0, 50.0), (-1.0, 9.0)], 4)), (0.0, 0.0));
+        near(squad_ev(&[(0.0, 500.0), (100.0, 7.0)], 4), 7.0);
+    }
+
+    #[test]
+    fn intact_and_radiant_relics_are_priced_apart() {
+        let sold = |median: f64, volume: f64, subtype: &str| {
+            json!({ "order_type": "closed", "median": median, "volume": volume, "subtype": subtype })
+        };
+        let prices = day(json!({
+            "Axi A1 Relic": [sold(5.0, 3.0, "intact"), sold(9.0, 1.0, "intact"), sold(20.0, 2.0, "radiant"), sold(11.0, 4.0, "flawless")],
+            "Axi B1 Relic": [sold(30.0, 1.0, "radiant")],
+        }));
+        let a = prices["Axi A1 Relic"];
+        assert_eq!((a.base_price(), a.radiant_price(), a.volume), (Some(6.0), Some(20.0), 10.0));
+        let b = prices["Axi B1 Relic"];
+        assert_eq!((b.base_price(), b.radiant_price(), b.price()), (None, Some(30.0), 30.0));
+    }
+
+    const RARE: &str = "Ash Prime Systems Blueprint";
+    const PART: &str = "Soma Prime Barrel";
+    const CHEAP: &str = "Braton Prime Stock";
+    const FORMA: &str = "Forma Blueprint";
+
+    fn advisor_report() -> MarketIntelReport {
+        let relic = |tier: &str, name: &str, state: &str, rewards: &[(&str, f64)]| {
+            let rewards: Vec<_> = rewards.iter().map(|(n, c)| reward(n, *c)).collect();
+            json!({ "tier": tier, "relicName": name, "state": state, "rewards": rewards })
+        };
+        let both = |tier: &str, name: &str, intact: &[(&str, f64)], radiant: &[(&str, f64)]| {
+            [relic(tier, name, "Intact", intact), relic(tier, name, "Radiant", radiant)]
+        };
+        let relics: Vec<serde_json::Value> = [
+            // A rare 100p part: refining pays.
+            both("Axi", "A1", &[(RARE, 2.0), (FORMA, 98.0)], &[(RARE, 10.0), (FORMA, 90.0)]),
+            // Sells sealed for more than it holds.
+            both("Axi", "S1", &[(PART, 2.0), (FORMA, 98.0)], &[(PART, 10.0), (FORMA, 90.0)]),
+            // The same reward at any refinement.
+            both("Axi", "O1", &[(PART, 100.0)], &[(PART, 100.0)]),
+            // Cheap parts worth ducats.
+            both("Axi", "D1", &[(CHEAP, 100.0)], &[(CHEAP, 100.0)]),
+            // Nothing sells.
+            both("Axi", "N1", &[(FORMA, 100.0)], &[(FORMA, 100.0)]),
+            both("Requiem", "I", &[(CHEAP, 100.0)], &[(CHEAP, 100.0)]),
+        ]
+        .concat();
+        let relics = parse_relics(json!({ "relics": relics }).to_string().as_bytes()).unwrap();
+        let mut items = vec![
+            item("ash_prime_systems_blueprint", RARE, &["prime"]),
+            item("soma_prime_barrel", PART, &["prime"]),
+            item("braton_prime_stock", CHEAP, &["prime"]),
+        ];
+        items[2].ducats = Some(45);
+        items.extend(["A1", "S1", "O1", "D1", "N1"].map(|n| {
+            item(&format!("axi_{}_relic", n.to_lowercase()), &format!("Axi {n} Relic"), &["relic"])
+        }));
+        let catalog = Catalog::from_items(items);
+        let inventory: HashMap<String, OwnedItem> = [
+            ("/L/Projections/a", "Axi A1 Intact", 3),
+            ("/L/Projections/b", "Axi A1 Relic", 1),
+            ("/L/Projections/c", "Axi A1 Radiant", 2),
+            ("/L/Projections/d", "Axi A1 Flawless", 1),
+            ("/L/Projections/e", "Axi A1 Exceptional", 0),
+            ("/L/Projections/f", "", 5),
+            ("/L/other", PART, 9),
+        ]
+        .into_iter()
+        .map(|(unique, name, amount)| (unique.to_string(), OwnedItem { name: name.into(), amount, ..Default::default() }))
+        .collect();
+        let game = HashMap::from([(
+            "/L/Projections/f".to_string(),
+            GameItem { name: "Axi O1 Exceptional".into(), ..Default::default() },
+        )]);
+        let owned_relics = owned_relics(&inventory, &game, &catalog);
+        assert_eq!(owned_relics.len(), 2);
+        let aggregates = day(json!({
+            (RARE): [closed(100.0, 10.0)],
+            (PART): [closed(20.0, 10.0)],
+            (CHEAP): [closed(3.0, 10.0)],
+            "Axi S1 Relic": [
+                { "order_type": "closed", "median": 15.0, "volume": 4, "subtype": "intact" },
+                { "order_type": "closed", "median": 25.0, "volume": 1, "subtype": "radiant" },
+            ],
+        }));
+        build_report(Inputs {
+            window_days: 7,
+            sampled_days: 7,
+            aggregates,
+            catalog,
+            drops: Drops { relics, missions: sample_drops().missions, ..Default::default() },
+            owned_relics,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn relic_advisor_reaches_every_verdict_and_tells_vaulted_relics() {
+        let rows = advisor_report().relic_advisor;
+        let by = |name: &str| rows.iter().find(|r| r.name == name).unwrap();
+        for (name, verdict) in [
+            ("Axi A1", "radshare"),
+            ("Axi S1", "sellSealed"),
+            ("Axi O1", "openIntact"),
+            ("Axi D1", "ducatFodder"),
+            ("Axi N1", "noData"),
+        ] {
+            assert_eq!(by(name).verdict, verdict, "{name}: {}", by(name).verdict_reason);
+            assert!(!by(name).verdict_reason.is_empty());
+        }
+        assert!(rows.windows(2).all(|w| w[0].radshare_ev >= w[1].radshare_ev));
+
+        // Only A1 is dropped by a mission; requiem relics are never vaulted.
+        let a = by("Axi A1");
+        assert!(!a.vaulted && a.best_node.as_ref().is_some_and(|n| n.chance == 14.0));
+        assert!(by("Axi S1").vaulted);
+        let requiem = by("Requiem I");
+        assert!(!requiem.vaulted);
+        assert_eq!((requiem.slug.as_str(), requiem.solo_intact_ducats), ("requiem_i_relic", 0.0));
+
+        assert_eq!((a.slug.as_str(), a.tier.as_str()), ("axi_a1_relic", "Axi"));
+        assert!((a.solo_intact_ev - 2.0).abs() < 1e-9 && (a.solo_radiant_ev - 10.0).abs() < 1e-9);
+        assert!((a.radshare_ev - 100.0 * (1.0 - 0.9_f64.powi(4))).abs() < 1e-9);
+        assert!((a.trace_gain_radshare - (a.radshare_ev - a.intshare_ev)).abs() < 1e-9);
+        assert_eq!((a.top_reward.as_deref(), a.top_reward_price), (Some(RARE), 100.0));
+        let (rare, forma) = (&a.rewards[0], &a.rewards[1]);
+        assert_eq!((rare.intact_chance, rare.radiant_chance, rare.rarity.as_str()), (2.0, 10.0, "Rare"));
+        assert_eq!((forma.slug.as_deref(), forma.price, forma.ducats, forma.rarity.as_str()), (None, 0.0, 0, "Common"));
+        assert_eq!(by("Axi D1").solo_intact_ducats, 45.0);
+        let s = by("Axi S1");
+        assert_eq!((s.sealed_intact_price, s.sealed_radiant_price, s.sealed_volume), (Some(15.0), Some(25.0), 4.0));
+    }
+
+    #[test]
+    fn owned_relics_are_counted_per_refinement() {
+        let rows = advisor_report().relic_advisor;
+        let owned = |name: &str| rows.iter().find(|r| r.name == name).unwrap().owned.clone();
+        assert_eq!(owned("Axi A1"), OwnedRelicCounts { intact: 4, exceptional: 0, flawless: 1, radiant: 2, total: 7 });
+        // Named through the item list.
+        assert_eq!(owned("Axi O1"), OwnedRelicCounts { exceptional: 5, total: 5, ..Default::default() });
+        assert_eq!(owned("Axi S1"), OwnedRelicCounts::default());
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {

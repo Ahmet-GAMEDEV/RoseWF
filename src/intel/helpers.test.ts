@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildDonutSlices, estimateManualRiven, filterModFarms, filterPrimeFarms, filterRivens,
-  formatChance, formatCompact, formatPlat, rivenWhisper,
+  filterRelicAdvisor, formatChance, formatCompact, formatPlat, rivenWhisper, summarizeOwnedRelics,
+  type RelicFilter, type RelicSort,
 } from "./helpers.ts";
-import type { CategoryShare, LiveRivenAuction, ModFarmRow, PrimeFarmRow, RivenMarketRow } from "./types";
+import type { CategoryShare, LiveRivenAuction, ModFarmRow, PrimeFarmRow, RelicAdvisorRow, RivenMarketRow } from "./types";
 
 const share = (category: CategoryShare["category"], turnover: number, volume: number): CategoryShare =>
   ({ category, label: category, turnover, volume, turnover_pct: 0, volume_pct: 0, item_count: 1, avg_price: 0 });
@@ -102,6 +103,77 @@ test("mod farms are sorted by score, price or volume and found by source", () =>
   assert.deepEqual(names("price"), ["Dear", "Mid", "Cheap"]);
   assert.deepEqual(names("volume"), ["Cheap", "Mid", "Dear"]);
   assert.deepEqual(names("score", "apollo"), ["Mid"]);
+});
+
+const relicRow = (name: string, over: Partial<RelicAdvisorRow> = {}, reward = "Forma Blueprint"): RelicAdvisorRow => ({
+  name, slug: name, tier: name.split(" ")[0], vaulted: false, best_node: null,
+  owned: { intact: 0, exceptional: 0, flawless: 0, radiant: 0, total: 0 },
+  solo_intact_ev: 0, solo_radiant_ev: 0, intshare_ev: 0, radshare_ev: 0,
+  solo_intact_ducats: 0, solo_radiant_ducats: 0, trace_gain_solo: 0, trace_gain_radshare: 0,
+  sealed_intact_price: null, sealed_radiant_price: null, sealed_volume: 0,
+  top_reward: null, top_reward_price: 0, verdict: "openIntact", verdict_reason: "",
+  rewards: [{ name: reward, slug: null, rarity: "Rare", intact_chance: 2, radiant_chance: 10, price: 0, ducats: 0 }],
+  ...over,
+});
+const owned = (intact: number, radiant: number, flawless = 0) =>
+  ({ intact, exceptional: 0, flawless, radiant, total: intact + radiant + flawless });
+const ANY: RelicFilter = { query: "", onlyOwned: false, tier: "", vaulted: "all", verdict: "all", sortBy: "radshare" };
+
+test("relics are found by relic or reward name and narrowed by every filter", () => {
+  const rows = [
+    relicRow("Axi A1", { owned: owned(1, 0), radshare_ev: 30, verdict: "radshare" }, "Ivara Prime Systems"),
+    relicRow("Lith S2", { vaulted: true, radshare_ev: 20 }, "Soma Prime Barrel"),
+    relicRow("Requiem I", { radshare_ev: 10, verdict: "noData" }, "Lohk"),
+  ];
+  const names = (over: Partial<RelicFilter>) => filterRelicAdvisor(rows, { ...ANY, ...over }).map(r => r.name);
+  assert.deepEqual(names({}), ["Axi A1", "Lith S2", "Requiem I"]);
+  assert.deepEqual(names({ query: "  lith s " }), ["Lith S2"]);
+  assert.deepEqual(names({ query: "soma prime" }), ["Lith S2"]);
+  assert.deepEqual(names({ query: "İVARA" }), ["Axi A1"]);
+  assert.deepEqual(names({ query: "ıvara" }), ["Axi A1"]);
+  assert.deepEqual(names({ tier: "Requiem" }), ["Requiem I"]);
+  assert.deepEqual(names({ vaulted: "vaulted" }), ["Lith S2"]);
+  assert.deepEqual(names({ vaulted: "open" }), ["Axi A1", "Requiem I"]);
+  assert.deepEqual(names({ verdict: "radshare" }), ["Axi A1"]);
+  assert.deepEqual(names({ onlyOwned: true }), ["Axi A1"]);
+  assert.deepEqual(names({ onlyOwned: true, tier: "Lith" }), []);
+});
+
+test("every relic sort is highest first with missing prices last and names breaking ties", () => {
+  const rows = [
+    relicRow("Axi A10"),
+    relicRow("Axi A2"),
+    relicRow("Axi B1", {
+      radshare_ev: 1, trace_gain_radshare: 1, sealed_intact_price: 0, solo_radiant_ev: 1,
+      solo_intact_ev: 1, solo_intact_ducats: 1, owned: owned(1, 0),
+    }),
+    relicRow("Axi C1", {
+      radshare_ev: 2, trace_gain_radshare: 2, sealed_intact_price: 5, solo_radiant_ev: 2,
+      solo_intact_ev: 2, solo_intact_ducats: 2, owned: owned(2, 0),
+    }),
+  ];
+  for (const sortBy of ["radshare", "roi", "sealed", "soloRadiant", "soloIntact", "ducats", "owned"] as RelicSort[]) {
+    assert.deepEqual(filterRelicAdvisor(rows, { ...ANY, sortBy }).map(r => r.name),
+      ["Axi C1", "Axi B1", "Axi A2", "Axi A10"], sortBy);
+  }
+  assert.equal(rows[0].name, "Axi A10", "the report is not reordered");
+});
+
+test("owned relics are summed up and radiant ones are not offered for refining", () => {
+  const rows = [
+    relicRow("Axi A1", { owned: owned(2, 1, 1), sealed_intact_price: 10, sealed_radiant_price: 25, radshare_ev: 20, trace_gain_radshare: 8 }),
+    relicRow("Axi B1", { owned: owned(0, 3), sealed_intact_price: 4, radshare_ev: 50, trace_gain_radshare: 40 }),
+    relicRow("Axi C1", { owned: owned(1, 0), radshare_ev: 1, trace_gain_radshare: 0.5 }),
+    relicRow("Axi D1", { sealed_intact_price: 99, radshare_ev: 99, trace_gain_radshare: 99 }),
+  ];
+  const sum = summarizeOwnedRelics(rows);
+  assert.deepEqual([sum.total, sum.intact, sum.radiant], [8, 3, 4]);
+  // A1: 3 × 10 + 25; B1 has no radiant price: 3 × 4.
+  assert.equal(sum.sealedValue, 67);
+  assert.equal(sum.radsharePotential, 4 * 20 + 3 * 50 + 1);
+  assert.equal(sum.bestRoi?.name, "Axi A1");
+  assert.deepEqual(summarizeOwnedRelics([]),
+    { total: 0, intact: 0, radiant: 0, sealedValue: 0, radsharePotential: 0, bestRoi: null });
 });
 
 test("numbers and chances read as expected", () => {
