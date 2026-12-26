@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, type ReactNode } from "react";
 import { warframeStatImageUrl } from "./constants/urls";
+import { safeImageUrl } from "./lib/safeUrl";
 
 function BlueprintIcon() {
   return (
@@ -52,15 +53,18 @@ export default function ItemImg({ imageName, category = "?", size = 32, classNam
     ? `${fallbackClassName} flex shrink-0 items-center justify-center rounded-4 border border-border bg-white/6 font-semibold text-muted`
     : fallbackClassName;
 
-  if (!imageName || failed) {
+  // A full or rooted address is used as it is; anything else names a CDN file.
+  const isAddress = !!imageName && (imageName.startsWith("http") || imageName.startsWith("/"));
+  const src = safeImageUrl(isAddress || !imageName ? imageName : warframeStatImageUrl(imageName));
+
+  if (!src || failed) {
     if (fallback !== undefined) return <>{fallback}</>;
     if (category === "Blueprints") return <BlueprintIcon />;
     return <span className={fallbackClassNames} style={{ ...imageStyle, fontSize: size * 0.35 }}>{fallbackText ?? category[0].toUpperCase()}</span>;
   }
-  if (imageName.startsWith("http") || imageName.startsWith("/")) {
-    return <img ref={ref} className={imageClassName} style={imageStyle} src={imageName} alt="" loading="lazy" onError={() => setFailed(true)} onLoad={() => setLoaded(true)} />;
+  if (isAddress) {
+    return <img ref={ref} className={imageClassName} style={imageStyle} src={src} alt="" loading="lazy" onError={() => setFailed(true)} onLoad={() => setLoaded(true)} />;
   }
-  const src = warframeStatImageUrl(imageName);
   return (
     <img key={`${imageName}:${retryCount}`} ref={ref} className={imageClassName} style={imageStyle} src={src} alt="" loading="lazy"
       onError={() => {

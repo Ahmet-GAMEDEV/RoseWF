@@ -372,3 +372,17 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo check` & `cargo clippy --target x86_64-pc-windows-gnu --all-targets` (Windows) → **0 hata, 0 uyarı**
   - `npm run build` → başarılı
   - `cargo build --release` (`lto = true`, `strip = true`, `opt-level = "s"`) → başarılı (`frameforge-trader`: **8.1 MB**, `plan`: **1.1 MB**)
+
+---
+
+### [Otonom Denetim A14] Detaylı Güvenlik Denetimi & Sertleştirme
+- **Durum:** Tamamlandı
+- **Commit:** `security(core): harden CSP, capabilities, WFM path/HTTPS validation, token redaction, and image URLs` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Tauri CSP & En Az Yetki (`tauri.conf.json`, `capabilities/default.json`, `WfmTrading.tsx`):** `connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` direktifleri eklendi; `opener:default` izni kaldırıldı ve giriş ekranındaki hesap linki tek tıkla kopyalanabilir düz metne çevrildi (webview keyfi URL/dosya açamaz).
+  2. **URL Path-Injection & HTTPS Koruması (`wfm.rs`):** `validate_path_segment()` (boş, `..`, `.`, `/`, `\`, `?`, `#`, `%`, `:`, boşluk, kontrol karakterleri ve >128 bayt reddi) tüm WFM yol parametrelerine ve `top_orders` `subtype` sorgusuna uygulandı; bozuk kayıtlı riven ID'leri istek atılmadan budanıyor; `create_order` yalnızca `"sell" | "buy"` kabul ediyor; `Wfm::get_bytes()` yalnızca `https://` kabul ediyor ve `ureq::AgentBuilder::https_only(!cfg!(test))` ile HTTP yönlendirme düşürmesi (downgrade) engellendi.
+  3. **Token & Gizli Veri Koruması (`wfm.rs`):** `WfmSession` için maskeli `fmt::Debug` (`[REDACTED]`), `redact_sensitive()` (Bearer, JWT, `eyJ...` dizileri, JSON `token`/`password` alanları — gövde kesilmeden önce maskelenir) ve `login`/`refresh`/`me` yanıtlarına 32 MB boyut sınırı (`read_json`) eklendi.
+  4. **Dosya İzinleri & Görsel Doğrulama (`paths.rs`, `src/lib/safeUrl.ts`, `src/ItemImg.tsx`):** Unix sistemlerde `atomic_write` dosyaları `0o600` (yalnızca sahip okur/yazar) izinle yazılıyor; tüm arayüz görselleri `safeImageUrl()` üzerinden yalnızca `https://warframe.market/` ve `https://cdn.warframestat.us/` adreslerine izin verecek şekilde denetleniyor.
+- **Supervisor Denetimi:** Tüm diff'ler satır satır incelendi, `npm audit --omit=dev` (0 açık), Linux + Windows (`x86_64-pc-windows-gnu`) `cargo check`/`clippy` ve 257 birim testi uyarısız geçti.
+- **Değişen dosyalar:** `src-tauri/tauri.conf.json`, `src-tauri/capabilities/default.json`, `src-tauri/src/wfm.rs`, `src-tauri/src/paths.rs`, `src/ItemImg.tsx`, `src/market/WfmTrading.tsx`, `src/lib/safeUrl.ts` (yeni), `src/lib/safeUrl.test.ts` (yeni)
+- **Doğrulama çıktıları:** `npm test` → **44 passed, 0 failed** (+2); `cargo test` → **213 passed, 0 failed** (+10); `cargo clippy --all-targets` (Linux & Windows) → **0 uyarı**; `npm run build` → başarılı.

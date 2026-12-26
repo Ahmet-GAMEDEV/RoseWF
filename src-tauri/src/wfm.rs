@@ -28,6 +28,7 @@ const USER_AGENT: &str = concat!("FrameForgeTrader/", env!("CARGO_PKG_VERSION"))
 
 /// The warframe.market login state — a token bundle, never the credentials that
 /// produced it. Held in memory only; the boundary persists it to the keyring.
+/// `Debug` is written by hand so that no token reaches a log or a panic message.
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct WfmSession {
     pub access_token: String,
@@ -40,6 +41,21 @@ pub struct WfmSession {
     /// v1 endpoints (/v1/auctions/create etc.) require this; they reject v2 OAuth Bearer tokens.
     #[serde(default)]
     pub v1_jwt: String,
+}
+
+impl std::fmt::Debug for WfmSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const HIDDEN: &str = "[REDACTED]";
+        f.debug_struct("WfmSession")
+            .field("access_token", &HIDDEN)
+            .field("refresh_token", &HIDDEN)
+            .field("client_id", &self.client_id)
+            .field("device_id", &self.device_id)
+            .field("username", &self.username)
+            .field("status", &self.status)
+            .field("v1_jwt", &HIDDEN)
+            .finish()
+    }
 }
 
 impl WfmSession {
@@ -171,6 +187,8 @@ impl Default for Wfm {
             agent: ureq::AgentBuilder::new()
                 .timeout(Duration::from_secs(20))
                 .tls_connector(Arc::new(tls))
+                // Holds for redirects too. Tests talk to local plain-HTTP servers.
+                .https_only(!cfg!(test))
                 .build(),
         }
     }
@@ -359,16 +377,15 @@ impl Wfm {
     /// this instead. `err_ctx` prefixes the failure string each caller wants.
     fn me(&self, access_token: &str, err_ctx: &str) -> Result<serde_json::Value, String> {
         self.wait();
-        self.agent
+        let response = self.agent
             .get(&format!("{}/v2/me", self.base))
             .set("Authorization", &format!("Bearer {}", access_token))
             .set("language", "en")
             .set("platform", "pc")
             .set("User-Agent", USER_AGENT)
             .call()
-            .map_err(|e| format!("{}: {}", err_ctx, e))?
-            .into_json()
-            .map_err(|e| format!("Parse: {}", e))
+            .map_err(|e| redact_sensitive(&format!("{}: {}", err_ctx, e)))?;
+        read_json(response)
     }
 
     /// Restore a session from a saved token JSON string, validating via /v2/me.
@@ -411,7 +428,8 @@ impl Wfm {
             .set("Authorization", "JWT")
             .set("User-Agent", USER_AGENT)
             .send_string(&body.to_string())
-            .map_err(|e| format!("Login failed: {}", e))?;
+            // The status line only: a response body could echo the e-mail back.
+            .map_err(|e| redact_sensitive(&format!("Login failed: {}", e)))?;
 
         let token = resp
             .header("set-cookie")
@@ -420,7 +438,7 @@ impl Wfm {
             .map(|s| s.to_string())
             .ok_or("No JWT token in response cookies")?;
 
-        let json: serde_json::Value = resp.into_json().map_err(|e| format!("Parse: {}", e))?;
+        let json = read_json(resp)?;
         let username = json["payload"]["user"]["ingame_name"].as_str().unwrap_or("Tenno").to_string();
         let status = json["payload"]["user"]["status"].as_str().unwrap_or("offline").to_string();
 
@@ -453,14 +471,13 @@ impl Wfm {
             "refreshToken": refresh_token,
         });
         self.wait();
-        let json: serde_json::Value = self.agent
+        let response = self.agent
             .post(&format!("{}/auth/refresh", self.base))
             .set("Content-Type", "application/json")
             .set("User-Agent", USER_AGENT)
             .send_string(&body.to_string())
-            .map_err(|e| format!("Refresh: {}", e))?
-            .into_json()
-            .map_err(|e| format!("Parse: {}", e))?;
+            .map_err(|e| redact_sensitive(&format!("Refresh: {}", e)))?;
+        let json = read_json(response)?;
         let new_access = json["data"]["accessToken"].as_str().ok_or("No accessToken")?.to_string();
         let new_refresh = json["data"]["refreshToken"].as_str().unwrap_or(&refresh_token).to_string();
         let mut lock = self.session.lock().unwrap_or_else(|e| e.into_inner());
@@ -483,6 +500,11 @@ impl Wfm {
     /// status with a 6-hour duration (so it persists after disconnect), then
     /// closes. Values: "online" | "ingame" | "invisible".
     pub fn set_status(&self, status: &str) -> Result<(), String> {
+        // The socket sends the token, and WFM's error payload is passed on.
+        self.send_status(status).map_err(|e| redact_sensitive(&e))
+    }
+
+    fn send_status(&self, status: &str) -> Result<(), String> {
         if !["online", "ingame", "invisible"].contains(&status) {
             return Err("Status must be: online, ingame, or invisible".into());
         }
@@ -587,6 +609,7 @@ impl Wfm {
         mod_rank: Option<u32>,
         subtype: Option<&str>,
     ) -> Result<serde_json::Value, String> {
+        validate_path_segment(url_name, "item name")?;
         let auth = self.auth_opt();
         self.wait();
         let mut req = self.agent
@@ -655,6 +678,7 @@ impl Wfm {
     /// The internal WFM item detail for a slug (needed to create orders). The
     /// caller enriches it further; `Wfm` returns only what the wire gives.
     pub fn item_info(&self, url_name: &str) -> Result<serde_json::Value, String> {
+        validate_path_segment(url_name, "item name")?;
         let auth = self.auth_opt().unwrap_or_default();
         self.wait();
         self.call("GET", &format!("/v2/items/{}", url_name), &auth)
@@ -678,6 +702,9 @@ impl Wfm {
 
     /// Create a buy or sell order.
     pub fn create_order(&self, order: &NewOrder) -> Result<serde_json::Value, String> {
+        if !matches!(order.order_type.as_str(), "sell" | "buy") {
+            return Err("Order type must be: sell or buy".into());
+        }
         let auth = self.auth()?;
         let body = order_body(order);
         self.wait();
@@ -696,6 +723,7 @@ impl Wfm {
         quantity: u32,
         visible: bool,
     ) -> Result<serde_json::Value, String> {
+        validate_path_segment(order_id, "order id")?;
         let auth = self.auth()?;
         let body = serde_json::json!({ "platinum": platinum, "quantity": quantity, "visible": visible });
         self.wait();
@@ -708,6 +736,7 @@ impl Wfm {
 
     /// Delete an order.
     pub fn delete_order(&self, order_id: &str) -> Result<(), String> {
+        validate_path_segment(order_id, "order id")?;
         let auth = self.auth()?;
         self.wait();
         self.call("DELETE", &format!("/v2/order/{}", order_id), &auth)
@@ -718,6 +747,7 @@ impl Wfm {
     /// Record a sale or purchase against an order. WFM decrements the quantity
     /// and removes a fully completed order while retaining transaction history.
     pub fn close_order(&self, order_id: &str, quantity: u32) -> Result<serde_json::Value, String> {
+        validate_path_segment(order_id, "order id")?;
         let auth = self.auth()?;
         let body = serde_json::json!({ "quantity": quantity });
         self.wait();
@@ -826,6 +856,7 @@ impl Wfm {
         buyout_price: Option<u32>,
         visible: bool,
     ) -> Result<(serde_json::Value, Option<String>), String> {
+        validate_path_segment(auction_id, "auction id")?;
         let auth = self.v1_auth()?;
 
         // Fetch the full detail so every field (attributes, polarity, ...) carries over.
@@ -890,6 +921,7 @@ impl Wfm {
 
     /// Close (delete) a riven auction.
     pub fn delete_auction(&self, auction_id: &str) -> Result<(), String> {
+        validate_path_segment(auction_id, "auction id")?;
         let auth = self.v1_auth()?;
         self.auction_wait();
         self.call("PUT", &format!("/v1/auctions/entry/{}/close", auction_id), &auth)
@@ -906,6 +938,7 @@ impl Wfm {
         buyout_price: Option<u32>,
         visible: bool,
     ) -> Result<(), String> {
+        validate_path_segment(auction_id, "auction id")?;
         let auth = self.v1_auth()?;
         let mut body = serde_json::json!({ "starting_price": starting_price, "visible": visible });
         body["buyout_price"] = buyout_price.map_or(serde_json::Value::Null, |v| serde_json::json!(v));
@@ -917,6 +950,7 @@ impl Wfm {
 
     /// Toggle an auction's visibility.
     pub fn set_auction_visible(&self, auction_id: &str, visible: bool) -> Result<(), String> {
+        validate_path_segment(auction_id, "auction id")?;
         let auth = self.v1_auth()?;
         self.auction_wait();
         self.send_json(
@@ -942,6 +976,7 @@ impl Wfm {
             let s = lock.as_ref().ok_or("Not logged in to warframe.market")?;
             (s.v1_auth_header(), s.username.clone())
         };
+        validate_path_segment(&username, "username")?;
 
         self.auction_wait();
         let mut profile_resp: serde_json::Value = self
@@ -962,6 +997,11 @@ impl Wfm {
                 if is_closed(listed) {
                     gone.push(id.clone());
                 }
+                continue;
+            }
+            // A damaged saved id is forgotten, never put into an address.
+            if validate_path_segment(id, "auction id").is_err() {
+                gone.push(id.clone());
                 continue;
             }
             self.auction_wait();
@@ -992,6 +1032,12 @@ impl Wfm {
     /// Download a file over the shared agent. For other hosts only: it takes no
     /// rate-limit slot, so warframe.market endpoints must not go through here.
     pub fn get_bytes(&self, url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
+        let secure = url.starts_with("https://");
+        #[cfg(test)]
+        let secure = secure || url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:");
+        if !secure {
+            return Err("Refused: only https downloads are allowed".into());
+        }
         let response = self
             .agent
             .get(url)
@@ -1025,11 +1071,20 @@ impl Wfm {
 
     /// Closed-sale statistics (48 hours and 90 days) for one item, unparsed.
     pub fn sales_statistics_bytes(&self, slug: &str) -> Result<Vec<u8>, String> {
+        validate_path_segment(slug, "item name")?;
         read_body(self.public_response(&format!("/v1/items/{}/statistics", slug))?)
     }
 
     /// The best five sell and buy orders of users who are online right now.
     pub fn top_orders(&self, slug: &str, rank: Option<u32>, subtype: Option<&str>) -> Result<serde_json::Value, String> {
+        validate_path_segment(slug, "item name")?;
+        // The subtype goes into the query, where `&` would start another field.
+        if let Some(s) = subtype {
+            validate_path_segment(s, "subtype")?;
+            if s.contains('&') {
+                return Err("Invalid subtype".into());
+            }
+        }
         let mut path = format!("/v2/orders/item/{}/top", slug);
         if let Some(r) = rank {
             path.push_str(&format!("?rank={}", r));
@@ -1058,6 +1113,103 @@ fn read_body(response: ureq::Response) -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
+/// The body of a response as JSON, under the same size cap.
+fn read_json(response: ureq::Response) -> Result<serde_json::Value, String> {
+    serde_json::from_slice(&read_body(response)?).map_err(|e| format!("Parse: {}", e))
+}
+
+/// Check a value before it becomes one segment of a URL path, so that it cannot
+/// reach another endpoint or add a query. The value is left out of the error.
+pub(crate) fn validate_path_segment(value: &str, field: &str) -> Result<(), String> {
+    let forbidden = |c: char| c.is_control() || c.is_whitespace() || "/\\?#%:".contains(c);
+    if value.is_empty() || value.len() > 128 || value == "." || value.contains("..") || value.contains(forbidden) {
+        return Err(format!("Invalid {field}"));
+    }
+    Ok(())
+}
+
+/// `text` with tokens and passwords masked, for anything that ends up in an
+/// error message or a log.
+pub(crate) fn redact_sensitive(text: &str) -> String {
+    let mut out = text.to_string();
+    for scheme in ["bearer ", "jwt ", "jwt="] {
+        out = mask_after(&out, scheme, token_value);
+    }
+    // Also matches "accessToken", "refresh_token" and the like.
+    for key in ["token\"", "password\""] {
+        out = mask_after(&out, key, json_string_value);
+    }
+    mask_jwts(&out)
+}
+
+/// Mask the value after each `marker` (lower-case ASCII, matched in any case).
+/// `find` says where the value sits in the text that follows the marker.
+fn mask_after(text: &str, marker: &str, find: fn(&str) -> std::ops::Range<usize>) -> String {
+    let lower = text.to_ascii_lowercase();
+    let (mut out, mut copied) = (String::with_capacity(text.len()), 0);
+    for (at, _) in lower.match_indices(marker) {
+        let after = at + marker.len();
+        if after < copied {
+            continue;
+        }
+        let value = find(&text[after..]);
+        if !value.is_empty() {
+            out.push_str(&text[copied..after + value.start]);
+            out.push_str("[REDACTED]");
+            copied = after + value.end;
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// The token at the start of `rest`.
+fn token_value(rest: &str) -> std::ops::Range<usize> {
+    let part = |b: u8| b.is_ascii_alphanumeric() || b"-_.~+/=".contains(&b);
+    0..rest.bytes().position(|b| !part(b)).unwrap_or(rest.len())
+}
+
+/// The inside of the string in `: "..."`; empty when the value is not a string.
+fn json_string_value(rest: &str) -> std::ops::Range<usize> {
+    let after_colon = rest.trim_start().strip_prefix(':').map(str::trim_start);
+    let Some(value) = after_colon.and_then(|v| v.strip_prefix('"')) else { return 0..0 };
+    let mut escaped = false;
+    let length = value.bytes().position(|b| {
+        let closing = b == b'"' && !escaped;
+        escaped = b == b'\\' && !escaped;
+        closing
+    });
+    let start = rest.len() - value.len();
+    start..start + length.unwrap_or(value.len())
+}
+
+/// Replace every `eyJ….….…` (a JSON Web Token) with `[REDACTED_JWT]`.
+fn mask_jwts(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let part_end = |from: usize| {
+        from + bytes[from..].iter().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')).count()
+    };
+    let (mut out, mut copied, mut from) = (String::with_capacity(text.len()), 0, 0);
+    while let Some(found) = text[from..].find("eyJ") {
+        let start = from + found;
+        let header = part_end(start);
+        // A later "eyJ" inside this run would end the same way, so skip it.
+        from = header;
+        let (mut end, mut parts) = (header, 1);
+        while parts < 3 && bytes.get(end) == Some(&b'.') && part_end(end + 1) > end + 1 {
+            end = part_end(end + 1);
+            parts += 1;
+        }
+        if parts == 3 && header > start + 3 {
+            out.push_str(&text[copied..start]);
+            out.push_str("[REDACTED_JWT]");
+            (copied, from) = (end, end);
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
 /// Warframe uses Private Use Area glyphs for rank pips in some item names.
 /// Standard UI fonts render those glyphs as boxes, so omit them at the boundary.
 pub fn sanitize_display_name(name: &str) -> String {
@@ -1073,10 +1225,11 @@ pub fn sanitize_display_name(name: &str) -> String {
 fn http_error(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(code, resp) => {
-            let body: String = resp.into_string().unwrap_or_default().chars().take(300).collect();
-            format!("HTTP {}: {}", code, body)
+            // Masked before it is cut, so no half token survives the cut.
+            let body = redact_sensitive(&resp.into_string().unwrap_or_default());
+            format!("HTTP {}: {}", code, body.chars().take(300).collect::<String>())
         }
-        other => other.to_string(),
+        other => redact_sensitive(&other.to_string()),
     }
 }
 
@@ -1339,6 +1492,126 @@ pub(crate) mod tests {
         let requests = server.join().unwrap();
         assert!(requests[0].starts_with("GET /prices.json "));
         assert!(requests[0].contains("FrameForgeTrader/"));
+    }
+
+    #[test]
+    fn path_segments_that_could_change_the_address_are_refused() {
+        for good in ["ash_prime_set", "66f1a2b3c4d5e6f708192a3b", "Tenno-1_x.y", &"a".repeat(128)] {
+            assert_eq!(validate_path_segment(good, "id"), Ok(()), "{good}");
+        }
+        let long = "a".repeat(129);
+        for bad in [
+            "", ".", "..", "../me", "a..b", "a/b", "a\\b", "a?b=1", "a#x", "%2f", "a%2e%2e", "a:b", "a b",
+            "a\tb", "a\nb", "a\0b", long.as_str(),
+        ] {
+            assert_eq!(validate_path_segment(bad, "id"), Err("Invalid id".into()), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn every_call_that_builds_a_path_refuses_a_traversal() {
+        // Port 9 is never contacted: each call fails before any request.
+        let wfm = Wfm::for_test("http://127.0.0.1:9".into());
+        let bad = "../me";
+        let errors = [
+            wfm.item_orders(bad, None, None).map(drop),
+            wfm.item_info(bad).map(drop),
+            wfm.update_order(bad, 1, 1, true).map(drop),
+            wfm.delete_order(bad),
+            wfm.close_order(bad, 1).map(drop),
+            wfm.switch_riven_type(bad, true, 1, None, true).map(drop),
+            wfm.delete_auction(bad),
+            wfm.update_auction(bad, 1, None, true),
+            wfm.set_auction_visible(bad, true),
+            wfm.sales_statistics_bytes(bad).map(drop),
+            wfm.top_orders(bad, None, None).map(drop),
+            wfm.top_orders("relic", None, Some("intact&rank=1")).map(drop),
+        ];
+        for (n, result) in errors.into_iter().enumerate() {
+            assert!(result.as_ref().is_err_and(|e| e.starts_with("Invalid ")), "call {n}: {result:?}");
+        }
+        wfm.session.lock().unwrap().as_mut().unwrap().username = bad.into();
+        assert_eq!(wfm.my_riven_auctions(&[]), Err("Invalid username".into()));
+    }
+
+    #[test]
+    fn a_damaged_stored_auction_id_is_forgotten_without_a_request() {
+        let (base, server) = answer_in_order(vec![(200, r#"{"payload":{"auctions":[]}}"#)]);
+        let stored = ["../../v2/me", "a?b=1"].map(String::from);
+        let (_, gone) = Wfm::for_test(base).my_riven_auctions(&stored).unwrap();
+        assert_eq!(gone, stored);
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn downloads_over_cleartext_are_refused() {
+        for url in ["http://example.com/x", "http://127.0.0.1.example.com/x", "ftp://example.com/x", "file:///etc/passwd"] {
+            let error = Wfm::new().get_bytes(url, Duration::from_secs(1)).unwrap_err();
+            assert!(error.starts_with("Refused"), "{url}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_order_must_be_to_sell_or_to_buy() {
+        let order = NewOrder {
+            item_id: "x".into(), order_type: "gift".into(), platinum: 1, quantity: 1, visible: true,
+            rank: None, subtype: None, per_trade: None,
+        };
+        let wfm = Wfm::for_test("http://127.0.0.1:9".into());
+        assert_eq!(wfm.create_order(&order), Err("Order type must be: sell or buy".into()));
+    }
+
+    #[test]
+    fn debug_output_of_a_session_shows_no_token() {
+        let session = WfmSession {
+            access_token: "secret-access".into(),
+            refresh_token: "secret-refresh".into(),
+            client_id: "client".into(),
+            device_id: "device".into(),
+            username: "me".into(),
+            status: "online".into(),
+            v1_jwt: "secret-v1".into(),
+        };
+        let shown = format!("{session:?} {session:#?}");
+        assert!(!shown.contains("secret"), "{shown}");
+        assert!(shown.contains("[REDACTED]") && shown.contains("me"));
+    }
+
+    #[test]
+    fn tokens_and_passwords_are_masked() {
+        for (text, masked) in [
+            ("Authorization: Bearer abc.def-1_2", "Authorization: Bearer [REDACTED]"),
+            ("set-cookie: JWT=abc123; Path=/", "set-cookie: JWT=[REDACTED]; Path=/"),
+            ("sent jwt abc123, again JWT xyz", "sent jwt [REDACTED], again JWT [REDACTED]"),
+            ("bad token eyJhbGci.eyJzdWIi.c2ln-_9!", "bad token [REDACTED_JWT]!"),
+            ("ışık eyJa.b.c ve eyJd.e.f", "ışık [REDACTED_JWT] ve [REDACTED_JWT]"),
+            (
+                r#"{"refreshToken":"r1","password": "p\"w","n":1}"#,
+                r#"{"refreshToken":"[REDACTED]","password": "[REDACTED]","n":1}"#,
+            ),
+        ] {
+            assert_eq!(redact_sensitive(text), masked);
+        }
+        // Nothing secret: left exactly as it was.
+        for plain in ["HTTP 401: expired", "eyJ", "eyJabc.def", "eyJ.a.b", r#"{"password":["app.account.password_invalid"]}"#] {
+            assert_eq!(redact_sensitive(plain), plain);
+        }
+    }
+
+    #[test]
+    fn an_error_body_is_masked_before_it_is_cut() {
+        let body: &'static str = Box::leak(format!("{}Bearer {}", "x".repeat(280), "s".repeat(80)).into_boxed_str());
+        let (base, _server) = answer_once(403, body);
+        let error = Wfm::for_test(base).my_orders().unwrap_err();
+        assert!(error.contains("Bearer [REDACTED]") && !error.contains("sss"), "{error}");
+    }
+
+    #[test]
+    fn a_failed_login_reports_neither_the_email_nor_the_password() {
+        let (base, _server) = answer_once(401, r#"{"error":"tenno@example.com hunter2"}"#);
+        let error = Wfm::for_test(base).login("tenno@example.com", "hunter2").unwrap_err();
+        assert!(error.starts_with("Login failed") && error.contains("401"), "{error}");
+        assert!(!error.contains("tenno@example.com") && !error.contains("hunter2"), "{error}");
     }
 
     #[test]

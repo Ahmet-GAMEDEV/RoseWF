@@ -43,7 +43,16 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The file is closed on return; Windows cannot rename an open one.
 fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::File::create(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    // Only this user may read the state files; the rename keeps the mode.
+    // Windows has no mode bits: the profile folder's own ACL applies there.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -98,6 +107,22 @@ mod tests {
         atomic_write(&path, b"second").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"second");
         assert_eq!(entries(&dir), ["state.json"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_files_are_readable_by_the_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("mode");
+        let path = dir.join("state.json");
+        let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        atomic_write(&path, b"new").unwrap();
+        assert_eq!(mode(), 0o600);
+        // A world-readable file from an older version is tightened by the next save.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        atomic_write(&path, b"again").unwrap();
+        assert_eq!(mode(), 0o600);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

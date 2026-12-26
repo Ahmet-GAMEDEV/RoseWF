@@ -38,7 +38,7 @@ const WFM_ERROR       = "text-12 text-danger py-1";
 const WFM_REMEMBER    = "flex items-center gap-1.5 text-12 text-muted cursor-pointer select-none";
 const WFM_BTN_PRIMARY = "bg-orokin border-0 rounded-6 text-background text-13 font-bold px-4 py-2 cursor-pointer transition-[opacity] duration-100 hover:opacity-85 disabled:opacity-40 disabled:cursor-default";
 const WFM_ALT_NOTE    = "text-11 text-muted leading-normal mt-2";
-const WFM_ALT_LINK    = "text-info underline";
+const WFM_ALT_LINK    = "select-all text-info";
 const WFM_TRADING     = "flex flex-col h-full overflow-hidden gap-3 p-3";
 const WFM_HEADER      = "orokin-card flex items-center px-2 shrink-0 gap-2";
 const WFM_TABS        = "flex gap-1";
@@ -158,9 +158,8 @@ function LoginPanel({ onLogin }: { onLogin: (u: string) => void }) {
 
         <p className={WFM_ALT_NOTE}>
           Siteye Steam, Xbox, Discord ya da GitHub ile mi giriyorsun? Önce{" "}
-          <a className={WFM_ALT_LINK} href="https://warframe.market/settings/account" target="_blank" rel="noreferrer">
-            warframe.market/settings/account
-          </a>{" "}
+          {/* Not a link: the app may not open addresses. One click selects it for copying. */}
+          <span className={WFM_ALT_LINK}>warframe.market/settings/account</span>{" "}
           sayfasındaki <strong>Create credentials</strong> bölümünden bir e-posta ve şifre oluştur, sonra onlarla gir.
         </p>
       </div>
