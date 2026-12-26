@@ -144,3 +144,21 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build sıfır uyarı/hata ile geçti. `git diff` satır satır incelendi; Windows blokları ve Linux derleme güvenliği tam korundu.
 - **Değişen dosyalar:** `src-tauri/Cargo.toml`, `src-tauri/src/lib.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src/seller/types.ts`, `src/seller/SellerSettings.tsx`
 - **Doğrulama çıktıları:** `cargo test` → **136 passed, 0 failed** (+3 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Görev 8] Premium Orokin/Warframe Arayüz Yenilemesi & Yeni Analitik/Fırsat Ekranları
+- **Durum:** Tamamlandı
+- **Commit:** `task8-premium-ui-and-analytics` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `engine.rs` / `engine_tests.rs` / `types.ts`: `DailyStat { date, platinum, count }` ve `SalesSummary.daily_series` (son 14 UTC günü, boş günler `0`, kronolojik sıralı) eklendi ve testlendi.
+  2. `src/styles/tailwind.css` / `src-tauri/tauri.conf.json` / `src/App.tsx`: Void/Orokin koyu estetik (`#080b11` zemin, `#e0b454` Orokin altın, `#38d9c0` Void teal, `.orokin-card`/`.orokin-badge`, `live-pulse` animasyonu), özel SVG amblem, 4 sekmeli komuta başlığı ve canlı durum kapsülü eklendi.
+  3. `src/seller/OpportunitiesView.tsx` + `insights.ts` + `lines.tsx` + `cards.tsx`: Anında Alıcılar (tek tık WFM fısıltı kopyalama), Yükseliş Trendindeki Eşyalar, En Değerli Kalemler ve Düşüş Uyarısı ekranı eklendi (sıfır ek ağ isteği).
+  4. `src/seller/AnalyticsView.tsx`: 4 KPI kartı, sıfır harici kütüphaneli 14 günlük responsive SVG platin grafiği (tablo açılımı dahil), kategori bazlı portföy dağılımı ve madalyalı En Çok Kazandıran 5 Eşya liderlik tablosu eklendi.
+  5. `SellerView.tsx` & `SellerSettings.tsx`: Kontrol çubuğu, günlük takas ilerleme çubuğu ve 3 gruplu ayar kartları yenilendi.
+- **Nasıl yapıldı:**
+  - Ortak satır yardımcıları `lines.tsx`, fırsat türetmeleri `insights.ts` ve KPI/Panel bileşenleri `cards.tsx` olarak ayrıştırılarak `App.tsx` sekme rozeti ile `OpportunitiesView` tek doğruluk kaynağını paylaştı.
+  - Sıfır yeni npm bağımlılığı eklendi; tüm grafik ve amblemler saf SVG + Tailwind CSS ile hafif tutuldu.
+- **Supervisor Denetimi:** Diff, `OpportunitiesView.tsx` ve `AnalyticsView.tsx` incelendi. Supervisor tarafından iki ince düzeltme eklendi: (1) `tauri.conf.json` `backgroundColor` değeri açılış geçişi olmaması için `#080b11` ile eşitlendi; (2) `DailyChart` içine boş `series` dizisine karşı sıfıra bölme koruması eklendi. Ardından `npm run build`, `cargo test` ve `cargo clippy --all-targets` yeniden doğrulandı.
+- **Değişen dosyalar:** `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/tauri.conf.json`, `src/styles/tailwind.css`, `src/App.tsx`, `src/seller/types.ts`, `src/seller/SellerView.tsx`, `src/seller/SellerSettings.tsx`, `src/seller/tableTools.tsx`, `src/seller/OpportunitiesView.tsx` (yeni), `src/seller/AnalyticsView.tsx` (yeni), `src/seller/insights.ts` (yeni), `src/seller/lines.tsx` (yeni), `src/seller/cards.tsx` (yeni)
+- **Doğrulama çıktıları:** `cargo test` → **137 passed, 0 failed** (+1 yeni 14 günlük seri testi); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.

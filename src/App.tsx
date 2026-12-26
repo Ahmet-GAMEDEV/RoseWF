@@ -3,13 +3,40 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "./constants/tauri";
 import WfmTrading from "./market/WfmTrading";
+import AnalyticsView from "./seller/AnalyticsView";
+import { opportunityCount } from "./seller/insights";
+import OpportunitiesView from "./seller/OpportunitiesView";
 import SellerView from "./seller/SellerView";
-import type { SellerState } from "./seller/types";
+import type { Mode, SellerState } from "./seller/types";
 import type { WfmItem } from "./types/market";
 
-type Page = "seller" | "trading";
+type Page = "seller" | "opportunities" | "analytics" | "trading";
+
+const PAGES: [Page, string][] = [
+  ["seller", "Otomatik satıcı"],
+  ["opportunities", "Fırsatlar"],
+  ["analytics", "Analitik"],
+  ["trading", "İlanlar ve mesajlar"],
+];
+
+const STATUS: Record<Mode, { label: string; color: string }> = {
+  live: { label: "Canlı", color: "text-success" },
+  trial: { label: "Deneme", color: "text-orokin" },
+  stopped: { label: "Durduruldu", color: "text-muted" },
+};
 
 const POLL_MS = 2000;
+
+function Emblem() {
+  return (
+    <svg viewBox="0 0 32 32" className="size-7 shrink-0 text-orokin" fill="none" stroke="currentColor" aria-hidden="true">
+      <path d="M16 1.5 30.5 16 16 30.5 1.5 16Z" strokeWidth="1.5" />
+      <path d="M16 6.5c1.2 5.4 4.1 8.3 9.5 9.5-5.4 1.2-8.3 4.1-9.5 9.5-1.2-5.4-4.1-8.3-9.5-9.5 5.4-1.2 8.3-4.1 9.5-9.5Z"
+        strokeWidth="1.2" fill="currentColor" fillOpacity="0.16" />
+      <circle cx="16" cy="16" r="2.2" fill="var(--color-void-teal)" stroke="none" />
+    </svg>
+  );
+}
 
 export default function App() {
   const [page, setPage] = useState<Page>("seller");
@@ -61,25 +88,56 @@ export default function App() {
     if (next === "trading") setUnread(false);
   };
 
+  const plan = state?.plan ?? null;
+  const chances = useMemo(() => opportunityCount(plan), [plan]);
+  const status = state ? STATUS[state.mode] : null;
+
   return (
     <div className="flex h-full flex-col">
-      <header className="flex h-(--header-h) shrink-0 items-center gap-1 border-b border-border bg-surface px-3">
-        <h1 className="mr-4 text-14 font-bold">FrameForge Trader</h1>
-        {([["seller", "Otomatik satıcı"], ["trading", "İlanlar ve mesajlar"]] as const).map(([id, label]) => (
-          <button key={id} onClick={() => open(id)} aria-current={page === id ? "page" : undefined}
-            className={`cursor-pointer rounded-6 px-3 py-1.5 text-13 font-semibold ${page === id ? "bg-white/10 text-foreground" : "text-muted hover:text-foreground"}`}>
-            {label}
-            {id === "trading" && unread && page !== "trading" && <span className="ml-1.5 inline-block size-2 rounded-full bg-accent" aria-label="yeni mesaj" />}
-          </button>
-        ))}
-        <span className="ml-auto text-12 text-muted">
-          {username ?? <button className="cursor-pointer text-info hover:underline" onClick={() => open("trading")}>Giriş yapılmadı</button>}
-        </span>
+      <header className="relative flex h-(--header-h) shrink-0 items-center gap-3 border-b border-border bg-surface/80 px-3">
+        <span className="pointer-events-none absolute inset-x-0 -bottom-px h-px bg-linear-to-r from-transparent via-orokin/60 to-transparent" />
+        <div className="flex shrink-0 items-center gap-2">
+          <Emblem />
+          {/* Narrow windows keep the emblem only, so the tabs and status fit. */}
+          <h1 className="text-14 font-bold tracking-0.02 max-[1000px]:sr-only">FrameForge <span className="text-orokin">Trader</span></h1>
+        </div>
+        <nav className="flex h-full min-w-0 items-stretch" aria-label="Sayfalar">
+          {PAGES.map(([id, label]) => (
+            <button key={id} onClick={() => open(id)} aria-current={page === id ? "page" : undefined}
+              className={`flex cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 text-13 font-semibold transition-colors max-[900px]:px-1.5 max-[900px]:text-12 ${page === id
+                ? "border-orokin bg-linear-to-t from-orokin/12 to-transparent text-orokin-bright"
+                : "border-transparent text-muted hover:text-foreground"}`}>
+              {label}
+              {id === "opportunities" && chances > 0 && (
+                <span className="orokin-badge text-void-teal" title="Alıcısı olan veya yükselişteki eşya">{chances}</span>
+              )}
+              {id === "trading" && unread && page !== "trading" && (
+                <span className="size-2 rounded-full bg-void-teal text-void-teal motion-safe:animate-live-pulse" role="img" aria-label="yeni mesaj" />
+              )}
+            </button>
+          ))}
+        </nav>
+        <div className="ml-auto flex shrink-0 items-center gap-2 rounded-full border border-border bg-background/70 px-3 py-1 text-11">
+          <span className={`flex items-center gap-1.5 font-bold ${status?.color ?? "text-muted"}`}>
+            <span className={`size-2 rounded-full bg-current ${state && state.mode !== "stopped" ? "motion-safe:animate-live-pulse" : ""}`} />
+            {status?.label ?? "Bağlanıyor…"}
+          </span>
+          {state && (
+            <span className="border-l border-border pl-2 text-muted" title={state.gameRunning ? "Warframe açık" : "Warframe kapalı"}>
+              <span className="max-[900px]:hidden">Warframe</span><span className="min-[900px]:hidden">WF</span> {state.gameRunning ? "açık" : "kapalı"}
+            </span>
+          )}
+          <span className="max-w-32 truncate border-l border-border pl-2 max-[900px]:max-w-20">
+            {username ?? <button className="cursor-pointer text-info hover:underline" onClick={() => open("trading")}>Giriş yapılmadı</button>}
+          </span>
+        </div>
       </header>
       <main className="min-h-0 flex-1">
         <div className={page === "seller" ? "h-full" : "hidden"}>
           {state && <SellerView state={state} onChanged={refresh} />}
         </div>
+        {page === "opportunities" && state && <OpportunitiesView state={state} onChanged={refresh} />}
+        {page === "analytics" && state && <AnalyticsView state={state} />}
         {/* Stays mounted: it restores the session and collects whispers. */}
         <div className={page === "trading" ? "h-full overflow-y-auto" : "hidden"}>
           <WfmTrading wfmItems={items} imageMap={imageMap} onNewWhisper={onNewWhisper} onLoginChange={onLoginChange}

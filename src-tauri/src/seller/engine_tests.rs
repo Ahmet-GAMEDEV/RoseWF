@@ -783,7 +783,35 @@ fn sales_are_summed_for_today_the_week_and_all_time() {
     assert_eq!((s.today_plat, s.today_count), (25, 2));
     assert_eq!((s.week_plat, s.week_count), (75, 4));
     assert_eq!((s.total_plat, s.total_count), (176, 6));
-    assert_eq!(summarize_sales(&[], now()), SalesSummary::default());
+    let none = summarize_sales(&[], now());
+    assert_eq!(SalesSummary { daily_series: vec![], ..none }, SalesSummary::default());
+}
+
+#[test]
+fn the_daily_series_holds_the_last_fourteen_utc_days() {
+    let sales = [
+        // Fourteen days back is outside, thirteen is the first entry.
+        traded("2026-12-11T23:59:59Z", &["too old"], 1000),
+        traded("2026-12-12T00:00:00Z", &["first"], 7),
+        traded("2026-12-24T23:59:59Z", &["yesterday"], 30),
+        traded("2026-12-25T00:00:00Z", &["today"], 40),
+        traded("2026-12-25T11:00:00Z", &[], -55),
+        // A clock that ran ahead must not end up in another day.
+        traded("2026-12-26T00:00:00Z", &["tomorrow"], 500),
+    ];
+    let series = summarize_sales(&sales, now()).daily_series;
+    assert_eq!(series.len(), 14);
+    let dates: Vec<&str> = series.iter().map(|d| d.date.as_str()).collect();
+    let expected: Vec<String> = (12..=25).map(|day| format!("2026-12-{day}")).collect();
+    assert_eq!(dates, expected);
+    let traded_days: Vec<_> =
+        series.iter().filter(|d| d.count > 0).map(|d| (d.date.as_str(), d.platinum, d.count)).collect();
+    assert_eq!(traded_days, vec![("2026-12-12", 7, 1), ("2026-12-24", 30, 1), ("2026-12-25", -15, 2)]);
+    assert!(series.iter().filter(|d| d.count == 0).all(|d| d.platinum == 0));
+
+    let empty = summarize_sales(&[], now()).daily_series;
+    assert_eq!(empty.len(), 14);
+    assert!(empty.iter().all(|d| d.platinum == 0 && d.count == 0));
 }
 
 #[test]

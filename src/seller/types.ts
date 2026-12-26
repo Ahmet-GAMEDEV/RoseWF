@@ -71,6 +71,8 @@ export interface Offer {
 
 export interface Sale { at: string; player: string; items: string[]; platinum: number; thankYou?: string | null }
 export interface TopSoldItem { name: string; count: number; platinum: number }
+/** One UTC day; `date` is `YYYY-MM-DD`, `platinum` is net. */
+export interface DailyStat { date: string; platinum: number; count: number }
 export interface SalesSummary {
   todayPlat: number;
   todayCount: number;
@@ -79,6 +81,8 @@ export interface SalesSummary {
   totalPlat: number;
   totalCount: number;
   topItems: TopSoldItem[];
+  /** The last 14 days, oldest first. */
+  dailySeries: DailyStat[];
 }
 /** Payload of the `trade-completed` event. */
 export interface TradeCompleted { player: string; items: string[]; platinum: number; thankYou: string | null; autoCopy: boolean }

@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import type { SellerConfig } from "./types";
 
 type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes" | "risingMarginPct";
@@ -44,6 +44,17 @@ const SWITCHES: { key: SwitchKey; label: string; hint: string }[] = [
   { key: "minimizeToTray", label: "Pencereyi kapatınca sistem tepsisine küçült", hint: "Kapatma tuşu programı kapatmak yerine tepsiye alır; tamamen çıkmak için tepsi ikonuna sağ tıkla." },
 ];
 
+const INPUT = "rounded-6 border border-border bg-background px-2 py-1 text-foreground outline-none focus:border-orokin/60";
+
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <fieldset className="min-w-0 rounded-10 border border-border bg-background/50 p-3">
+      <legend className="px-1 text-13 font-bold text-orokin-bright">{title}</legend>
+      <div className="flex flex-col gap-3">{children}</div>
+    </fieldset>
+  );
+}
+
 function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: SellerConfig) => void }) {
   const [draft, setDraft] = useState(() => numbers(config));
   // Values the backend clamped, or changed elsewhere, show up here again.
@@ -65,33 +76,54 @@ function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: 
     if (value !== get(config)) onSave(set(config, value));
   };
 
-  return (
-    <div className="flex max-w-150 flex-col gap-3 p-4 text-12">
-      {NUMBERS.map(field => (
-        <label key={field.key} className="flex items-center gap-4">
-          <span className="flex-1"><span className="font-semibold">{field.label}</span><br /><span className="text-muted">{field.hint}</span></span>
-          <input type="number" min={field.min} max={field.max} value={draft[field.key]}
-            onChange={e => setDraft({ ...draft, [field.key]: e.target.value })}
-            onBlur={() => commit(field)}
-            onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}
-            className="w-20 rounded-5 border border-border bg-background px-2 py-1 text-right text-foreground" />
-        </label>
-      ))}
-      <label className="flex flex-col gap-1">
-        <span><span className="font-semibold">Takas sonrası teşekkür kalıbı</span><br />
-          <span className="text-muted">Takas bitince /w &lt;oyuncu&gt; ile başlayan kopyalanabilir mesaj üretilir. Boş bırakırsan kapalı.</span></span>
-        <input type="text" maxLength={200} value={thankYou}
-          onChange={e => setThankYou(e.target.value)}
-          onBlur={commitThankYou}
+  const numberRow = (key: string) => {
+    const field = NUMBERS.find(f => f.key === key)!;
+    return (
+      <label key={field.key} className="flex items-center gap-4">
+        <span className="flex-1"><span className="font-semibold">{field.label}</span><br /><span className="text-muted">{field.hint}</span></span>
+        <input type="number" min={field.min} max={field.max} value={draft[field.key]}
+          onChange={e => setDraft({ ...draft, [field.key]: e.target.value })}
+          onBlur={() => commit(field)}
           onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}
-          className="rounded-5 border border-border bg-background px-2 py-1 text-foreground" />
+          className={`${INPUT} w-20 shrink-0 text-right tabular-nums`} />
       </label>
-      {SWITCHES.map(({ key, label, hint }) => (
-        <label key={key} className="flex cursor-pointer items-center gap-4">
-          <span className="flex-1"><span className="font-semibold">{label}</span><br /><span className="text-muted">{hint}</span></span>
-          <input type="checkbox" checked={config[key]} onChange={e => onSave({ ...config, [key]: e.target.checked })} className="size-4 accent-accent" />
-        </label>
-      ))}
+    );
+  };
+
+  const switchRow = (wanted: SwitchKey) => {
+    const { key, label, hint } = SWITCHES.find(s => s.key === wanted)!;
+    return (
+      <label key={key} className="flex cursor-pointer items-center gap-4">
+        <span className="flex-1"><span className="font-semibold">{label}</span><br /><span className="text-muted">{hint}</span></span>
+        <input type="checkbox" checked={config[key]} onChange={e => onSave({ ...config, [key]: e.target.checked })} className="size-4 shrink-0 accent-orokin" />
+      </label>
+    );
+  };
+
+  return (
+    <div className="flex flex-col gap-3 p-3 text-12">
+      <div className="grid items-start gap-3 md:grid-cols-2 xl:grid-cols-3">
+        <Group title="Satış Kuralları">
+          {["maxListings", "minWeeklySales", "dailyTrades"].map(numberRow)}
+          {(["keepUnbuiltSets", "sellSingles"] as const).map(switchRow)}
+        </Group>
+        <Group title="Fiyat & Dukat Stratejisi">
+          {["minPrice", "risingMarginPct", "ducat-low", "ducat-mid", "ducat-high"].map(numberRow)}
+        </Group>
+        <Group title="Otomasyon & Konfor">
+          {numberRow("cycleMinutes")}
+          {(["autoStatus", "resumeOnStart", "autoCopyThankYou", "minimizeToTray"] as const).map(switchRow)}
+          <label className="flex flex-col gap-1">
+            <span><span className="font-semibold">Takas sonrası teşekkür kalıbı</span><br />
+              <span className="text-muted">Takas bitince /w &lt;oyuncu&gt; ile başlayan kopyalanabilir mesaj üretilir. Boş bırakırsan kapalı.</span></span>
+            <input type="text" maxLength={200} value={thankYou}
+              onChange={e => setThankYou(e.target.value)}
+              onBlur={commitThankYou}
+              onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}
+              className={INPUT} />
+          </label>
+        </Group>
+      </div>
       <p className="text-muted">Kilitli eşya: {config.locked.length || "yok"}{config.locked.length > 0 && ". Kilidi Tutulan sekmesinden açabilirsin."}</p>
     </div>
   );

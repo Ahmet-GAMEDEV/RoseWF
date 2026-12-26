@@ -43,9 +43,8 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 - [x] **7. Windows Sistem Tepsisi (Minimize to Tray):**
   - *Tamamlandı:* Tauri v2 `tray-icon` özelliği, `Config.minimize_to_tray` (varsayılan kapalı), sağ tık tepsi menüsü (`Pencereyi göster`, `Canlı satışı başlat / Durdur`, `Çıkış`), sol tık pencere açma, `catch_unwind` ile güvenli Linux/Windows kurulumu ve ikinci kopya koruması eklendi.
 
-- [ ] **8. Premium Orokin/Warframe Arayüz Yenilemesi & Yeni Analitik/Fırsat Ekranları:**
-  - `src/styles/tailwind.css`, `src/App.tsx`, `src/seller/`, `src/market/`: Modern Orokin/Void koyu estetik (altın & teal vurgular, zarif kart hiyerarşisi, canlı üst durum barı, net trend/marj rozetleri, duyarlı düzen).
-  - Yeni görünümler: **Fırsatlar & Trend Panosu** (yükselişteki eşyalar, anında yüksek alıcı teklifleri, marj özetleri) ve **Kazanç & Performans Analitiği** (günlük/haftalık platin SVG grafiği, kategori dağılımı, en kârlı kalemler).
+- [x] **8. Premium Orokin/Warframe Arayüz Yenilemesi & Yeni Analitik/Fırsat Ekranları:**
+  - *Tamamlandı:* Orokin/Void koyu cam tema (`tailwind.css`, `tauri.conf.json` `#080b11`), geometrik SVG amblemli 4 sekmeli komuta başlığı, `OpportunitiesView.tsx` (Anında Alıcılar / Yükseliş / En Değerli / Düşüş Uyarısı), `AnalyticsView.tsx` (14 günlük SVG platin grafiği + portföy dağılımı + ilk 5 liderlik tablosu), `DailyStat` Rust serisi ve 3 gruplu cilalanmış ayar/satıcı ekranları eklendi.
 
 ---
 

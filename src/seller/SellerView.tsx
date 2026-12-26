@@ -3,22 +3,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
 import type { DucatLine, KeepLine, Mode, Sale, SalesSummary, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
+import { buyerWhisper, detail, KINDS, signed, totalValue, TrendBadge } from "./lines";
 import SellerSettings from "./SellerSettings";
 import { BTN, CopyButton, NUM, PLAIN_VIEW, SortHeader, TH, Toolbar, useRows, type Columns, type View } from "./tableTools";
 
-const MODES: { id: Mode; label: string; hint: string }[] = [
-  { id: "stopped", label: "Durdur", hint: "Hiçbir şey yapmaz. Açık ilanlar yerinde kalır." },
-  { id: "trial", label: "Deneme", hint: "Ne yapacağına karar verir ve gösterir, ilan açmaz." },
-  { id: "live", label: "Canlı", hint: "İlanları kendisi açar, fiyatlarını günceller ve kaldırır." },
+const MODES: { id: Mode; label: string; hint: string; active: string }[] = [
+  { id: "stopped", label: "Durdur", hint: "Hiçbir şey yapmaz. Açık ilanlar yerinde kalır.", active: "bg-white/12 text-foreground" },
+  { id: "trial", label: "Deneme", hint: "Ne yapacağına karar verir ve gösterir, ilan açmaz.", active: "bg-orokin text-background" },
+  { id: "live", label: "Canlı", hint: "İlanları kendisi açar, fiyatlarını günceller ve kaldırır.", active: "bg-success text-background" },
 ];
 
-const KINDS: Record<SellLine["kind"], string> = {
-  set: "Set", primePart: "Prime parça", mod: "Mod", arcane: "Arcane", relic: "Relic", riven: "Riven", other: "Diğer",
-};
-
-const TD = "border-t border-border/40 px-2 py-1.5 align-top";
-
-const total = (lines: SellLine[]) => lines.reduce((sum, l) => sum + l.price * l.quantity, 0);
+const TD = "border-t border-border/50 px-2 py-1.5 align-top";
+const ROW = "transition-colors hover:bg-orokin/6";
 
 type TableTab = "sell" | "waiting" | "ducats" | "kept" | "sales";
 type Tab = TableTab | "log" | "settings";
@@ -42,15 +38,6 @@ const keptTexts = (k: KeepLine) => [k.name, k.reason];
 const saleTexts = (s: Sale) => [...s.items, s.player];
 
 const NO_MATCH = "Aramana veya filtrene uyan satır yok.";
-
-/** The message a buyer expects, as warframe.market itself writes it. */
-function buyerWhisper(l: SellLine, buyer: { user: string; price: number }) {
-  const variant = [l.rank != null ? `rank ${l.rank}` : null, l.subtype].filter(Boolean).join(", ");
-  const name = variant ? `${l.name} (${variant})` : l.name;
-  return `/w ${buyer.user} Hi! I want to sell: "${name}" for ${buyer.price} platinum. (warframe.market)`;
-}
-
-const signed = (platinum: number) => `${platinum > 0 ? "+" : ""}${platinum}p`;
 
 function SalesStats({ summary }: { summary: SalesSummary }) {
   const cards: [string, number, number, string?][] = [
@@ -92,21 +79,30 @@ function time(iso: string) {
     : `${d.toLocaleDateString("tr-TR", { day: "numeric", month: "short" })} ${clock}`;
 }
 
-function detail(l: SellLine) {
-  const parts = [KINDS[l.kind]];
-  if (l.rank != null) parts.push(`seviye ${l.rank}`);
-  if (l.subtype) parts.push(l.subtype);
-  return parts.join(" · ");
+function Metric({ label, value, tone, title }: { label: string; value: ReactNode; tone: string; title: string }) {
+  return (
+    <div className="rounded-8 border border-border bg-background/60 px-3 py-1" title={title}>
+      <div className="orokin-eyebrow">{label}</div>
+      <div className={`text-15 font-bold leading-1.25 tabular-nums ${tone}`}>{value}</div>
+    </div>
+  );
 }
 
-function TrendBadge({ line }: { line: SellLine }) {
-  if (line.trend === "stable") return null;
-  const rising = line.trend === "rising";
+function TradeAllowance({ used, limit }: { used: number; limit: number }) {
+  const full = limit > 0 && used >= limit;
   return (
-    <span className={`ml-1.5 whitespace-nowrap text-10 ${rising ? "text-success" : "text-danger"}`}
-      title="Son 7 günün satış fiyatı, 15–90 gün öncesine göre">
-      {rising ? "↗ +" : "↘ "}{Math.round(line.trendPct)}%
-    </span>
+    <div className="min-w-36" title="Bugün kullanılan takas hakkı (UTC)">
+      <div className="flex justify-between gap-3 text-11">
+        <span className="text-muted">Günlük takas</span>
+        <span className={`font-semibold tabular-nums ${full ? "text-warning" : ""}`}>{used}{limit > 0 ? `/${limit}` : " · sınırsız"}</span>
+      </div>
+      {limit > 0 && (
+        <div className="mt-1 h-1.5 overflow-hidden rounded-3 bg-white/8" role="progressbar" aria-label="Günlük takas"
+          aria-valuemin={0} aria-valuemax={limit} aria-valuenow={Math.min(used, limit)}>
+          <div className={`h-full rounded-r-3 ${full ? "bg-warning" : "bg-void-teal"}`} style={{ width: `${Math.min(100, (used / limit) * 100)}%` }} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -179,7 +175,7 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
 
   const listed = useMemo(() => new Set(state.managed.map(m => m.key)), [state.managed]);
   const ducats = useMemo(() => plan?.ducats.reduce((sum, d) => sum + d.ducats * d.quantity, 0) ?? 0, [plan]);
-  const totals = useMemo(() => ({ sell: total(plan?.sell ?? []), waiting: total(plan?.waiting ?? []) }), [plan]);
+  const totals = useMemo(() => ({ sell: totalValue(plan?.sell ?? []), waiting: totalValue(plan?.waiting ?? []) }), [plan]);
   const shownError = error ?? state.error;
 
   const lockButton = (slug: string, name: string) => {
@@ -205,10 +201,12 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
       {th("weekly", "Haftalık", true)}<th className={TH}>Neden</th><th className={TH} />
     </>}>
       {lines.map(l => (
-        <tr key={l.key}>
+        <tr key={l.key} className={ROW}>
           <td className={TD}>
-            <div className="font-semibold">
-              {l.name}{listed.has(l.key) && <span className="ml-1.5 text-10 text-success">ilanda</span>}<TrendBadge line={l} />
+            <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+              {l.name}
+              {listed.has(l.key) && <span className="orokin-badge text-void-teal">ilanda</span>}
+              <TrendBadge line={l} />
             </div>
             <div className="text-11 text-muted">{detail(l)}</div>
           </td>
@@ -220,8 +218,8 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
             {l.reason}
             {l.marginNote && <div className={l.trend === "falling" ? "text-danger" : "text-success"}>{l.marginNote}</div>}
             {l.buyer && (
-              <div className="flex flex-wrap items-center gap-2 text-success">
-                <span>{l.buyer.user} şu an {l.buyer.price}p veriyor</span>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <span className="orokin-badge text-success">{l.buyer.user} şu an {l.buyer.price}p veriyor</span>
                 <CopyButton label="Fısıltı kopyala" text={buyerWhisper(l, l.buyer)} />
               </div>
             )}
@@ -244,34 +242,40 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
   ];
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-3">
-      <section className="flex flex-wrap items-center gap-3 rounded-8 border border-border bg-surface p-3">
-        <div className="flex overflow-hidden rounded-6 border border-border" role="group" aria-label="Çalışma modu">
-          {MODES.map(m => (
-            <button key={m.id} title={m.hint} aria-pressed={state.mode === m.id} onClick={() => chooseMode(m.id)}
-              className={`cursor-pointer px-3.5 py-1.5 text-13 font-semibold ${state.mode === m.id
-                ? m.id === "live" ? "bg-success text-background" : m.id === "trial" ? "bg-accent text-background" : "bg-white/12 text-foreground"
-                : "text-muted hover:bg-white/6"}`}>
-              {m.label}
+    <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3">
+      <section className="orokin-card flex flex-col gap-2 p-3">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex gap-0.5 rounded-8 border border-border bg-background p-0.5" role="group" aria-label="Çalışma modu">
+            {MODES.map(m => (
+              <button key={m.id} title={m.hint} aria-pressed={state.mode === m.id} onClick={() => chooseMode(m.id)}
+                className={`cursor-pointer rounded-6 px-3.5 py-1.5 text-13 font-bold transition-colors ${state.mode === m.id
+                  ? m.active : "text-muted hover:bg-white/6"}`}>
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <TradeAllowance used={state.tradesToday} limit={config.dailyTrades} />
+          <div className="flex flex-wrap gap-2">
+            <Metric label="Aktif ilan" tone="text-void-teal" title="Botun yönettiği ilanlar / en çok açık ilan"
+              value={`${state.managed.length}/${config.maxListings}`} />
+            <Metric label="Toplam platin" tone="text-price-platinum" title="Satılacak ve sıradaki eşyalar"
+              value={plan ? `${totals.sell + totals.waiting}p` : "–"} />
+            <Metric label="Dukat" tone="text-ducat" title="Baro kiosku için ayrılan parçalar" value={plan ? ducats : "–"} />
+          </div>
+          <div className="ml-auto flex flex-wrap gap-2">
+            <button className={BTN} disabled={state.mode === "stopped" || state.busy} onClick={() => run("seller_run_now")}>
+              {state.busy ? "Hesaplıyor…" : "Şimdi hesapla"}
             </button>
-          ))}
+            {state.managed.length > 0 && (
+              <button className={BTN} onClick={() => setConfirming("clear")}>Botun ilanlarını kaldır</button>
+            )}
+          </div>
         </div>
-        <p className="min-w-60 flex-1 text-12 text-muted">
+        <p className="text-11 text-muted">
           {MODES.find(m => m.id === state.mode)?.hint}
-          <br />
-          {plan ? <>Envanter {time(plan.inventoryAt)} · </> : null}
-          {state.lastCycle ? <>son karar {time(state.lastCycle)} · </> : null}
-          Warframe {state.gameRunning ? "açık" : "kapalı"} · bugün {state.tradesToday}
-          {config.dailyTrades > 0 ? `/${config.dailyTrades}` : ""} takas
+          {plan ? <> · Envanter {time(plan.inventoryAt)}</> : null}
+          {state.lastCycle ? <> · son karar {time(state.lastCycle)}</> : null}
         </p>
-        <div className="flex gap-2">
-          <button className={BTN} disabled={state.mode === "stopped" || state.busy} onClick={() => run("seller_run_now")}>
-            {state.busy ? "Hesaplıyor…" : "Şimdi hesapla"}
-          </button>
-          {state.managed.length > 0 && (
-            <button className={BTN} onClick={() => setConfirming("clear")}>Botun ilanlarını kaldır</button>
-          )}
-        </div>
       </section>
 
       {confirming === "live" && (
@@ -309,8 +313,8 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
       )}
 
       {state.offers.length > 0 && (
-        <section className="rounded-8 border border-border bg-surface p-3">
-          <h2 className="mb-2 text-13 font-semibold">Alıcılar</h2>
+        <section className="orokin-card p-3">
+          <h2 className="mb-2 text-13 font-bold text-orokin-bright">Alıcılar</h2>
           <ul className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
             {state.offers.map(o => (
               <li key={o.id} className="flex flex-wrap items-center gap-2 text-12">
@@ -318,7 +322,7 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
                 <span className="font-semibold">{o.from}</span>
                 <span>{o.item}, {o.price}p</span>
                 {o.listedPrice != null && o.diffPct != null && (
-                  <span className={`whitespace-nowrap rounded-5 border px-1.5 text-11 ${o.diffPct < 0 ? "border-warning/60 text-warning" : "border-success/60 text-success"}`}>
+                  <span className={`orokin-badge ${o.diffPct < 0 ? "text-warning" : "text-success"}`}>
                     ilan {o.listedPrice}p · {o.diffPct > 0 ? "+" : ""}{o.diffPct}%
                   </span>
                 )}
@@ -334,11 +338,11 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
         </section>
       )}
 
-      <section className="flex min-h-0 flex-1 flex-col rounded-8 border border-border bg-surface">
+      <section className="orokin-card flex min-h-60 flex-1 flex-col overflow-hidden">
         <nav className="flex flex-wrap gap-1 border-b border-border px-2 pt-2" role="tablist">
           {tabs.map(([id, label]) => (
             <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
-              className={`cursor-pointer border-b-2 px-2.5 py-1.5 text-12 font-semibold ${tab === id ? "border-accent text-foreground" : "border-transparent text-muted hover:text-foreground"}`}>
+              className={`cursor-pointer border-b-2 px-2.5 py-1.5 text-12 font-semibold ${tab === id ? "border-orokin text-orokin-bright" :"border-transparent text-muted hover:text-foreground"}`}>
               {label}
             </button>
           ))}
@@ -373,7 +377,7 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
               <th className={TH} />
             </>}>
               {ducatRows.map(d => (
-                <tr key={d.slug}>
+                <tr key={d.slug} className={ROW}>
                   <td className={`${TD} font-semibold`}>{d.name}</td>
                   <td className={`${TD} ${NUM}`}>{d.quantity}</td>
                   <td className={`${TD} ${NUM} text-ducat`}>{d.ducats * d.quantity}</td>
@@ -389,7 +393,7 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
               {sortHeader("kept")("reason", "Neden")}<th className={TH} />
             </>}>
               {keptRows.map(k => (
-                <tr key={`${k.slug}${k.reason}`}>
+                <tr key={`${k.slug}${k.reason}`} className={ROW}>
                   <td className={`${TD} font-semibold`}>{k.name}</td>
                   <td className={`${TD} ${NUM}`}>{k.quantity}</td>
                   <td className={`${TD} text-muted`}>{k.reason}</td>
@@ -405,7 +409,7 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
               {sortHeader("sales")("player", "Oyuncu")}{sortHeader("sales")("platinum", "Platin", true)}<th className={TH} />
             </>}>
               {saleRows.map(s => (
-                <tr key={`${s.at}${s.player}`}>
+                <tr key={`${s.at}${s.player}`} className={ROW}>
                   <td className={`${TD} text-muted`}>{time(s.at)}</td>
                   <td className={TD}>{s.items.join(", ") || "–"}</td>
                   <td className={TD}>{s.player}</td>

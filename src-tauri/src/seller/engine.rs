@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{Catalog, MarketItem};
@@ -63,6 +63,16 @@ pub struct TopSoldItem {
     pub platinum: i64,
 }
 
+/// Net platinum and number of trades of one UTC day.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyStat {
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    pub platinum: i64,
+    pub count: u32,
+}
+
 /// Totals over every stored trade. Platinum is net: purchases subtract.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,19 +84,36 @@ pub struct SalesSummary {
     pub total_plat: i64,
     pub total_count: u32,
     pub top_items: Vec<TopSoldItem>,
+    /// The last [`SERIES_DAYS`] days, oldest first, days without a trade included.
+    pub daily_series: Vec<DailyStat>,
 }
 
 const TOP_ITEMS: usize = 5;
+const SERIES_DAYS: u64 = 14;
 
 /// Days are UTC days, like the trade allowance; a week is today and the six before.
 pub fn summarize_sales(sales: &[Sale], now: DateTime<Utc>) -> SalesSummary {
     let today = now.date_naive();
-    let mut summary = SalesSummary::default();
+    let mut summary = SalesSummary {
+        daily_series: (0..SERIES_DAYS)
+            .rev()
+            .filter_map(|back| today.checked_sub_days(Days::new(back)))
+            .map(|day| DailyStat { date: day.format("%Y-%m-%d").to_string(), platinum: 0, count: 0 })
+            .collect(),
+        ..Default::default()
+    };
     let mut earners: HashMap<String, (u32, i64)> = HashMap::new();
     for sale in sales {
         let day = sale.at.date_naive();
         summary.total_plat += sale.platinum;
         summary.total_count += 1;
+        // Counted back from today, the last entry. Older and future days have none.
+        let back = usize::try_from((today - day).num_days()).ok();
+        let index = back.and_then(|back| summary.daily_series.len().checked_sub(back + 1));
+        if let Some(stat) = index.map(|i| &mut summary.daily_series[i]) {
+            stat.platinum += sale.platinum;
+            stat.count += 1;
+        }
         if (today - day).num_days() < 7 {
             summary.week_plat += sale.platinum;
             summary.week_count += 1;

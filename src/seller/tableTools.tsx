@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-export const BTN = "cursor-pointer rounded-5 border border-border bg-white/4 px-2.5 py-1 text-12 text-foreground hover:bg-white/10 disabled:cursor-default disabled:opacity-50";
-export const TH = "sticky top-0 bg-surface px-2 py-1.5 text-left text-11 font-semibold text-muted";
+export const BTN = "cursor-pointer rounded-6 border border-border bg-white/4 px-2.5 py-1 text-12 text-foreground transition-colors hover:border-orokin/50 hover:bg-white/10 disabled:cursor-default disabled:border-border disabled:opacity-50";
+export const TH = "sticky top-0 z-10 bg-surface-raised px-2 py-1.5 text-left text-11 font-semibold text-muted shadow-[inset_0_-1px_0_var(--color-border)]";
 export const NUM = "text-right tabular-nums";
 
 export type Sort = { column: string; descending: boolean } | null;
@@ -57,7 +57,7 @@ export function Toolbar({ view, onChange, kinds, children }: {
       <div className="flex items-center gap-1">
         <input type="text" value={view.query} placeholder="Ara…" aria-label="Ara"
           onChange={e => onChange({ ...view, query: e.target.value })}
-          className="w-44 rounded-5 border border-border bg-background px-2 py-1 text-12 text-foreground" />
+          className="w-44 rounded-6 border border-border bg-background px-2 py-1 text-12 text-foreground outline-none focus:border-orokin/60" />
         {view.query && (
           <button className={BTN} aria-label="Aramayı temizle" title="Aramayı temizle" onClick={() => onChange({ ...view, query: "" })}>×</button>
         )}
