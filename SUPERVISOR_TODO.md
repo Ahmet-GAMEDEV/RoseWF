@@ -31,9 +31,8 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 - [x] **3. Akıllı Ticaret & Trend/Gelecek Değerlendirme + Gelişmiş Whisper Fiyat Kontrolü:**
   - *Tamamlandı:* 7g vs 15–90g trend ivmesi (`Sales.trend_pct`), yükseliş trendindeki likit eşyalarda 48s yüksek kâr marjı (`rising_margin_pct`, tavan korumalı) ve canlı ilan fiyatına karşı yüzdelik fark/lowball uyarılı whisper kontrolü eklendi.
 
-- [ ] **4. Takas Sonrası Kalıp Teşekkür Fısıltısı (`EE.log`) & Kapsamlı Edge-Case Testleri:**
-  - `engine.rs` / `planner.rs` / `SellerSettings.tsx` / `SellerView.tsx`: `EE.log` üzerinden takas tamamlandığında özelleştirilebilir kalıp teşekkür mesajı üret (`/w {player} Ty for the trade! Have a great day!` vb.); son takas kartında tek tık kopyalama ve opsiyonel otomatik panoya kopyalama (ToS-uyumlu, oyuna girdi göndermez).
-  - `game_log.rs`, `engine_tests.rs`, `wfm.rs`: `traded_key` (Relic subtype'ları, farklı rank'ler), çoklu eşya ve item-for-item takaslar, 401 token yenileme ve rate-limit edge-case'leri için kapsamlı unit testler.
+- [x] **4. Takas Sonrası Kalıp Teşekkür Fısıltısı (`EE.log`) & Kapsamlı Edge-Case Testleri:**
+  - *Tamamlandı:* Özelleştirilebilir kalıp teşekkür fısıltısı (`thankYouMessage`, `autoCopyThankYou`, `Notice::TradeCompleted`, odak dönüşü yeniden deneme ve Satışlar kopyalama) + 17 yeni edge-case unit testi (`game_log`, `engine`, `wfm`) eklendi.
 
 - [ ] **5. Düşük RAM & Rust/Frontend Performans Optimizasyonu:**
   - `catalog.rs`, `market.rs`, `engine.rs`, `planner.rs`: Gereksiz clone/allocation temizliği, önbellek boyut/yaşam döngüsü sınırları (memory leak / sınırsız büyüme engeli), hızlı lookup yapıları.
@@ -57,3 +56,4 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 ## Kod İncelemesinde Tespit Edilen Geliştirme Alanları (Otonom Denetim Havuzu)
 
 - [ ] **A1. Eskiyen ilanın indirimli fiyatının `min_price` / dukat eşiği altına düşüp silinip yeniden açılma döngüsü (`planner.rs`):** 48/96 saatlik indirim bir ilanı `min_price` (veya `beats_ducats`) altına çekerse silinip ertesi turda sıfırdan yüksek fiyatla yeniden açılabilir; bunu önleyen taban/yaş kuralı ve test ekle.
+- [ ] **A2. Oyun odaktayken yerel Windows pano kopyalama (`platform/windows.rs` / `lib.rs`):** `auto_copy_thank_you` açıkken Warframe odakta olsa bile WebView2 clipboard kısıtına takılmadan Alt-Tab gerektirmeden panoya yazma (yalnızca pano API'si, sıfır tuş/fare girdisi).

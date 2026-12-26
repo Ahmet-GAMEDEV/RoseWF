@@ -1143,4 +1143,106 @@ mod tests {
         // Fourth within the window must be told to wait.
         assert!(rl.try_acquire().is_some());
     }
+
+    #[test]
+    fn rate_limiter_window_slides_one_slot_at_a_time() {
+        let window = Duration::from_secs(60);
+        let mut rl = RateLimiter::new(3, window);
+        for _ in 0..3 {
+            assert!(rl.try_acquire().is_none());
+        }
+        let wait = rl.try_acquire().expect("full");
+        assert!(wait <= window + Duration::from_millis(10) && wait > window - Duration::from_secs(5));
+        assert_eq!(rl.times.len(), 3, "a refused request takes no slot");
+
+        // Only the oldest request leaves the window: exactly one more fits.
+        rl.times[0] = Instant::now().checked_sub(window).unwrap();
+        assert!(rl.try_acquire().is_none());
+        assert!(rl.try_acquire().is_some());
+    }
+
+    #[test]
+    fn rate_limiter_admits_again_after_the_advised_wait() {
+        let mut rl = RateLimiter::new(2, Duration::from_millis(50));
+        assert!(rl.try_acquire().is_none() && rl.try_acquire().is_none());
+        std::thread::sleep(rl.try_acquire().expect("full"));
+        assert!(rl.try_acquire().is_none());
+    }
+
+    /// A local server that answers one request; hands back what it received.
+    fn answer_once(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut reader = BufReader::new(listener.accept().unwrap().0);
+            let (mut request, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                request.push_str(&line);
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut sent = vec![0; length];
+            reader.read_exact(&mut sent).unwrap();
+            request.push_str(&String::from_utf8_lossy(&sent));
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            request
+        });
+        (address, server)
+    }
+
+    fn tokens(wfm: &Wfm) -> (String, String) {
+        let json: serde_json::Value = serde_json::from_str(&wfm.token_json().unwrap()).unwrap();
+        (json["accessToken"].as_str().unwrap().into(), json["refreshToken"].as_str().unwrap().into())
+    }
+
+    #[test]
+    fn a_refresh_sends_the_refresh_token_and_stores_the_new_pair() {
+        let (base, server) = answer_once(200, r#"{"data":{"accessToken":"new","refreshToken":"next"}}"#);
+        let wfm = Wfm::for_test(base);
+        wfm.refresh().unwrap();
+        assert_eq!(tokens(&wfm), ("new".into(), "next".into()));
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /auth/refresh "));
+        assert!(request.contains(r#""refreshToken":"refresh""#));
+    }
+
+    #[test]
+    fn a_refresh_without_a_new_refresh_token_keeps_the_old_one() {
+        let (base, _server) = answer_once(200, r#"{"data":{"accessToken":"new"}}"#);
+        let wfm = Wfm::for_test(base);
+        wfm.refresh().unwrap();
+        assert_eq!(tokens(&wfm), ("new".into(), "refresh".into()));
+    }
+
+    #[test]
+    fn a_failed_refresh_leaves_the_session_as_it_was() {
+        for (status, body) in [(401, r#"{"error":"expired"}"#), (200, r#"{"data":{}}"#), (200, "not json")] {
+            let (base, _server) = answer_once(status, body);
+            let wfm = Wfm::for_test(base);
+            assert!(wfm.refresh().is_err(), "{status} {body}");
+            assert_eq!(tokens(&wfm), ("old".into(), "refresh".into()));
+        }
+    }
+
+    #[test]
+    fn a_login_without_a_refresh_token_cannot_refresh() {
+        // Port 9 is never contacted: the call fails before any request.
+        let wfm = Wfm::for_test("http://127.0.0.1:9".into());
+        wfm.session.lock().unwrap().as_mut().unwrap().refresh_token.clear();
+        assert_eq!(wfm.refresh(), Err("No refresh token".into()));
+        wfm.clear_session();
+        assert_eq!(wfm.refresh(), Err("Not logged in".into()));
+    }
 }

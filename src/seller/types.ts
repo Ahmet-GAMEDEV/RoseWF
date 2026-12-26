@@ -14,6 +14,8 @@ export interface SellerConfig {
   cycleMinutes: number;
   locked: string[];
   risingMarginPct: number;
+  thankYouMessage: string;
+  autoCopyThankYou: boolean;
 }
 
 export interface SellLine {
@@ -62,7 +64,9 @@ export interface Offer {
   reply: string;
 }
 
-export interface Sale { at: string; player: string; items: string[]; platinum: number }
+export interface Sale { at: string; player: string; items: string[]; platinum: number; thankYou?: string | null }
+/** Payload of the `trade-completed` event. */
+export interface TradeCompleted { player: string; items: string[]; platinum: number; thankYou: string | null; autoCopy: boolean }
 export interface LogLine { at: string; level: string; text: string }
 export interface Managed { key: string; name: string; slug: string; price: number; quantity: number; visible: boolean; listedAt: string; repricedAt?: string | null }
 

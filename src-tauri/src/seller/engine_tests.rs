@@ -18,12 +18,16 @@ struct Site {
     calls: Vec<String>,
     token: &'static str,
     next_id: u32,
+    refresh_fails: bool,
 }
 
 impl Site {
     fn answer(&mut self, method: &str, path: &str, token: &str, body: Value) -> (u16, Value) {
         self.calls.push(format!("{method} {path}"));
         if path == "/auth/refresh" {
+            if self.refresh_fails {
+                return (401, json!({ "error": "refresh token expired" }));
+            }
             return (200, json!({ "data": { "accessToken": "new", "refreshToken": "refresh2" } }));
         }
         if token != format!("Bearer {}", self.token) {
@@ -104,6 +108,8 @@ struct Rig {
     site: Arc<Mutex<Site>>,
     catalog: Catalog,
     dir: PathBuf,
+    /// Trade notices the engine sent, in order.
+    notices: Arc<Mutex<Vec<String>>>,
 }
 
 impl Rig {
@@ -114,13 +120,24 @@ impl Rig {
         std::fs::create_dir_all(&dir).unwrap();
         let site = Arc::new(Mutex::new(Site { token, ..Default::default() }));
         let wfm = Arc::new(Wfm::for_test(serve(site.clone())));
-        let engine = Engine::new(wfm, dir.clone(), Box::new(|_| {}));
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let seen = notices.clone();
+        let engine = Engine::new(wfm, dir.clone(), Box::new(move |notice| {
+            let text = match notice {
+                Notice::Sale(s) => format!("sale {}", s.player),
+                Notice::TradeCompleted { sale, auto_copy } => {
+                    format!("trade {} {} {auto_copy} {}", sale.player, sale.platinum, sale.thank_you.unwrap_or_default())
+                }
+                _ => return,
+            };
+            seen.lock().unwrap().push(text);
+        }));
         engine.set_mode(Mode::Live).unwrap();
         let item = |slug: &str, max_rank| MarketItem {
             id: format!("id-{slug}"), slug: slug.into(), name: slug.into(), game_ref: slug.into(), max_rank, ..Default::default()
         };
         let catalog = Catalog::from_items(vec![item("flow", Some(5)), item("part", None), item("mine", None)]);
-        Self { engine, site, catalog, dir }
+        Self { engine, site, catalog, dir, notices }
     }
     /// What the site shows now, read the way a live cycle reads it.
     fn orders(&self) -> Vec<LiveOrder> {
@@ -500,7 +517,7 @@ fn a_sale_counts_until_the_inventory_catches_up() {
 
 #[test]
 fn the_trade_allowance_resets_at_midnight_utc() {
-    let sale = |at: &str| Sale { at: at.parse().unwrap(), player: String::new(), items: vec![], platinum: 1 };
+    let sale = |at: &str| Sale { at: at.parse().unwrap(), player: String::new(), items: vec![], platinum: 1, thank_you: None };
     let sales = [sale("2026-12-24T23:59:00Z"), sale("2026-12-25T00:01:00Z"), sale("2026-12-25T11:00:00Z")];
     assert_eq!(trades_on(&sales, now()), 2);
 }
@@ -513,4 +530,122 @@ fn traded_names_map_to_listing_keys() {
     assert_eq!(traded_key("Flow", &c).as_deref(), Some("flow|0|"));
     assert_eq!(traded_key("A Prime", &c).as_deref(), Some("a_bp||"));
     assert_eq!(traded_key("Unheard Of", &c), None);
+}
+
+#[test]
+fn traded_names_keep_relic_refinement_rank_and_suffix_apart() {
+    let item = |slug: &str, name: &str, max_rank, tags: &[&str]| MarketItem {
+        id: slug.into(), slug: slug.into(), name: name.into(), max_rank,
+        tags: tags.iter().map(|t| t.to_string()).collect(), ..Default::default()
+    };
+    let c = Catalog::from_items(vec![
+        item("meso_k9_relic", "Meso K9 Relic", None, &["relic"]),
+        item("primed_flow", "Primed Flow", Some(10), &["mod"]),
+        item("arcane_grace", "Arcane Grace", Some(5), &["arcane_enhancement"]),
+        item("pistol_riven_mod_veiled", "Pistol Riven Mod (Veiled)", None, &["mod"]),
+        item("ash_prime_systems_blueprint", "Ash Prime Systems Blueprint", None, &["prime"]),
+        item("forma", "Forma", None, &[]),
+    ]);
+    let cases = [
+        ("Meso K9 Relic", "meso_k9_relic||intact"),
+        ("Meso K9 Intact", "meso_k9_relic||intact"),
+        ("Meso K9 Relic [EXCEPTIONAL]", "meso_k9_relic||exceptional"),
+        ("Meso K9 Relic [FLAWLESS]", "meso_k9_relic||flawless"),
+        ("Meso K9 Relic [RADIANT]", "meso_k9_relic||radiant"),
+        ("Meso K9 Radiant", "meso_k9_relic||radiant"),
+        ("Primed Flow", "primed_flow|0|"),
+        ("Primed Flow (R0)", "primed_flow|0|"),
+        ("Primed Flow (R5)", "primed_flow|5|"),
+        ("Primed Flow (R10)", "primed_flow|10|"),
+        ("Arcane Grace (R5)", "arcane_grace|5|"),
+        ("Pistol Riven Mod", "pistol_riven_mod_veiled||unrevealed"),
+        ("Ash Prime Systems", "ash_prime_systems_blueprint||"),
+        ("Ash Prime Systems Blueprint", "ash_prime_systems_blueprint||"),
+        ("Forma Blueprint", "forma||"),
+        // An item without ranks ignores one that was read.
+        ("Forma (R3)", "forma||"),
+    ];
+    for (name, key) in cases {
+        assert_eq!(traded_key(name, &c).as_deref(), Some(key), "{name}");
+    }
+    assert_eq!(traded_key("Rifle Riven Mod", &c), None);
+}
+
+#[test]
+fn the_thank_you_whisper_is_built_from_the_template() {
+    let build = build_thank_you_whisper;
+    let default = Config::default().thank_you_message;
+    assert_eq!(build("Bob", &default).as_deref(), Some("/w Bob Ty for the trade! Have a great day!"));
+    assert_eq!(build(" Bob ", "Thanks {player}, bye {player}").as_deref(), Some("/w Bob Thanks Bob, bye Bob"));
+    assert_eq!(build("Bob", "/w {player} o7").as_deref(), Some("/w Bob o7"));
+    assert_eq!(build("Bob", "/W {player} o7").as_deref(), Some("/W Bob o7"));
+    assert_eq!(build("Bob", "{player}").as_deref(), Some("/w Bob Bob"));
+    assert_eq!(build("Bob", "Ty!\r\nBye\t\u{7}o7\u{2028}").as_deref(), Some("/w Bob Ty! Bye o7"));
+    // Non-ASCII at the start must not be cut in the middle.
+    assert_eq!(build("Bob", "çş teşekkürler").as_deref(), Some("/w Bob çş teşekkürler"));
+    for (player, template) in [("", "Ty"), ("  ", "Ty"), ("Bob", ""), ("Bob", " \n ")] {
+        assert_eq!(build(player, template), None, "{player:?} {template:?}");
+    }
+}
+
+#[test]
+fn a_sale_saved_before_thank_you_messages_still_loads() {
+    let old = r#"{ "at": "2026-12-20T12:00:00Z", "player": "Bob", "items": ["Flow"], "platinum": 10 }"#;
+    let sale: Sale = serde_json::from_str(old).unwrap();
+    assert_eq!((sale.platinum, sale.thank_you.clone()), (10, None));
+    let new = Sale { thank_you: Some("/w Bob ty".into()), ..sale };
+    assert_eq!(serde_json::to_value(new).unwrap()["thankYou"], "/w Bob ty");
+}
+
+fn trade(kind: &str, offered: &[&str], offered_plat: i64, received_plat: i64) -> ParsedTrade {
+    ParsedTrade {
+        with_player: "Bob".into(), trade_type: kind.into(),
+        offered_items: offered.iter().map(|n| (n.to_string(), 1)).collect(), offered_plat,
+        received_items: vec![], received_plat, session_id: String::new(), timestamp: String::new(),
+    }
+}
+
+/// A worker that never reaches the real site.
+fn offline_worker() -> Worker {
+    Worker {
+        market: LiveMarket::new(Arc::new(Wfm::for_test("http://127.0.0.1:9".into()))),
+        catalog: Some((Instant::now(), Arc::new(Catalog::default()))),
+        game: GameData::default(),
+        status: None,
+    }
+}
+
+#[test]
+fn an_item_for_item_trade_counts_but_is_no_sale() {
+    let rig = Rig::new("swap", "old");
+    rig.engine.on_trade(&mut offline_worker(), trade("trade", &["Flow"], 0, 0), Mode::Trial);
+    assert_eq!(rig.engine.snapshot().trades_today, 1);
+    assert_eq!(*rig.notices.lock().unwrap(), ["trade Bob 0 false /w Bob Ty for the trade! Have a great day!"]);
+}
+
+#[test]
+fn every_finished_trade_carries_the_saved_thank_you() {
+    let rig = Rig::new("thanks", "old");
+    rig.engine.set_config(Config { thank_you_message: "o7 {player}".into(), auto_copy_thank_you: true, ..Config::default() });
+    let mut worker = offline_worker();
+    rig.engine.on_trade(&mut worker, trade("sale", &[], 0, 15), Mode::Trial);
+    rig.engine.on_trade(&mut worker, trade("purchase", &[], 20, 0), Mode::Trial);
+    assert_eq!(*rig.notices.lock().unwrap(), ["sale Bob", "trade Bob 15 true /w Bob o7 Bob", "trade Bob -20 true /w Bob o7 Bob"]);
+    assert_eq!(load_store(&rig.dir).sales[0].thank_you.as_deref(), Some("/w Bob o7 Bob"));
+
+    // Switched off: the trade is still recorded, with nothing to copy.
+    rig.engine.set_config(Config { thank_you_message: String::new(), ..Config::default() });
+    rig.engine.on_trade(&mut worker, trade("purchase", &[], 5, 0), Mode::Trial);
+    assert_eq!(rig.engine.snapshot().sales[0].thank_you, None);
+}
+
+#[test]
+fn a_failed_refresh_reports_the_401_and_does_not_retry() {
+    let rig = Rig::new("refresh-fails", "new");
+    rig.site.lock().unwrap().refresh_fails = true;
+    let error = rig.engine.authed(|w| w.my_orders()).map(|_| ()).unwrap_err();
+    assert!(error.contains("HTTP 401"), "{error}");
+    assert_eq!(rig.site.lock().unwrap().calls, ["GET /v2/orders/my", "POST /auth/refresh"]);
+    rig.engine.finish_cycle(Err(error), Mode::Live);
+    assert_eq!(rig.engine.snapshot().mode, Mode::Stopped);
 }

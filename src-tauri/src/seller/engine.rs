@@ -48,6 +48,9 @@ pub struct Sale {
     pub player: String,
     pub items: Vec<String>,
     pub platinum: i64,
+    /// The thank-you whisper for this trade, ready to paste.
+    #[serde(default)]
+    pub thank_you: Option<String>,
 }
 
 /// Copies sold in game that the inventory file does not show yet.
@@ -151,7 +154,10 @@ pub enum Notice {
     /// Listings on the site changed; lists on screen are stale.
     ListingsChanged,
     Offer(Offer),
+    /// Something was sold for platinum.
     Sale(Sale),
+    /// Any finished trade: sale, purchase or item for item.
+    TradeCompleted { sale: Sale, auto_copy: bool },
     Trouble(String),
 }
 
@@ -682,25 +688,32 @@ impl Engine {
     }
 
     fn on_trade(&self, worker: &mut Worker, trade: ParsedTrade, mode: Mode) {
-        let sale = Sale {
+        let mut sale = Sale {
             at: Utc::now(),
             player: trade.with_player.clone(),
             items: trade.offered_items.iter().map(|(n, q)| if *q > 1 { format!("{n} ×{q}") } else { n.clone() }).collect(),
             platinum: trade.received_plat - trade.offered_plat,
+            thank_you: None,
         };
         if trade.trade_type == "sale" {
             self.log("sale", format!("Satıldı: {} → {} ({}p)", sale.items.join(", "), sale.player, sale.platinum));
         }
+        let auto_copy;
         {
             // Purchases use up a daily trade too, so every trade is counted.
             let mut inner = self.lock();
+            sale.thank_you = build_thank_you_whisper(&sale.player, &inner.store.config.thank_you_message);
+            auto_copy = inner.store.config.auto_copy_thank_you;
             inner.store.sales.push(sale.clone());
             let extra = inner.store.sales.len().saturating_sub(SALES_KEPT);
             inner.store.sales.drain(..extra);
             self.save(&inner);
         }
         if trade.trade_type == "sale" {
-            (self.notify)(Notice::Sale(sale));
+            (self.notify)(Notice::Sale(sale.clone()));
+        }
+        if !sale.player.trim().is_empty() {
+            (self.notify)(Notice::TradeCompleted { sale, auto_copy });
         }
         if trade.offered_items.is_empty() {
             return;
@@ -806,6 +819,20 @@ impl Engine {
         self.log("info", format!("Botun açtığı {removed} ilan kaldırıldı."));
         (self.notify)(Notice::ListingsChanged);
     }
+}
+
+/// The whisper to paste after trading with `player`, or `None` when there is
+/// nobody to address or nothing to say. Only ever copied, never typed for the user.
+pub fn build_thank_you_whisper(player: &str, template: &str) -> Option<String> {
+    let player = planner::single_line(player);
+    // Cleaned before the name goes in, so a placeholder alone still counts as text.
+    let template = planner::single_line(template);
+    if player.is_empty() || template.is_empty() {
+        return None;
+    }
+    let text = template.replace("{player}", &player);
+    let is_whisper = text.get(..3).is_some_and(|start| start.eq_ignore_ascii_case("/w "));
+    Some(if is_whisper { text } else { format!("/w {player} {text}") })
 }
 
 /// A missing or unreadable state file means a fresh start.

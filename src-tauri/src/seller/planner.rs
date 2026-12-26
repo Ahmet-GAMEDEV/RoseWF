@@ -35,6 +35,21 @@ pub struct Config {
     pub locked: Vec<String>,
     /// Extra margin a fresh listing of a rising item asks. 0 = off.
     pub rising_margin_pct: u32,
+    /// Whisper offered for copying after a trade; `{player}` is replaced. Empty = off.
+    pub thank_you_message: String,
+    /// Put that whisper on the clipboard by itself. Never types into the game.
+    pub auto_copy_thank_you: bool,
+}
+
+const THANK_YOU_MAX_CHARS: usize = 200;
+
+/// A chat message is one line: line breaks and control characters become a space.
+pub(crate) fn single_line(text: &str) -> String {
+    text.split(|c: char| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl Default for Config {
@@ -51,6 +66,8 @@ impl Default for Config {
             cycle_minutes: 10,
             locked: Vec::new(),
             rising_margin_pct: 15,
+            thank_you_message: "Ty for the trade! Have a great day!".into(),
+            auto_copy_thank_you: false,
         }
     }
 }
@@ -65,6 +82,8 @@ impl Config {
         self.daily_trades = self.daily_trades.min(100);
         self.cycle_minutes = self.cycle_minutes.clamp(5, 240);
         self.rising_margin_pct = self.rising_margin_pct.min(50);
+        let message: String = single_line(&self.thank_you_message).chars().take(THANK_YOU_MAX_CHARS).collect();
+        self.thank_you_message = message.trim_end().to_string();
         self
     }
 }

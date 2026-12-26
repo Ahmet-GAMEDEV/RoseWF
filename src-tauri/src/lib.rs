@@ -88,6 +88,16 @@ struct WhisperEvent {
     timestamp: String,
 }
 
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TradeEvent {
+    player: String,
+    items: Vec<String>,
+    platinum: i64,
+    thank_you: Option<String>,
+    auto_copy: bool,
+}
+
 fn notifier(app: tauri::AppHandle) -> Box<dyn Fn(Notice) + Send + Sync> {
     Box::new(move |notice| {
         let (title, body) = match notice {
@@ -97,6 +107,11 @@ fn notifier(app: tauri::AppHandle) -> Box<dyn Fn(Notice) + Send + Sync> {
             }
             Notice::ListingsChanged => {
                 let _ = app.emit("listings-changed", ());
+                return;
+            }
+            Notice::TradeCompleted { sale, auto_copy } => {
+                let seller::engine::Sale { player, items, platinum, thank_you, .. } = sale;
+                let _ = app.emit("trade-completed", TradeEvent { player, items, platinum, thank_you, auto_copy });
                 return;
             }
             Notice::Offer(o) => (format!("{}: {} ({}p)", o.from, o.item, o.price), o.verdict),

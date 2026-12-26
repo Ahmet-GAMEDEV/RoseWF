@@ -10,4 +10,5 @@ export const TAURI_COMMANDS = {
 export const TAURI_EVENTS = {
   WFM_WHISPER: "wfm-whisper",
   LISTINGS_CHANGED: "listings-changed",
+  TRADE_COMPLETED: "trade-completed",
 } as const;

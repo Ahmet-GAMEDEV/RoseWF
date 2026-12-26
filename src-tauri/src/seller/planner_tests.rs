@@ -436,3 +436,14 @@ fn the_rising_margin_is_limited_and_on_by_default_for_old_settings() {
     let old: Config = serde_json::from_str(r#"{ "minPrice": 7 }"#).unwrap();
     assert_eq!(old.rising_margin_pct, 15);
 }
+
+#[test]
+fn the_thank_you_message_is_one_short_line() {
+    let clean = |text: &str| Config { thank_you_message: text.into(), ..Config::default() }.sanitized().thank_you_message;
+    assert_eq!(clean("  Ty!\r\nBye\u{0}  "), "Ty! Bye");
+    assert_eq!(clean(&"ş".repeat(300)).chars().count(), 200);
+    assert_eq!(clean(&format!("{} x", "a".repeat(199))), "a".repeat(199), "no space left at the cut");
+    assert_eq!(clean(" \n "), "");
+    let old: Config = serde_json::from_str(r#"{ "minPrice": 7 }"#).unwrap();
+    assert_eq!((old.thank_you_message, old.auto_copy_thank_you), (Config::default().thank_you_message, false));
+}

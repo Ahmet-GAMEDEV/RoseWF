@@ -1,6 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { Mode, SellerConfig, SellerState, SellLine } from "./types";
+import { listen } from "@tauri-apps/api/event";
+import { TAURI_EVENTS } from "../constants/tauri";
+import type { Mode, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
 import SellerSettings from "./SellerSettings";
 
 const MODES: { id: Mode; label: string; hint: string }[] = [
@@ -62,6 +64,31 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<number | null>(null);
   const { plan, config } = state;
+  const [lastTrade, setLastTrade] = useState<(TradeCompleted & { thankYou: string }) | null>(null);
+  const [thankYouCopy, setThankYouCopy] = useState<"copied" | "failed" | null>(null);
+  const [copiedSale, setCopiedSale] = useState<string | null>(null);
+
+  const copyThankYou = (text: string) =>
+    navigator.clipboard.writeText(text).then(() => setThankYouCopy("copied"), () => setThankYouCopy("failed"));
+
+  useEffect(() => {
+    const unlisten = listen<TradeCompleted>(TAURI_EVENTS.TRADE_COMPLETED, ({ payload }) => {
+      const { thankYou, autoCopy } = payload;
+      if (!thankYou) return;
+      setLastTrade({ ...payload, thankYou });
+      setThankYouCopy(null);
+      if (autoCopy) void copyThankYou(thankYou);
+    });
+    return () => { unlisten.then(off => off()); };
+  }, []);
+
+  // The webview may refuse the clipboard while the game has focus: copy once the window is back.
+  useEffect(() => {
+    if (thankYouCopy !== "failed" || !lastTrade?.autoCopy) return;
+    const retry = () => void copyThankYou(lastTrade.thankYou);
+    window.addEventListener("focus", retry, { once: true });
+    return () => window.removeEventListener("focus", retry);
+  }, [thankYouCopy, lastTrade]);
 
   const run = (command: string, args?: Record<string, unknown>) => {
     setError(null);
@@ -183,6 +210,20 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
       )}
       {shownError && <p className="rounded-6 border border-danger/50 bg-danger/10 px-3 py-2 text-12 text-danger" role="alert">{shownError}</p>}
 
+      {lastTrade && (
+        <section className="flex flex-wrap items-center gap-2 rounded-8 border border-success/60 bg-success/10 px-3 py-2 text-12" aria-label="Son takas teşekkürü">
+          <span className="font-semibold">Son takas teşekkürü</span>
+          <span>{lastTrade.player}</span>
+          <span className="text-price-platinum">{lastTrade.platinum > 0 ? "+" : ""}{lastTrade.platinum}p</span>
+          <code className="min-w-40 flex-1 select-all break-all">{lastTrade.thankYou}</code>
+          <span role="status" className={thankYouCopy === "failed" ? "text-warning" : "text-success"}>
+            {thankYouCopy === "copied" ? "Panoya kopyalandı" : thankYouCopy === "failed" ? "Kopyalanamadı, düğmeye bas" : ""}
+          </span>
+          <button className={BTN} onClick={() => copyThankYou(lastTrade.thankYou)}>Teşekkürü kopyala</button>
+          <button className={BTN} onClick={() => setLastTrade(null)}>Kapat</button>
+        </section>
+      )}
+
       {state.offers.length > 0 && (
         <section className="rounded-8 border border-border bg-surface p-3">
           <h2 className="mb-2 text-13 font-semibold">Alıcılar</h2>
@@ -261,7 +302,7 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
           )}
           {tab === "sales" && (
             <Table empty="Program açıkken yaptığın takaslar burada listelenir." head={<>
-              <th className={TH}>Zaman</th><th className={TH}>Verdiğin</th><th className={TH}>Oyuncu</th><th className={`${TH} ${NUM}`}>Platin</th>
+              <th className={TH}>Zaman</th><th className={TH}>Verdiğin</th><th className={TH}>Oyuncu</th><th className={`${TH} ${NUM}`}>Platin</th><th className={TH} />
             </>}>
               {state.sales.map(s => (
                 <tr key={`${s.at}${s.player}`}>
@@ -269,6 +310,14 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
                   <td className={TD}>{s.items.join(", ") || "–"}</td>
                   <td className={TD}>{s.player}</td>
                   <td className={`${TD} ${NUM} ${s.platinum >= 0 ? "text-success" : "text-danger"}`}>{s.platinum > 0 ? "+" : ""}{s.platinum}p</td>
+                  <td className={`${TD} text-right`}>
+                    {s.thankYou && (
+                      <button className={BTN} title={s.thankYou} onClick={() => navigator.clipboard.writeText(s.thankYou!).then(() => {
+                        setCopiedSale(s.at);
+                        setTimeout(() => setCopiedSale(null), 1500);
+                      })}>{copiedSale === s.at ? "Kopyalandı" : "Teşekkür kopyala"}</button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </Table>

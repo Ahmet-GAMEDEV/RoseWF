@@ -76,3 +76,20 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build sıfır uyarı/hata ile geçti. `git diff` satır satır incelendi; Windows blokları ve Warframe ToS kuralları tam korundu. Claude'un inceleme sırasında fark ettiği "eskiyen ilanın indirimle `min_price` altına düşüp yeniden açılma" edge-case'i Otonom Denetim Havuzuna (`A1`) kaydedildi.
 - **Değişen dosyalar:** `src-tauri/src/seller/market.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/seller/reconcile.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src/seller/types.ts`, `src/seller/SellerSettings.tsx`, `src/seller/SellerView.tsx`
 - **Doğrulama çıktıları:** `cargo test` → **102 passed, 0 failed** (+15 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Görev 4] Takas Sonrası Kalıp Teşekkür Fısıltısı (`EE.log`) & Kapsamlı Edge-Case Testleri
+- **Durum:** Tamamlandı
+- **Commit:** `task4-trade-thankyou-and-edge-tests` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `planner.rs`: `Config` içine `thank_you_message` (varsayılan `"Ty for the trade! Have a great day!"`, `single_line()` ile tek satır ve 200 karakter sınırı) ve `auto_copy_thank_you` (varsayılan `false`) eklendi.
+  2. `engine.rs` / `lib.rs`: `build_thank_you_whisper()` eklendi (`{player}` desteği, otomatik `/w <oyuncu>` öneki, satır sonu/kontrol karakteri temizliği). `Sale.thank_you` (`#[serde(default)]`) kaydediliyor ve `Notice::TradeCompleted` üzerinden `trade-completed` Tauri olayı UI'ye aktarılıyor.
+  3. `SellerSettings.tsx` / `SellerView.tsx` / `types.ts` / `tauri.ts`: Kalıp metin ayarı, otomatik kopyalama anahtarı, üstte kapatılabilir "Son takas teşekkürü" şeridi (odak dönüşünde otomatik kopyalama yeniden denemesi dahil) ve Satışlar sekmesinde tek tık "Teşekkür kopyala" butonu eklendi.
+  4. Kapsamlı edge-case testleri (`game_log.rs`, `engine_tests.rs`, `wfm.rs`): çoklu/PUA rank'li takaslar, item-for-item takaslar, `MAX_TRADE_BUFFER_BYTES` taşma ve UTF-8 sınır güvenliği, `traded_key` (Relic subtype/rank/veiled riven/Blueprint), 401 refresh başarı/hata yolları ve `RateLimiter` pencere kayması testlendi.
+- **Nasıl yapıldı:**
+  - `Notice::Sale` yalnızca platin satışlarında masaüstü bildirimi göstermek için korundu; UI teşekkürü için ayrı `Notice::TradeCompleted` eklenerek item-for-item takaslarda yanlış satış bildirimi üretilmesi önlendi.
+  - `%100 Warframe ToS uyumlu`: yalnızca panoya kopyalama yapılır, oyuna hiçbir tuş/fare girdisi gönderilmez.
+- **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build sıfır hata/uyarıyla geçti. `git diff` eksiksiz incelendi; Windows blokları korundu. Oyun odaktayken WebView2 pano kısıtını aşmak için yerel Windows pano API'si Otonom Denetim Havuzuna (`A2`) eklendi.
+- **Değişen dosyalar:** `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/game_log.rs`, `src-tauri/src/wfm.rs`, `src/constants/tauri.ts`, `src/seller/types.ts`, `src/seller/SellerSettings.tsx`, `src/seller/SellerView.tsx`
+- **Doğrulama çıktıları:** `cargo test` → **119 passed, 0 failed** (+17 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.

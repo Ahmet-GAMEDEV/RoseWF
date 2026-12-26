@@ -413,6 +413,60 @@ mod trade_dialog_tests {
         assert_eq!(parsed.received_items, vec![("Ayatan Anasa Sculpture".to_string(), 1)]);
     }
 
+    fn dialog(offered: &str, received: &str) -> String {
+        format!("Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering:\r\n{offered}\r\n\r\nand will receive from Buyer123 the following:\r\n{received}, title= leftItem=/Menu/Confirm_Item_Ok)\n")
+    }
+
+    #[test]
+    fn quantities_repeats_and_rank_dots_add_up_per_item() {
+        let flow_r2 = "Primed Flow \u{E114}\u{E114}\u{E112}\u{E112}";
+        let flow_r0 = "Primed Flow \u{E112}\u{E112}\u{E112}\u{E112}";
+        let offered = format!("Forma Blueprint x 3\r\n{flow_r2}\r\nForma Blueprint\r\n{flow_r0}\r\n{flow_r2}");
+        let parsed = parse_trade_dialog(&dialog(&offered, "Platinum x 40")).expect("dialog should parse");
+        assert_eq!(
+            parsed.offered_items,
+            vec![
+                ("Forma Blueprint".to_string(), 4),
+                ("Primed Flow (R2)".to_string(), 2),
+                ("Primed Flow (R0)".to_string(), 1),
+            ]
+        );
+        assert_eq!((parsed.trade_type.as_str(), parsed.received_plat), ("sale", 40));
+    }
+
+    #[test]
+    fn items_for_items_is_a_plain_trade() {
+        let parsed = parse_trade_dialog(&dialog("Forma Blueprint", "Orokin Cell x 2")).expect("dialog should parse");
+        assert_eq!(parsed.trade_type, "trade");
+        assert_eq!((parsed.offered_plat, parsed.received_plat), (0, 0));
+        assert_eq!(parsed.offered_items, vec![("Forma Blueprint".to_string(), 1)]);
+        assert_eq!(parsed.received_items, vec![("Orokin Cell".to_string(), 2)]);
+    }
+
+    #[test]
+    fn an_overflowing_buffer_is_cut_on_a_character_boundary() {
+        // Three bytes each, so the cut at `len - MAX` falls inside a character.
+        let filler = "€".repeat(MAX_TRADE_BUFFER_BYTES);
+        assert!(!filler.is_char_boundary(filler.len() - MAX_TRADE_BUFFER_BYTES));
+        let mut buffer = String::new();
+        assert!(!collect_trade_completion(&filler, &mut buffer).0);
+        assert!(buffer.len() <= MAX_TRADE_BUFFER_BYTES && buffer.len() > MAX_TRADE_BUFFER_BYTES - 3);
+
+        // A trade written after the overflow is still read.
+        let log = format!("{}The trade was successful\n", dialog("Forma Blueprint", "Platinum x 9"));
+        let (done, parsed) = collect_trade_completion(&log, &mut buffer);
+        assert!(done && buffer.is_empty());
+        assert_eq!(parsed.expect("trade").received_plat, 9);
+    }
+
+    #[test]
+    fn the_marker_search_may_start_inside_a_character() {
+        let mut buffer = "€".repeat(100) + "a";
+        let start = buffer.len() + 1 - (1 + TRADE_SUCCESS_MARKER.len());
+        assert!(!buffer.is_char_boundary(start));
+        assert!(!collect_trade_completion("x", &mut buffer).0);
+    }
+
     #[test]
     fn trade_completion_reassembles_split_log_reads() {
         let chunks = [
