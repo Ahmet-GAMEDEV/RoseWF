@@ -78,7 +78,7 @@ impl World {
         self.game.items.insert("/L/foo".into(), GameItem {
             name: "Foo Prime".into(), category: "Primary".into(), ..Default::default()
         });
-        let part = |slug: &str| Component { unique_name: format!("/L/{slug}"), name: slug.replace('_', " "), count: 1, components: vec![] };
+        let part = |slug: &str| Component { unique_name: format!("/L/{slug}").into(), name: slug.replace('_', " ").into(), count: 1, components: Box::default() };
         self.game.recipes.insert("/L/foo".into(), vec![part("Foo_Prime_A"), part("Foo_Prime_B")]);
     }
     fn plan(&mut self) -> Plan {
@@ -587,7 +587,7 @@ fn prime_of(w: &mut World, name: &str, set_price: f64, parts: &[(&str, i64, f64)
         .map(|&(part, count, price)| {
             let slug = format!("{name}_{part}");
             w.add(&slug, &["prime"], price, 100.0).ducats = Some(45);
-            Component { unique_name: format!("/L/{slug}"), name: format!("{name} Prime {part}"), count, components: vec![] }
+            Component { unique_name: format!("/L/{slug}").into(), name: format!("{name} Prime {part}").into(), count, components: Box::default() }
         })
         .collect();
     w.game.recipes.insert(format!("/L/{name}"), components);

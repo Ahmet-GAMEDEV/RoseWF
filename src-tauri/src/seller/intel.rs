@@ -630,10 +630,67 @@ pub struct DaySample {
 /// Item name → its days with sales, oldest first.
 pub type DailyPrices = HashMap<String, Vec<DaySample>>;
 
+/// Zero-allocation parser for `order_type` (works with both slice and reader).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OrderKind {
+    Closed,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for OrderKind {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = OrderKind;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an order type")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<OrderKind, E> {
+                Ok(if v == "closed" { OrderKind::Closed } else { OrderKind::Other })
+            }
+            fn visit_unit<E>(self) -> Result<OrderKind, E> {
+                Ok(OrderKind::Other)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// Zero-allocation parser for `subtype` (only "intact" and "radiant" matter here).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubtypeKind {
+    Intact,
+    Radiant,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for SubtypeKind {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = SubtypeKind;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a subtype")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<SubtypeKind, E> {
+                Ok(match v {
+                    "intact" => SubtypeKind::Intact,
+                    "radiant" => SubtypeKind::Radiant,
+                    _ => SubtypeKind::Other,
+                })
+            }
+            fn visit_unit<E>(self) -> Result<SubtypeKind, E> {
+                Ok(SubtypeKind::Other)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
 #[derive(Deserialize)]
-struct PriceRecord<'a> {
-    #[serde(borrow, default, deserialize_with = "lenient")]
-    order_type: Option<&'a str>,
+struct PriceRecord {
+    #[serde(default, deserialize_with = "lenient")]
+    order_type: Option<OrderKind>,
     #[serde(default, deserialize_with = "lenient")]
     median: Option<f64>,
     #[serde(default, deserialize_with = "lenient")]
@@ -641,7 +698,7 @@ struct PriceRecord<'a> {
     #[serde(default, deserialize_with = "lenient")]
     mod_rank: Option<u64>,
     #[serde(default, deserialize_with = "lenient")]
-    subtype: Option<String>,
+    subtype: Option<SubtypeKind>,
 }
 
 /// The records of one item, summed while they are read.
@@ -660,13 +717,13 @@ impl<'de> Deserialize<'de> for Summed {
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Summed, A::Error> {
                 let mut sum = ItemAgg::default();
                 while let Some(r) = seq.next_element::<Option<PriceRecord>>()? {
-                    let Some(r) = r.filter(|r| r.order_type == Some("closed")) else { continue };
+                    let Some(r) = r.filter(|r| r.order_type == Some(OrderKind::Closed)) else { continue };
                     let (Some(median), Some(volume)) = (r.median, r.volume) else { continue };
                     if median <= 0.0 || volume <= 0.0 {
                         continue;
                     }
-                    let base = r.mod_rank.unwrap_or(0) == 0 && r.subtype.as_deref().is_none_or(|s| s == "intact");
-                    let radiant = r.subtype.as_deref() == Some("radiant");
+                    let base = r.mod_rank.unwrap_or(0) == 0 && r.subtype.is_none_or(|s| s == SubtypeKind::Intact);
+                    let radiant = r.subtype == Some(SubtypeKind::Radiant);
                     let top_rank = r.mod_rank.and_then(|rank| u32::try_from(rank).ok()).filter(|rank| *rank > 0);
                     sum.add(ItemAgg {
                         volume,
@@ -687,47 +744,79 @@ impl<'de> Deserialize<'de> for Summed {
     }
 }
 
-/// One day's price file: a map from item name to its records.
-struct Day(Aggregates);
+/// Stream one day's price file straight into `total` (and optionally `daily`),
+/// reusing existing map keys on subsequent days and avoiding a temporary map.
+fn parse_day_into_reader<R: std::io::Read>(
+    reader: R,
+    total: &mut Aggregates,
+    daily: Option<(&mut DailyPrices, NaiveDate)>,
+) -> Result<(), String> {
+    use serde::de::DeserializeSeed;
+    use std::borrow::Cow;
 
-impl<'de> Deserialize<'de> for Day {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Names;
-        impl<'de> Visitor<'de> for Names {
-            type Value = Day;
+    struct DaySeed<'a> {
+        total: &'a mut Aggregates,
+        daily: Option<(&'a mut DailyPrices, NaiveDate)>,
+    }
 
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a map from item names to price records")
+    impl<'de> DeserializeSeed<'de> for DaySeed<'_> {
+        type Value = usize;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<usize, D::Error> {
+            struct Names<'a> {
+                total: &'a mut Aggregates,
+                daily: Option<(&'a mut DailyPrices, NaiveDate)>,
             }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Day, A::Error> {
-                let mut out = Aggregates::new();
-                while let Some(name) = map.next_key::<String>()? {
-                    if let Some(Summed(sum)) = map.next_value::<Option<Summed>>()? {
-                        if sum.volume > 0.0 {
-                            out.entry(name).or_default().add(sum);
+            impl<'de> Visitor<'de> for Names<'_> {
+                type Value = usize;
+                fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                    f.write_str("a map from item names to price records")
+                }
+                fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<usize, A::Error> {
+                    let mut count = 0usize;
+                    while let Some(name) = map.next_key::<Cow<'de, str>>()? {
+                        let Some(Summed(sum)) = map.next_value::<Option<Summed>>()? else { continue };
+                        if sum.volume <= 0.0 {
+                            continue;
+                        }
+                        count += 1;
+                        if let Some((ref mut daily, date)) = self.daily {
+                            if let Some(price) = sum.base_price() {
+                                let sample = DaySample { date, price, volume: sum.base_volume };
+                                if let Some(days) = daily.get_mut(name.as_ref()) {
+                                    days.push(sample);
+                                } else {
+                                    daily.insert(name.as_ref().to_string(), vec![sample]);
+                                }
+                            }
+                        }
+                        if let Some(entry) = self.total.get_mut(name.as_ref()) {
+                            entry.add(sum);
+                        } else {
+                            self.total.insert(name.into_owned(), sum);
                         }
                     }
+                    Ok(count)
                 }
-                Ok(Day(out))
             }
+            d.deserialize_map(Names { total: self.total, daily: self.daily })
         }
-        d.deserialize_map(Names)
     }
+
+    let mut de = serde_json::Deserializer::from_reader(reader);
+    let count = DaySeed { total, daily }
+        .deserialize(&mut de)
+        .map_err(|e| format!("fiyat dosyası okunamadı: {e}"))?;
+    de.end().map_err(|e| format!("fiyat dosyası okunamadı: {e}"))?;
+    if count == 0 {
+        return Err("fiyat dosyasında satış yok".into());
+    }
+    Ok(())
 }
 
 fn parse_day(bytes: &[u8]) -> Result<Aggregates, String> {
-    let Day(day) = serde_json::from_slice(bytes).map_err(|e| format!("fiyat dosyası okunamadı: {e}"))?;
-    if day.is_empty() {
-        return Err("fiyat dosyasında satış yok".into());
-    }
+    let mut day = Aggregates::new();
+    parse_day_into_reader(bytes, &mut day, None)?;
     Ok(day)
-}
-
-fn merge(into: &mut Aggregates, day: Aggregates) {
-    for (name, sum) in day {
-        into.entry(name).or_default().add(sum);
-    }
 }
 
 // ─── Market research ──────────────────────────────────────────────────────────
@@ -2639,6 +2728,12 @@ fn add_day(total: &mut Aggregates, daily: &mut DailyPrices, date: NaiveDate, day
     merge(total, day);
 }
 
+fn merge(into: &mut Aggregates, day: Aggregates) {
+    for (name, sum) in day {
+        into.entry(name).or_default().add(sum);
+    }
+}
+
 /// The summed sales of the window's days, the same day by day, and how many days
 /// there were. A day's file never changes, so a stored one is not downloaded again.
 fn load_history(wfm: &Wfm, dir: &Path, base: &str, window_days: u32, today: NaiveDate) -> (Aggregates, DailyPrices, u32) {
@@ -2648,10 +2743,12 @@ fn load_history(wfm: &Wfm, dir: &Path, base: &str, window_days: u32, today: Naiv
         let date = today - chrono::Duration::days(offset);
         let file = format!("price_history_{}.json", date.format("%Y-%m-%d"));
         let path = dir.join(&file);
-        if let Some(day) = std::fs::read(&path).ok().and_then(|b| parse_day(&b).ok()) {
-            add_day(&mut total, &mut daily, date, day);
-            days += 1;
-            continue;
+        if let Ok(fh) = std::fs::File::open(&path) {
+            // Cached files were validated before atomic_write: stream straight in with zero temp map.
+            if parse_day_into_reader(std::io::BufReader::new(fh), &mut total, Some((&mut daily, date))).is_ok() {
+                days += 1;
+                continue;
+            }
         }
         if failures >= MAX_FAILURES_IN_A_ROW {
             continue; // Stored days are still read.
@@ -3286,10 +3383,10 @@ mod tests {
 
     fn set_recipes() -> (HashMap<String, GameItem>, HashMap<String, Vec<Component>>) {
         let part = |slug: &str, count| Component {
-            unique_name: format!("/L/{slug}"),
+            unique_name: format!("/L/{slug}").into(),
             name: "Prime part".into(),
             count,
-            components: Vec::new(),
+            components: Box::default(),
         };
         let (mut items, mut recipes) = (HashMap::new(), HashMap::new());
         for (frame, parts) in [
@@ -3930,5 +4027,29 @@ mod tests {
         use SyndicateKind::{ArchwingPart, Augment, Special, Weapon, WeaponAugment};
         let kinds = json!([Augment, WeaponAugment, Weapon, ArchwingPart, Special]);
         assert_eq!(kinds, json!(["augment", "weaponAugment", "weapon", "archwingPart", "special"]));
+    }
+
+    #[test]
+    fn streaming_day_reader_reuses_keys_and_respects_memory_budgets() {
+        let d1 = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
+        let raw1 = br#"{"Flow":[{"order_type":"closed","median":10.0,"volume":4.0,"mod_rank":0},{"order_type":"buy","median":99.0,"volume":5.0}]}"#;
+        let raw2 = br#"{"Flow":[{"order_type":"closed","median":14.0,"volume":6.0,"mod_rank":0},{"order_type":"closed","median":80.0,"volume":2.0,"mod_rank":5}]}"#;
+
+        let mut total = Aggregates::new();
+        let mut daily = DailyPrices::new();
+        parse_day_into_reader(&raw1[..], &mut total, Some((&mut daily, d1))).unwrap();
+        parse_day_into_reader(&raw2[..], &mut total, Some((&mut daily, d2))).unwrap();
+
+        let flow = total["Flow"];
+        assert_eq!(flow.volume, 12.0);
+        assert_eq!(flow.base_price(), Some((10.0 * 4.0 + 14.0 * 6.0) / 10.0));
+        assert_eq!(flow.at_top_rank(5), Some((80.0, 2.0)));
+        assert_eq!(daily["Flow"].len(), 2);
+        assert_eq!(daily["Flow"][0], DaySample { date: d1, price: 10.0, volume: 4.0 });
+        assert_eq!(daily["Flow"][1], DaySample { date: d2, price: 14.0, volume: 6.0 });
+
+        assert!(std::mem::size_of::<ItemAgg>() <= 80, "ItemAgg = {}", std::mem::size_of::<ItemAgg>());
+        assert!(std::mem::size_of::<DaySample>() <= 24, "DaySample = {}", std::mem::size_of::<DaySample>());
     }
 }

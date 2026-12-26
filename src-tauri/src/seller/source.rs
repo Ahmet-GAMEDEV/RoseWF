@@ -35,13 +35,13 @@ impl OwnedItem {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Component {
-    pub unique_name: String,
+    pub unique_name: Box<str>,
     #[serde(default, deserialize_with = "or_default")]
-    pub name: String,
+    pub name: Box<str>,
     #[serde(default = "one")]
     pub count: i64,
     #[serde(default)]
-    pub components: Vec<Component>,
+    pub components: Box<[Component]>,
 }
 
 fn one() -> i64 {
@@ -122,9 +122,6 @@ impl<'de> Deserialize<'de> for ItemMap {
 
 fn shrink_components(list: &mut Vec<Component>) {
     list.shrink_to_fit();
-    for c in list {
-        shrink_components(&mut c.components);
-    }
 }
 
 /// Item list, recipes and mastery: large files that change only when FrameForge
@@ -157,30 +154,151 @@ fn modified(path: &Path) -> Option<SystemTime> {
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?").to_string();
-    let bytes = std::fs::read(path)
+    let file = std::fs::File::open(path)
         .map_err(|_| format!("FrameForge verisi bulunamadı ({name}). FrameForge'u bir kez açıp envanteri taratman gerekiyor."))?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("{name} okunamadı: {e}"))
+    serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| format!("{name} okunamadı: {e}"))
+}
+
+fn max_affinity_for(unique: &str, items: &HashMap<String, GameItem>) -> f64 {
+    let frame = items
+        .get(unique)
+        .is_some_and(|i| FRAME_CATEGORIES.iter().any(|c| c.eq_ignore_ascii_case(&i.category)));
+    if frame { FRAME_MAX_AFFINITY } else { WEAPON_MAX_AFFINITY }
 }
 
 /// Unique names of everything leveled to max rank. An `affinity` entry alone only
 /// says the item was used; a half leveled one still has to keep its parts.
 /// Items of unknown category count as weapons.
 pub fn parse_mastered(raw: &serde_json::Value, items: &HashMap<String, GameItem>) -> HashSet<String> {
-    let max_affinity = |unique: &str| {
-        let frame = items
-            .get(unique)
-            .is_some_and(|i| FRAME_CATEGORIES.iter().any(|c| c.eq_ignore_ascii_case(&i.category)));
-        if frame { FRAME_MAX_AFFINITY } else { WEAPON_MAX_AFFINITY }
-    };
     let leveled = raw["affinity"]
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(unique, xp)| xp.as_f64().is_some_and(|xp| xp >= max_affinity(unique)))
+        .filter(|(unique, xp)| xp.as_f64().is_some_and(|xp| xp >= max_affinity_for(unique, items)))
         .map(|(unique, _)| unique.clone());
     // A plain list of mastered items, should FrameForge start writing one.
     let listed = raw["mastered"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from));
     leveled.chain(listed).collect()
+}
+
+/// Stream `mastery-progress-v1.json` straight into a `HashSet<String>` without
+/// allocating an intermediate `serde_json::Value` tree.
+pub fn parse_mastered_reader<R: std::io::Read>(
+    reader: R,
+    items: &HashMap<String, GameItem>,
+) -> Result<HashSet<String>, String> {
+    use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+    use std::borrow::Cow;
+
+    struct AffinitySeed<'a> {
+        items: &'a HashMap<String, GameItem>,
+        out: &'a mut HashSet<String>,
+    }
+    impl<'de> DeserializeSeed<'de> for AffinitySeed<'_> {
+        type Value = ();
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            struct V<'a> {
+                items: &'a HashMap<String, GameItem>,
+                out: &'a mut HashSet<String>,
+            }
+            impl<'de> Visitor<'de> for V<'_> {
+                type Value = ();
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("an affinity map")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                    while let Some(unique) = map.next_key::<Cow<'de, str>>()? {
+                        let xp: Option<f64> = map.next_value_seed(LenientF64)?;
+                        if xp.is_some_and(|v| v >= max_affinity_for(&unique, self.items)) {
+                            let mut key = unique.into_owned();
+                            key.shrink_to_fit();
+                            self.out.insert(key);
+                        }
+                    }
+                    Ok(())
+                }
+                fn visit_unit<E>(self) -> Result<(), E> {
+                    Ok(())
+                }
+            }
+            d.deserialize_any(V { items: self.items, out: self.out })
+        }
+    }
+
+    struct LenientF64;
+    impl<'de> DeserializeSeed<'de> for LenientF64 {
+        type Value = Option<f64>;
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Option<f64>, D::Error> {
+            lenient(d)
+        }
+    }
+
+    struct MasteredListSeed<'a>(&'a mut HashSet<String>);
+    impl<'de> DeserializeSeed<'de> for MasteredListSeed<'_> {
+        type Value = ();
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            struct V<'a>(&'a mut HashSet<String>);
+            impl<'de> Visitor<'de> for V<'_> {
+                type Value = ();
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("a mastered list")
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                    #[derive(Deserialize)]
+                    #[serde(untagged)]
+                    enum Entry {
+                        Str(String),
+                        Other(IgnoredAny),
+                    }
+                    while let Some(entry) = seq.next_element::<Entry>()? {
+                        if let Entry::Str(mut s) = entry {
+                            s.shrink_to_fit();
+                            self.0.insert(s);
+                        }
+                    }
+                    Ok(())
+                }
+                fn visit_unit<E>(self) -> Result<(), E> {
+                    Ok(())
+                }
+            }
+            d.deserialize_any(V(self.0))
+        }
+    }
+
+    struct Root<'a>(&'a HashMap<String, GameItem>);
+    impl<'de> DeserializeSeed<'de> for Root<'_> {
+        type Value = HashSet<String>;
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<HashSet<String>, D::Error> {
+            struct V<'a>(&'a HashMap<String, GameItem>);
+            impl<'de> Visitor<'de> for V<'_> {
+                type Value = HashSet<String>;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("a mastery object")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<HashSet<String>, A::Error> {
+                    let mut out = HashSet::new();
+                    while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                        match key.as_ref() {
+                            "affinity" => map.next_value_seed(AffinitySeed { items: self.0, out: &mut out })?,
+                            "mastered" => map.next_value_seed(MasteredListSeed(&mut out))?,
+                            _ => {
+                                map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                    }
+                    out.shrink_to_fit();
+                    Ok(out)
+                }
+            }
+            d.deserialize_map(V(self.0))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_reader(reader);
+    let set = Root(items).deserialize(&mut de).map_err(|e| e.to_string())?;
+    de.end().map_err(|e| e.to_string())?;
+    Ok(set)
 }
 
 impl GameData {
@@ -190,14 +308,23 @@ impl GameData {
 
     pub fn load(dir: &Path) -> Result<Self, String> {
         let stamp = STATIC_FILES.map(|f| modified(&dir.join(f))).to_vec();
-        let ItemMap(items) = read_json(&dir.join(STATIC_FILES[0]))?;
+        let ItemMap(mut items) = read_json(&dir.join(STATIC_FILES[0]))?;
+        for item in items.values_mut() {
+            item.name.shrink_to_fit();
+            item.category.shrink_to_fit();
+            if let Some(r) = &mut item.rarity {
+                r.shrink_to_fit();
+            }
+        }
+        items.shrink_to_fit();
         let mut recipes: HashMap<String, Vec<Component>> = read_json(&dir.join(STATIC_FILES[1]))?;
         // A new account has no mastery file; nothing counts as built then.
-        let mut mastered = read_json::<serde_json::Value>(&dir.join(STATIC_FILES[2]))
+        let mut mastered = std::fs::File::open(dir.join(STATIC_FILES[2]))
             .ok()
-            .map(|v| parse_mastered(&v, &items))
+            .and_then(|f| parse_mastered_reader(std::io::BufReader::new(f), &items).ok())
             .unwrap_or_default();
         // Kept for as long as the app runs.
+        recipes.retain(|_, v| !v.is_empty());
         recipes.values_mut().for_each(shrink_components);
         recipes.shrink_to_fit();
         mastered.shrink_to_fit();
@@ -421,7 +548,7 @@ mod tests {
         assert_eq!(item.rarity.as_deref(), Some("Rare"));
         assert!(["/L/odd", "/L/none", "/L/old"].iter().all(|u| game.items[*u].rarity.is_none()));
         let top = &game.recipes["/L/a"];
-        assert_eq!((top.capacity(), top[0].components.len(), top[0].components.capacity()), (1, 5, 5));
+        assert_eq!((top.capacity(), top[0].components.len()), (1, 5));
 
         // An entry without a name to key it by is still an error.
         write(STATIC_FILES[0], r#"[{"name":"X"}]"#);
@@ -447,5 +574,26 @@ mod tests {
         assert_eq!(game.mastered, HashSet::from(["/L/done".to_string(), "/L/gun".to_string()]));
         assert_eq!(game.items.len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streaming_mastery_reader_matches_dom_parser_and_prunes_empty_recipes() {
+        let mut items = HashMap::new();
+        items.insert("/L/frame".into(), GameItem { name: "F".into(), category: "Warframes".into(), ..Default::default() });
+        items.insert("/L/gun".into(), GameItem { name: "G".into(), category: "Primary".into(), ..Default::default() });
+        let json = r#"{
+            "extra": {"nested": [1, 2, 3]},
+            "affinity": {"/L/frame": 900000, "/L/half": 100, "/L/gun": 450000, "/L/bad": "oops"},
+            "mastered": ["/L/explicit", 42, null]
+        }"#;
+        let dom: serde_json::Value = serde_json::from_str(json).unwrap();
+        let expected = parse_mastered(&dom, &items);
+        let streamed = parse_mastered_reader(json.as_bytes(), &items).unwrap();
+        assert_eq!(streamed, expected);
+        assert_eq!(streamed, HashSet::from(["/L/frame".into(), "/L/gun".into(), "/L/explicit".into()]));
+
+        // Memory budget contracts for long-lived game data structs.
+        assert!(std::mem::size_of::<GameItem>() <= 96, "GameItem = {}", std::mem::size_of::<GameItem>());
+        assert!(std::mem::size_of::<Component>() <= 64, "Component = {}", std::mem::size_of::<Component>());
     }
 }

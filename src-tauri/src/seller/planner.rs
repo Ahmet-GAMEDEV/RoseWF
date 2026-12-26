@@ -392,9 +392,9 @@ pub(super) fn prime_recipes(
             // A recipe may name one part twice: each part is listed once, with
             // the total it needs.
             let need = c.count * times;
-            match out.iter_mut().find(|p| p.0 == c.unique_name) {
+            match out.iter_mut().find(|p| p.0.as_str() == &*c.unique_name) {
                 Some(part) => part.1 += need,
-                None if need > 0 => out.push((c.unique_name.clone(), need)),
+                None if need > 0 => out.push((c.unique_name.to_string(), need)),
                 None => {}
             }
             return;

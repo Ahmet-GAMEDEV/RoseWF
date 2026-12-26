@@ -173,9 +173,18 @@ impl<'de> Deserialize<'de> for RawTags {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RawTags, A::Error> {
+                #[derive(Deserialize)]
+                #[serde(untagged)]
+                enum Tag<'a> {
+                    #[serde(borrow)]
+                    Str(Cow<'a, str>),
+                    Other(IgnoredAny),
+                }
                 let mut bits = 0;
-                while let Some(tag) = seq.next_element::<serde_json::Value>()? {
-                    bits |= tag.as_str().map_or(0, ItemTags::bit);
+                while let Some(tag) = seq.next_element::<Tag<'de>>()? {
+                    if let Tag::Str(s) = tag {
+                        bits |= ItemTags::bit(&s);
+                    }
                 }
                 Ok(RawTags(ItemTags(bits)))
             }
@@ -208,9 +217,9 @@ impl RawItem {
 #[derive(Default)]
 pub struct Catalog {
     items: Vec<MarketItem>,
-    by_ref: HashMap<String, usize>,
-    by_name: HashMap<String, usize>,
-    by_id: HashMap<String, usize>,
+    by_ref: HashMap<Box<str>, usize>,
+    by_name: HashMap<Box<str>, usize>,
+    by_id: HashMap<Box<str>, usize>,
 }
 
 impl Catalog {
@@ -235,10 +244,10 @@ impl Catalog {
         };
         for (i, item) in items.iter().enumerate() {
             if !item.game_ref.is_empty() {
-                c.by_ref.entry(item.game_ref.clone()).or_insert(i);
+                c.by_ref.entry(item.game_ref.as_str().into()).or_insert(i);
             }
-            c.by_name.entry(item.name.to_lowercase()).or_insert(i);
-            c.by_id.insert(item.id.clone(), i);
+            c.by_name.entry(item.name.to_lowercase().into_boxed_str()).or_insert(i);
+            c.by_id.insert(item.id.as_str().into(), i);
         }
         c.items = items;
         c.by_ref.shrink_to_fit();
@@ -266,7 +275,7 @@ impl Catalog {
 
     pub fn by_name(&self, name: &str) -> Option<&MarketItem> {
         let normal = name.is_ascii() && !name.bytes().any(|b| b.is_ascii_uppercase()) && name.trim().len() == name.len();
-        let index = if normal { self.by_name.get(name) } else { self.by_name.get(&name.trim().to_lowercase()) };
+        let index = if normal { self.by_name.get(name) } else { self.by_name.get(name.trim().to_lowercase().as_str()) };
         index.map(|&i| &self.items[i])
     }
 
@@ -441,5 +450,10 @@ mod tests {
         }
         assert!(!ItemTags::from_iter(TAGS).contains("weapon"));
         assert_eq!(std::mem::size_of::<ItemTags>(), 1);
+        assert!(
+            std::mem::size_of::<MarketItem>() <= 128,
+            "MarketItem grew to {} bytes",
+            std::mem::size_of::<MarketItem>()
+        );
     }
 }

@@ -676,6 +676,27 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`79` modül, `456.52 kB` JS / `135.44 kB` gzip)
 
+---
+
+### [Product Director P12 · Öncelik #3] Derin Rust Bellek & Streaming Optimizasyonu
+- **Durum:** Tamamlandı *(Claude kotası dolduğu için doğrudan Supervisor tarafından tamamlandı)*
+- **Commit:** `perf(rust): stream JSON parsing, compact Component to 56B, Box<str> catalog indices and size_of contracts` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Katalog Sıkıştırma (`src-tauri/src/seller/catalog.rs`):**
+     - `Catalog` indeks haritaları (`by_ref`, `by_name`, `by_id`) `HashMap<Box<str>, usize>` yapılarak giriş başına 8 bayt ve boş string kapasitesi kaldırıldı.
+     - `RawTags` ayrıştırması `serde_json::Value` yerine zero-alloc `Cow<'de, str>` oldu; `size_of::<MarketItem>() <= 128` sözleşme testi eklendi.
+  2. **Akışlı FrameForge Okuma & `Component` Sıkıştırma (`src-tauri/src/seller/source.rs`):**
+     - `size_of` sözleşme testi `Component`'in 80 bayt olduğunu yakaladı → `unique_name`/`name: Box<str>` ve `components: Box<[Component]>` ile **80B → 56B (-%30 RAM)** küçültülüp boş kapasite sıfırlandı.
+     - `read_json` artık tüm dosyayı `Vec<u8>`'e okumadan `BufReader` ile akışlı parse ediyor; `mastery-progress-v1.json` için `serde_json::Value` DOM'u kurmayan `parse_mastered_reader` eklendi; `GameData::load` tüm stringleri `shrink_to_fit()` yapıp boş tarifleri (`!v.is_empty()`) buduyor.
+     - `GameItem <= 96B`, `Component <= 64B` bellek sözleşme testleri eklendi.
+  3. **Zero-Temp Tarihçe Okuyucu (`src-tauri/src/seller/intel.rs`):**
+     - `PriceRecord` içindeki `order_type`/`subtype` zero-alloc `OrderKind`/`SubtypeKind` enum'larına çevrildi (binlerce geçici `Option<String>` kaldırıldı).
+     - `parse_day_into_reader` (`DeserializeSeed` + `Cow<'de, str>`) önbellekli günlük dosyaları `BufReader` ile geçici `HashMap` kurmadan doğrudan `total` ve `daily` içine birleştiriyor (mevcut anahtarları yeniden kullanır); `ItemAgg <= 80B`, `DaySample <= 24B` sözleşme testleri eklendi.
+- **Doğrulama çıktıları:**
+  - `cargo test` → **323 passed, 0 failed** (+2 yeni Rust testi; **toplam 454 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+
+
 
 
 

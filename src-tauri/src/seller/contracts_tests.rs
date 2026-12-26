@@ -229,7 +229,7 @@ impl World {
 }
 
 fn part_of(slug: &str, count: i64) -> Component {
-    Component { unique_name: format!("/L/{slug}"), name: "Prime Part".into(), count, components: vec![] }
+    Component { unique_name: format!("/L/{slug}").into(), name: "Prime Part".into(), count, components: Box::default() }
 }
 
 #[test]
