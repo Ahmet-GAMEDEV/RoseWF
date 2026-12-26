@@ -225,3 +225,24 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda `npm test` (19/19), `npm run build`, `cargo test` (147/147) ve `cargo clippy --all-targets` (0 uyarı) geçti. Son kalan `item_orders` toplu emir birim fiyat sıralaması ve `paths.rs::atomic_write` dayanıklılığı `A6` olarak planlandı.
 - **Değişen dosyalar:** `src-tauri/src/wfm.rs`, `src-tauri/src/wfm_commands.rs`, `src/App.tsx`, `src/types/market.ts`, `src/types/tauri.ts`, `src/seller/lines.tsx`, `src/market/ItemMarketPopup.tsx`, `src/market/WfmTrading.tsx`, `src/market/popupLogic.ts` (yeni), `src/market/popupLogic.test.ts` (yeni)
 - **Doğrulama çıktıları:** `npm test` → **19 passed, 0 failed**; `cargo test` → **147 passed, 0 failed**; `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Otonom Denetim A6] Toplu Emir Birim Fiyat Sıralaması & Dayanıklı Atomik Dosya Yazımı
+- **Durum:** Tamamlandı
+- **Commit:** `audit-a6-unit-price-sort-and-atomic-write` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `wfm.rs`: `item_orders()` satış ve alış sıralamaları ham paket fiyatı yerine birim fiyata (`platinum / perTrade.max(1.0)`) göre 15 sınırı öncesinde yapılıyor (`unit_price(order, fallback)` ile fiyatı eksik emirler her iki yönde de sona düşüyor).
+  2. `paths.rs`: `atomic_write()` benzersiz geçici dosya adı (`.{name}.{pid}.{counter}.tmp`, `AtomicU64`), Windows antivirüs/indeksleyici kaynaklı kısa `PermissionDenied` hatalarına karşı 4×15ms yeniden deneme ve başarısızlıkta geçici dosya temizliği ile dayanıklı hale getirildi.
+- **Supervisor Denetimi:** İlk turda `npm test` (19/19), `npm run build`, `cargo test` (151/151) ve `cargo clippy --all-targets` (0 uyarı) geçti. 8 thread eşzamanlı yazım ve toplu emir birim fiyat sıralaması testlerle doğrulandı.
+- **Değişen dosyalar:** `src-tauri/src/wfm.rs`, `src-tauri/src/paths.rs`
+- **Doğrulama çıktıları:** `npm test` → **19 passed, 0 failed**; `cargo test` → **151 passed, 0 failed** (+4 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+## Gece Oturumu Özeti (26.12.2026)
+- **Tamamlanan Toplam Görev:** 8 ana görev + 6 otonom denetim hedefi (**14/14 `[x]`**)
+- **Test Kapsamı Artışı:** Başlangıç **73 Rust + 0 Frontend** → Bitiş **151 Rust + 19 Frontend = 170 test (0 hata)**
+- **Kod Sağlığı:** `cargo clippy --all-targets` → **0 uyarı**, `npm run build` (`tsc && vite build`) → temiz, `git status` → temiz
+- **Dal:** `supervisor/overnight` (tüm commit'ler `origin/supervisor/overnight`'a push'landı; `main` dalına dokunulmadı)
+- **Warframe ToS Uyumu:** %100 korundu (sıfır oyun belleği okuma, sıfır tuş/fare girdisi otomasyonu, 3 istek/sn ve 10 riven/dk hız sınırları korundu, elle açılan/düzenlenen ilanlara dokunulmadı)

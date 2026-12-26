@@ -594,13 +594,19 @@ impl Wfm {
             .map_err(|e| format!("parse: {}", e))?;
 
         // Present orders best-first: ingame sellers before online before offline,
-        // then cheapest sell / richest buy.
+        // then cheapest sell / richest buy per unit.
         fn status_rank(o: &serde_json::Value) -> u8 {
             match o["user"]["status"].as_str().unwrap_or("offline") {
                 "ingame" => 0,
                 "online" => 1,
                 _ => 2,
             }
+        }
+        // `platinum` is the price of a whole bundle of `perTrade` units. The
+        // fallback stands in for a missing price, so that order sorts last.
+        fn unit_price(o: &serde_json::Value, fallback: f64) -> f64 {
+            let bundle = o["perTrade"].as_f64().unwrap_or(1.0).max(1.0);
+            o["platinum"].as_f64().map_or(fallback, |p| p / bundle)
         }
         let all_orders = json["data"].as_array().cloned().unwrap_or_default();
         // Filtered before the cap, so a rare variant still fills its own list.
@@ -611,15 +617,19 @@ impl Wfm {
             .collect();
         let mut sell: Vec<serde_json::Value> = orders.iter().filter(|o| o["type"] == "sell").cloned().collect();
         sell.sort_by(|a, b| {
-            status_rank(a).cmp(&status_rank(b)).then_with(|| {
-                a["platinum"].as_i64().unwrap_or(999_999).cmp(&b["platinum"].as_i64().unwrap_or(999_999))
-            })
+            status_rank(a)
+                .cmp(&status_rank(b))
+                .then_with(|| unit_price(a, f64::INFINITY).total_cmp(&unit_price(b, f64::INFINITY)))
+                .then_with(|| {
+                    a["platinum"].as_i64().unwrap_or(999_999).cmp(&b["platinum"].as_i64().unwrap_or(999_999))
+                })
         });
         let mut buy: Vec<serde_json::Value> = orders.iter().filter(|o| o["type"] == "buy").cloned().collect();
         buy.sort_by(|a, b| {
-            status_rank(a).cmp(&status_rank(b)).then_with(|| {
-                b["platinum"].as_i64().unwrap_or(0).cmp(&a["platinum"].as_i64().unwrap_or(0))
-            })
+            status_rank(a)
+                .cmp(&status_rank(b))
+                .then_with(|| unit_price(b, 0.0).total_cmp(&unit_price(a, 0.0)))
+                .then_with(|| b["platinum"].as_i64().unwrap_or(0).cmp(&a["platinum"].as_i64().unwrap_or(0)))
         });
         Ok(serde_json::json!({
             "sell": sell.into_iter().take(15).collect::<Vec<_>>(),
@@ -1269,6 +1279,34 @@ mod tests {
     fn item_orders_filters_by_rank_and_keeps_all_without_a_filter() {
         assert_eq!(sell_prices(Some(0), None), [30]);
         assert_eq!(sell_prices(None, None), [5, 20, 30, 90]);
+    }
+
+    #[test]
+    fn item_orders_sorts_bundles_by_unit_price_before_the_cap() {
+        // Fifteen 7p singles would push a plain price sort's 30p bundle (5p each)
+        // off the sell list; the 8p single beats every one of them as a buy.
+        let single = |kind: &str, platinum: u32| {
+            serde_json::json!({"type": kind, "platinum": platinum, "perTrade": 1, "user": {"status": "ingame"}})
+        };
+        let mut data = Vec::new();
+        for kind in ["sell", "buy"] {
+            data.extend((0..15).map(|_| single(kind, 7)));
+            data.push(serde_json::json!({"type": kind, "platinum": 30, "perTrade": 6, "user": {"status": "ingame"}}));
+        }
+        data.push(single("buy", 8));
+        let body: &'static str = Box::leak(serde_json::json!({ "data": data }).to_string().into_boxed_str());
+
+        let (base, server) = answer_once(200, body);
+        let book = Wfm::for_test(base).item_orders("x", None, None).unwrap();
+        server.join().unwrap();
+        let prices = |side: &str| -> Vec<u64> {
+            book[side].as_array().unwrap().iter().map(|o| o["platinum"].as_u64().unwrap()).collect()
+        };
+        let (sell, buy) = (prices("sell"), prices("buy"));
+        assert_eq!((sell.len(), sell[0], sell[1]), (15, 30, 7));
+        // Buy: richest per unit first, so the 5p-each bundle falls past the cap.
+        assert_eq!((buy.len(), buy[0], buy[1]), (15, 8, 7));
+        assert!(!buy.contains(&30));
     }
 
     fn tokens(wfm: &Wfm) -> (String, String) {
