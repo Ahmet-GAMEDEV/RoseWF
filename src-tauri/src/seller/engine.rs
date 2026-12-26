@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{Catalog, MarketItem};
@@ -51,6 +51,79 @@ pub struct Sale {
     /// The thank-you whisper for this trade, ready to paste.
     #[serde(default)]
     pub thank_you: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopSoldItem {
+    /// One item, or all items of a bundle joined with " + ".
+    pub name: String,
+    /// Copies of a single item; for a bundle, how often it was sold.
+    pub count: u32,
+    pub platinum: i64,
+}
+
+/// Totals over every stored trade. Platinum is net: purchases subtract.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SalesSummary {
+    pub today_plat: i64,
+    pub today_count: u32,
+    pub week_plat: i64,
+    pub week_count: u32,
+    pub total_plat: i64,
+    pub total_count: u32,
+    pub top_items: Vec<TopSoldItem>,
+}
+
+const TOP_ITEMS: usize = 5;
+
+/// Days are UTC days, like the trade allowance; a week is today and the six before.
+pub fn summarize_sales(sales: &[Sale], now: DateTime<Utc>) -> SalesSummary {
+    let today = now.date_naive();
+    let mut summary = SalesSummary::default();
+    let mut earners: HashMap<String, (u32, i64)> = HashMap::new();
+    for sale in sales {
+        let day = sale.at.date_naive();
+        summary.total_plat += sale.platinum;
+        summary.total_count += 1;
+        if (today - day).num_days() < 7 {
+            summary.week_plat += sale.platinum;
+            summary.week_count += 1;
+        }
+        if day == today {
+            summary.today_plat += sale.platinum;
+            summary.today_count += 1;
+        }
+        if sale.platinum <= 0 || sale.items.is_empty() {
+            continue;
+        }
+        let (name, count) = match sale.items.as_slice() {
+            [only] => split_quantity(only),
+            many => {
+                // The order in the trade window must not split a bundle in two.
+                let mut names: Vec<&str> = many.iter().map(String::as_str).collect();
+                names.sort_unstable();
+                (names.join(" + "), 1)
+            }
+        };
+        let entry = earners.entry(name).or_default();
+        entry.0 += count;
+        entry.1 += sale.platinum;
+    }
+    let mut top: Vec<TopSoldItem> =
+        earners.into_iter().map(|(name, (count, platinum))| TopSoldItem { name, count, platinum }).collect();
+    top.sort_by(|a, b| b.platinum.cmp(&a.platinum).then(b.count.cmp(&a.count)).then_with(|| a.name.cmp(&b.name)));
+    top.truncate(TOP_ITEMS);
+    summary.top_items = top;
+    summary
+}
+
+/// "Flow ×3", as a sale stores it, is three of "Flow".
+fn split_quantity(item: &str) -> (String, u32) {
+    item.rsplit_once(" ×")
+        .and_then(|(name, n)| Some((name.to_string(), n.parse().ok()?)))
+        .unwrap_or_else(|| (item.to_string(), 1))
 }
 
 /// Copies sold in game that the inventory file does not show yet.
@@ -121,6 +194,7 @@ pub struct Snapshot {
     pub offers: Vec<Offer>,
     pub sales: Vec<Sale>,
     pub trades_today: u32,
+    pub sales_summary: SalesSummary,
     pub log: Vec<LogLine>,
     pub config: Config,
 }
@@ -155,9 +229,9 @@ struct Inner {
     next_offer_id: u64,
     log: VecDeque<LogLine>,
     version: u64,
-    /// Username and today's trade count as last reported. Both can change
-    /// without the engine writing anything (login, logout, midnight UTC).
-    seen: (Option<String>, u32),
+    /// Username, today's trade count and the UTC day as last reported. All can
+    /// change without the engine writing anything (login, logout, midnight UTC).
+    seen: (Option<String>, u32, Option<NaiveDate>),
 }
 
 impl Inner {
@@ -167,7 +241,9 @@ impl Inner {
     }
 
     fn observe(&mut self, username: Option<String>) {
-        let now = (username, trades_on(&self.store.sales, Utc::now()));
+        let at = Utc::now();
+        // The day matters on its own: the summary's week moves at midnight.
+        let now = (username, trades_on(&self.store.sales, at), Some(at.date_naive()));
         if self.seen != now {
             self.seen = now;
             self.bump();
@@ -177,7 +253,7 @@ impl Inner {
     fn snapshot(&self) -> Snapshot {
         let mut managed: Vec<Managed> = self.store.managed.values().cloned().collect();
         managed.sort_by(|a, b| a.name.cmp(&b.name));
-        let (username, trades_today) = self.seen.clone();
+        let (username, trades_today, _) = self.seen.clone();
         Snapshot {
             version: self.version,
             mode: self.mode,
@@ -191,6 +267,7 @@ impl Inner {
             offers: self.offers.iter().cloned().collect(),
             sales: self.store.sales.iter().rev().take(50).cloned().collect(),
             trades_today,
+            sales_summary: summarize_sales(&self.store.sales, Utc::now()),
             log: self.log.iter().cloned().collect(),
             config: self.store.config.clone(),
         }

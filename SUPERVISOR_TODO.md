@@ -37,11 +37,8 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 - [x] **5. Düşük RAM & Rust/Frontend Performans Optimizasyonu:**
   - *Tamamlandı:* Versiyonlu `seller_state_if_changed` + `Option<Arc<Plan>>` ile boşta sıfır klonlama/IPC/re-render; 256 sınırlı `books` önbelleği, `Catalog`/`GameData`/`mirror` `shrink_to_fit()`, `by_name` zero-alloc hızlı yolu, `Holding.key` ön-hesaplama ve `React.memo`/`useMemo`/`useCallback`.
 
-- [ ] **6. Ticaret UX Güçlendirmeleri (Anında Alıcı Fısıltısı, Ayarlanabilir Dukat & Tablo Araçları):**
-  - `Satılacak` tablosunda alıcı teklifine tek tık `/w <user> Hi! WTS [Item] for <price>p` kopyalama.
-  - Ayarlanabilir Dukat eşikleri (`beats_ducats` 15/25/45/65/100 dukat eşikleri) + `Dukat` sekmesinde `p/dukat` oranı ve Baro kiosk için "Listeyi kopyala" butonu.
-  - `Satılacak`, `Sırada`, `Dukat`, `Tutulan` ve `Satışlar` sekmelerinde arama kutusu, kategori filtresi ve sütun sıralama.
-  - `Satışlar` sekmesinde günlük / haftalık / toplam platin kazancı ve en çok kazandıran eşyalar özeti.
+- [x] **6. Ticaret UX Güçlendirmeleri (Anında Alıcı Fısıltısı, Ayarlanabilir Dukat & Tablo Araçları):**
+  - *Tamamlandı:* `DucatThresholds` (ayarlanabilir 15–25d / 45–65d / 100d eşikleri), `DucatLine.platValue` (`p/100d` oranı + Baro listesi kopyalama), anında alıcıya WFM fısıltı kopyalama, `tableTools.tsx` (arama, kategori filtresi, 3 durumlu sütun sıralama) ve `SalesSummary` (günlük/haftalık/toplam + ilk 5 kazandıran) eklendi.
 
 - [ ] **7. Windows Sistem Tepsisi (Minimize to Tray):**
   - `src-tauri/Cargo.toml`, `lib.rs`, `tauri.conf.json`, `SellerSettings.tsx`: Windows'ta pencere kapatılınca sistem tepsisine küçültme seçeneği (aç/kapat ayarı), tepsi menüsü ("Göster", "Canlı/Durdur", "Çıkış"); Linux derlemesi ve testleri bozulmadan platform-güvenli uygulanmalı.

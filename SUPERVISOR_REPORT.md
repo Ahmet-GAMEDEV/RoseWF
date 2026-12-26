@@ -110,3 +110,20 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build sıfır uyarı/hata ile geçti. `/tmp/ffedit` geçici klasörü temizlendi, `git diff` eksiksiz incelendi; Windows bloklarına dokunulmadı.
 - **Değişen dosyalar:** `src-tauri/src/lib.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/seller/market.rs`, `src-tauri/src/seller/catalog.rs`, `src-tauri/src/seller/source.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src/App.tsx`, `src/seller/types.ts`, `src/seller/SellerSettings.tsx`, `src/seller/SellerView.tsx`
 - **Doğrulama çıktıları:** `cargo test` → **125 passed, 0 failed** (+6 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Görev 6] Ticaret UX Güçlendirmeleri (Anında Alıcı Fısıltısı, Ayarlanabilir Dukat & Tablo Araçları)
+- **Durum:** Tamamlandı
+- **Commit:** `task6-trading-ux-ducats-and-stats` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `planner.rs` / `SellerSettings.tsx` / `SellerView.tsx`: `DucatThresholds { low: 6, mid: 8, high: 10 }` (`1..=500` clamp, eski ayar dosyalarıyla tam geriye uyumlu) ve `beats_ducats_with()` eklendi. Düşük eşiklerde ucuz prime parçaların önceden elenmemesi için quick-filter eşiği dinamikleştirildi. `DucatLine.plat_value` ile `p/100d` sütunu ve Baro kiosk için "Listeyi kopyala" butonu eklendi.
+  2. `SellerView.tsx`: Satılacak ve Sırada tablolarındaki alıcı tekliflerine standart WFM formatında tek tık "Fısıltı kopyala" butonu eklendi.
+  3. `src/seller/tableTools.tsx`: Tüm tablolarda (`Satılacak`, `Sırada`, `Dukat`, `Tutulan`, `Satışlar`) Türkçe `İ`/`ı` uyumlu arama, kategori filtresi ve 3 durumlu tıklanabilir sütun sıralaması (`▲` / `▼` / özgün sıra) eklendi.
+  4. `engine.rs` / `SellerView.tsx`: Tüm kayıtlı takaslar (en fazla 1000) üzerinden günlük/haftalık/toplam net platin ve en çok kazandıran ilk 5 eşyayı hesaplayan `summarize_sales()` + `SalesSummary` eklendi; UTC gün değişimi snapshot yenileme kontrolüne dahil edildi.
+- **Nasıl yapıldı:**
+  - Tablo filtreleme, sıralama ve kopyalama bileşenleri `SellerView.tsx` karmaşasını önlemek için ayrı `src/seller/tableTools.tsx` modülüne ayrıldı ve `useMemo` ile optimize edildi.
+  - Eski `beats_ducats()` imzası korunarak mevcut test ve çağrılarla tam uyumluluk sürdürüldü.
+- **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build uyarısız geçti. `git diff` ve yeni `tableTools.tsx` satır satır incelendi; Türkçe karakter katlama, bellek/timer temizliği ve Windows bloklarının korunduğu doğrulandı.
+- **Değişen dosyalar:** `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src/seller/types.ts`, `src/seller/SellerSettings.tsx`, `src/seller/SellerView.tsx`, `src/seller/tableTools.tsx` (yeni)
+- **Doğrulama çıktıları:** `cargo test` → **133 passed, 0 failed** (+8 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.

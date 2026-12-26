@@ -455,3 +455,64 @@ fn the_thank_you_message_is_one_short_line() {
     let old: Config = serde_json::from_str(r#"{ "minPrice": 7 }"#).unwrap();
     assert_eq!((old.thank_you_message, old.auto_copy_thank_you), (Config::default().thank_you_message, false));
 }
+
+// ── Ducat thresholds ─────────────────────────────────────────────────────────
+
+#[test]
+fn custom_ducat_thresholds_apply_per_band() {
+    let t = DucatThresholds { low: 3, mid: 20, high: 50 };
+    for (ducats, least) in [(Some(25), 3), (Some(26), 20), (Some(65), 20), (Some(66), 50), (None, 50)] {
+        assert!(beats_ducats_with(least, ducats, t), "{ducats:?}");
+        assert!(!beats_ducats_with(least - 1, ducats, t), "{ducats:?}");
+    }
+}
+
+#[test]
+fn ducat_thresholds_are_clamped_and_default_for_old_settings() {
+    let wild = DucatThresholds { low: 0, mid: 501, high: u32::MAX };
+    let c = Config { ducat_thresholds: wild, ..Config::default() }.sanitized();
+    assert_eq!(c.ducat_thresholds, DucatThresholds { low: 1, mid: 500, high: 500 });
+    let old: Config = serde_json::from_str(r#"{ "minPrice": 7 }"#).unwrap();
+    assert_eq!(old.ducat_thresholds, DucatThresholds { low: 6, mid: 8, high: 10 });
+    let partial: Config = serde_json::from_str(r#"{ "ducatThresholds": { "mid": 15 } }"#).unwrap();
+    assert_eq!(partial.ducat_thresholds, DucatThresholds { low: 6, mid: 15, high: 10 });
+}
+
+#[test]
+fn the_plan_follows_the_users_ducat_thresholds() {
+    let mut w = World::new();
+    w.prime(5.0, (30.0, 30.0), 45);
+    w.game.mastered.insert("/L/foo".into());
+    w.own("Foo_Prime_A", 1, None);
+    assert_eq!(sold(&w.plan()), vec![("Foo_Prime_A", 1)]);
+    w.cfg.ducat_thresholds.mid = 100;
+    let p = w.plan();
+    assert!(p.sell.is_empty());
+    assert_eq!(p.ducats.len(), 1);
+    assert_eq!(p.ducats[0].plat_value, Some(30.0));
+}
+
+#[test]
+fn a_lowered_threshold_lets_very_cheap_parts_be_listed() {
+    let mut w = World::new();
+    w.prime(5.0, (3.0, 3.0), 15);
+    w.game.mastered.insert("/L/foo".into());
+    w.own("Foo_Prime_A", 1, None);
+    assert!(w.plan().sell.is_empty());
+    w.cfg.ducat_thresholds.low = 2;
+    assert_eq!(sold(&w.plan()), vec![("Foo_Prime_A", 1)]);
+}
+
+#[test]
+fn a_ducat_line_knows_what_the_part_fetches() {
+    let mut w = World::new();
+    // A is priced from its sales, B is so cheap that only the mirror is asked.
+    w.prime(5.0, (4.44, 2.06), 100);
+    w.game.mastered.insert("/L/foo".into());
+    w.own("Foo_Prime_A", 1, None);
+    w.own("Foo_Prime_B", 1, None);
+    let values = |p: &Plan| p.ducats.iter().map(|d| d.plat_value).collect::<Vec<_>>();
+    assert_eq!(values(&w.plan()), vec![Some(4.4), Some(2.1)]);
+    w.market.prices.remove("Foo_Prime_B");
+    assert_eq!(values(&w.plan()), vec![Some(4.4), None]);
+}

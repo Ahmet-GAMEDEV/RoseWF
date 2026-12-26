@@ -729,3 +729,60 @@ fn a_snapshot_shares_the_plan_and_serializes_it_in_full() {
     assert_eq!(json["plan"]["sell"][0]["price"], 20);
     assert_eq!(json["version"], state.version);
 }
+
+// ── Sales statistics ─────────────────────────────────────────────────────────
+
+fn traded(at: &str, items: &[&str], platinum: i64) -> Sale {
+    let items = items.iter().map(|i| i.to_string()).collect();
+    Sale { at: at.parse().unwrap(), player: "Bob".into(), items, platinum, thank_you: None }
+}
+
+#[test]
+fn sales_are_summed_for_today_the_week_and_all_time() {
+    let sales = [
+        traded("2026-12-01T10:00:00Z", &["old"], 100),
+        // Seven days back is outside, six is inside.
+        traded("2026-12-18T23:59:59Z", &["edge out"], 1),
+        traded("2026-12-19T00:00:00Z", &["edge in"], 20),
+        traded("2026-12-24T23:59:59Z", &["yesterday"], 30),
+        traded("2026-12-25T00:00:00Z", &["today"], 40),
+        // A purchase lowers the net and still counts as a trade.
+        traded("2026-12-25T11:00:00Z", &[], -15),
+    ];
+    let s = summarize_sales(&sales, now());
+    assert_eq!((s.today_plat, s.today_count), (25, 2));
+    assert_eq!((s.week_plat, s.week_count), (75, 4));
+    assert_eq!((s.total_plat, s.total_count), (176, 6));
+    assert_eq!(summarize_sales(&[], now()), SalesSummary::default());
+}
+
+#[test]
+fn the_top_items_are_the_five_that_earned_most() {
+    let at = "2026-12-25T10:00:00Z";
+    let sales = [
+        traded(at, &["Flow ×3"], 30),
+        traded(at, &["Flow"], 15),
+        traded(at, &["B", "A"], 25),
+        traded(at, &["A", "B"], 25),
+        traded(at, &["c"], 40),
+        traded(at, &["d"], 30),
+        traded(at, &["e"], 20),
+        traded(at, &["f"], 10),
+        // Neither a purchase nor a swap earns anything.
+        traded(at, &["bought"], -500),
+        traded(at, &["swapped"], 0),
+    ];
+    let top: Vec<_> = summarize_sales(&sales, now()).top_items.into_iter().map(|t| (t.name, t.count, t.platinum)).collect();
+    let row = |name: &str, count, platinum| (name.to_string(), count, platinum);
+    assert_eq!(top, vec![row("A + B", 2, 50), row("Flow", 4, 45), row("c", 1, 40), row("d", 1, 30), row("e", 1, 20)]);
+}
+
+#[test]
+fn the_snapshot_summarizes_more_sales_than_it_lists() {
+    let rig = Rig::new("summary", "good");
+    let sale = Sale { at: Utc::now(), player: "Bob".into(), items: vec!["flow".into()], platinum: 2, thank_you: None };
+    rig.engine.lock().store.sales = vec![sale; 60];
+    let snapshot = rig.engine.snapshot();
+    assert_eq!(snapshot.sales.len(), 50);
+    assert_eq!((snapshot.sales_summary.total_count, snapshot.sales_summary.total_plat), (60, 120));
+}

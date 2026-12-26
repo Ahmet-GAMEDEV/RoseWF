@@ -16,7 +16,11 @@ export interface SellerConfig {
   risingMarginPct: number;
   thankYouMessage: string;
   autoCopyThankYou: boolean;
+  ducatThresholds: DucatThresholds;
 }
+
+/** Least platinum to list a prime part worth up to 25, up to 65 and more ducats. */
+export interface DucatThresholds { low: number; mid: number; high: number }
 
 export interface SellLine {
   key: string;
@@ -36,7 +40,7 @@ export interface SellLine {
   buyer: { user: string; price: number } | null;
 }
 
-export interface DucatLine { slug: string; name: string; quantity: number; ducats: number }
+export interface DucatLine { slug: string; name: string; quantity: number; ducats: number; platValue: number | null }
 export interface KeepLine { slug: string; name: string; quantity: number; reason: string }
 
 export interface Plan {
@@ -65,6 +69,16 @@ export interface Offer {
 }
 
 export interface Sale { at: string; player: string; items: string[]; platinum: number; thankYou?: string | null }
+export interface TopSoldItem { name: string; count: number; platinum: number }
+export interface SalesSummary {
+  todayPlat: number;
+  todayCount: number;
+  weekPlat: number;
+  weekCount: number;
+  totalPlat: number;
+  totalCount: number;
+  topItems: TopSoldItem[];
+}
 /** Payload of the `trade-completed` event. */
 export interface TradeCompleted { player: string; items: string[]; platinum: number; thankYou: string | null; autoCopy: boolean }
 export interface LogLine { at: string; level: string; text: string }
@@ -83,6 +97,7 @@ export interface SellerState {
   offers: Offer[];
   sales: Sale[];
   tradesToday: number;
+  salesSummary: SalesSummary;
   log: LogLine[];
   config: SellerConfig;
 }

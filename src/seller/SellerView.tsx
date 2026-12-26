@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
-import type { Mode, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
+import type { DucatLine, KeepLine, Mode, Sale, SalesSummary, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
 import SellerSettings from "./SellerSettings";
+import { BTN, CopyButton, NUM, PLAIN_VIEW, SortHeader, TH, Toolbar, useRows, type Columns, type View } from "./tableTools";
 
 const MODES: { id: Mode; label: string; hint: string }[] = [
   { id: "stopped", label: "Durdur", hint: "Hiçbir şey yapmaz. Açık ilanlar yerinde kalır." },
@@ -15,14 +16,73 @@ const KINDS: Record<SellLine["kind"], string> = {
   set: "Set", primePart: "Prime parça", mod: "Mod", arcane: "Arcane", relic: "Relic", riven: "Riven", other: "Diğer",
 };
 
-const BTN = "cursor-pointer rounded-5 border border-border bg-white/4 px-2.5 py-1 text-12 text-foreground hover:bg-white/10 disabled:cursor-default disabled:opacity-50";
-const TH = "sticky top-0 bg-surface px-2 py-1.5 text-left text-11 font-semibold text-muted";
 const TD = "border-t border-border/40 px-2 py-1.5 align-top";
-const NUM = "text-right tabular-nums";
 
 const total = (lines: SellLine[]) => lines.reduce((sum, l) => sum + l.price * l.quantity, 0);
 
-type Tab = "sell" | "waiting" | "ducats" | "kept" | "sales" | "log" | "settings";
+type TableTab = "sell" | "waiting" | "ducats" | "kept" | "sales";
+type Tab = TableTab | "log" | "settings";
+
+/** Platinum per 100 ducats: the higher, the more the part is worth selling. */
+const platPer100 = (d: DucatLine) => (d.platValue != null && d.ducats > 0 ? (d.platValue / d.ducats) * 100 : null);
+
+const SELL_COLUMNS: Columns<SellLine> = {
+  name: l => l.name, quantity: l => l.quantity, price: l => l.price, value: l => l.value, weekly: l => l.weekly,
+};
+const DUCAT_COLUMNS: Columns<DucatLine> = {
+  name: d => d.name, quantity: d => d.quantity, ducats: d => d.ducats * d.quantity, ratio: platPer100,
+};
+const KEPT_COLUMNS: Columns<KeepLine> = { name: k => k.name, quantity: k => k.quantity, reason: k => k.reason };
+const SALE_COLUMNS: Columns<Sale> = { at: s => Date.parse(s.at), player: s => s.player, platinum: s => s.platinum };
+
+const sellTexts = (l: SellLine) => [l.name, l.reason];
+const sellKind = (l: SellLine) => l.kind;
+const ducatTexts = (d: DucatLine) => [d.name];
+const keptTexts = (k: KeepLine) => [k.name, k.reason];
+const saleTexts = (s: Sale) => [...s.items, s.player];
+
+const NO_MATCH = "Aramana veya filtrene uyan satır yok.";
+
+/** The message a buyer expects, as warframe.market itself writes it. */
+function buyerWhisper(l: SellLine, buyer: { user: string; price: number }) {
+  const variant = [l.rank != null ? `rank ${l.rank}` : null, l.subtype].filter(Boolean).join(", ");
+  const name = variant ? `${l.name} (${variant})` : l.name;
+  return `/w ${buyer.user} Hi! I want to sell: "${name}" for ${buyer.price} platinum. (warframe.market)`;
+}
+
+const signed = (platinum: number) => `${platinum > 0 ? "+" : ""}${platinum}p`;
+
+function SalesStats({ summary }: { summary: SalesSummary }) {
+  const cards: [string, number, number, string?][] = [
+    ["Bugün", summary.todayPlat, summary.todayCount, "UTC gününe göre"],
+    ["Son 7 gün", summary.weekPlat, summary.weekCount, "Bugün ve önceki 6 gün (UTC)"],
+    ["Toplam", summary.totalPlat, summary.totalCount, "Kayıtlı son 1000 takas"],
+  ];
+  return (
+    <div className="flex flex-wrap items-stretch gap-2 p-2 text-12">
+      {cards.map(([label, plat, count, hint]) => (
+        <div key={label} title={hint} className="min-w-28 rounded-6 border border-border bg-background px-3 py-2">
+          <div className="text-11 text-muted">{label}</div>
+          <div className={`text-13 font-semibold tabular-nums ${plat >= 0 ? "text-price-platinum" : "text-danger"}`}>{signed(plat)}</div>
+          <div className="text-11 text-muted">{count} takas</div>
+        </div>
+      ))}
+      {summary.topItems.length > 0 && (
+        <div className="min-w-60 flex-1 rounded-6 border border-border bg-background px-3 py-2">
+          <div className="text-11 text-muted">En çok kazandıranlar</div>
+          <ol>
+            {summary.topItems.map(item => (
+              <li key={item.name} className="flex justify-between gap-3">
+                <span className="break-all">{item.name} <span className="text-muted">×{item.count}</span></span>
+                <span className="shrink-0 tabular-nums text-price-platinum">{item.platinum}p</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function time(iso: string) {
   const d = new Date(iso);
@@ -69,6 +129,16 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
   const [lastTrade, setLastTrade] = useState<(TradeCompleted & { thankYou: string }) | null>(null);
   const [thankYouCopy, setThankYouCopy] = useState<"copied" | "failed" | null>(null);
   const [copiedSale, setCopiedSale] = useState<string | null>(null);
+  // Search, category and order are remembered per tab.
+  const [views, setViews] = useState<Record<TableTab, View>>({
+    sell: PLAIN_VIEW, waiting: PLAIN_VIEW, ducats: PLAIN_VIEW, kept: PLAIN_VIEW, sales: PLAIN_VIEW,
+  });
+  const setView = (id: TableTab) => (next: View) => setViews(all => ({ ...all, [id]: next }));
+  const sellRows = useRows(plan?.sell ?? [], views.sell, sellTexts, SELL_COLUMNS, sellKind);
+  const waitingRows = useRows(plan?.waiting ?? [], views.waiting, sellTexts, SELL_COLUMNS, sellKind);
+  const ducatRows = useRows(plan?.ducats ?? [], views.ducats, ducatTexts, DUCAT_COLUMNS);
+  const keptRows = useRows(plan?.kept ?? [], views.kept, keptTexts, KEPT_COLUMNS);
+  const saleRows = useRows(state.sales, views.sales, saleTexts, SALE_COLUMNS);
 
   const copyThankYou = (text: string) =>
     navigator.clipboard.writeText(text).then(() => setThankYouCopy("copied"), () => setThankYouCopy("failed"));
@@ -122,11 +192,17 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
     );
   };
 
-  const sellTable = (lines: SellLine[], empty: string) => (
-    <Table empty={empty} head={<>
-      <th className={TH}>Eşya</th><th className={`${TH} ${NUM}`}>Adet</th><th className={`${TH} ${NUM}`}>Fiyat</th>
-      <th className={`${TH} ${NUM}`} title="Son satışların ortalaması">Gerçek satış</th>
-      <th className={`${TH} ${NUM}`}>Haftalık</th><th className={TH}>Neden</th><th className={TH} />
+  const sortHeader = (id: TableTab) => (column: string, label: string, numeric?: boolean, title?: string) => (
+    <SortHeader column={column} label={label} numeric={numeric} title={title} view={views[id]} onChange={setView(id)} />
+  );
+
+  const sellTable = (id: "sell" | "waiting", lines: SellLine[], empty: string) => {
+    const th = sortHeader(id);
+    return (
+    <Table empty={plan?.[id].length ? NO_MATCH : empty} head={<>
+      {th("name", "Eşya")}{th("quantity", "Adet", true)}{th("price", "Fiyat", true)}
+      {th("value", "Gerçek satış", true, "Son satışların ortalaması")}
+      {th("weekly", "Haftalık", true)}<th className={TH}>Neden</th><th className={TH} />
     </>}>
       {lines.map(l => (
         <tr key={l.key}>
@@ -143,13 +219,19 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
           <td className={`${TD} text-muted`}>
             {l.reason}
             {l.marginNote && <div className={l.trend === "falling" ? "text-danger" : "text-success"}>{l.marginNote}</div>}
-            {l.buyer && <div className="text-success">{l.buyer.user} şu an {l.buyer.price}p veriyor</div>}
+            {l.buyer && (
+              <div className="flex flex-wrap items-center gap-2 text-success">
+                <span>{l.buyer.user} şu an {l.buyer.price}p veriyor</span>
+                <CopyButton label="Fısıltı kopyala" text={buyerWhisper(l, l.buyer)} />
+              </div>
+            )}
           </td>
           <td className={`${TD} text-right`}>{lockButton(l.slug, l.name)}</td>
         </tr>
       ))}
     </Table>
-  );
+    );
+  };
 
   const tabs: [Tab, string][] = [
     ["sell", `Satılacak${plan ? ` (${plan.sell.length})` : ""}`],
@@ -266,33 +348,47 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
             </span>
           )}
         </nav>
+        {plan && (tab === "sell" || tab === "waiting") && <Toolbar view={views[tab]} onChange={setView(tab)} kinds={KINDS} />}
+        {plan && tab === "kept" && <Toolbar view={views.kept} onChange={setView("kept")} />}
+        {plan && tab === "ducats" && (
+          <Toolbar view={views.ducats} onChange={setView("ducats")}>
+            <CopyButton label="Listeyi kopyala" title="Baro kiosku için: görünen liste, görünen sırayla" disabled={ducatRows.length === 0}
+              text={ducatRows.map(d => `${d.name} ×${d.quantity} (${d.ducats * d.quantity}D)`).join("\n")} />
+          </Toolbar>
+        )}
+        {tab === "sales" && <Toolbar view={views.sales} onChange={setView("sales")} />}
         <div className="min-h-0 flex-1 overflow-y-auto" role="tabpanel">
           {!plan && ["sell", "waiting", "ducats", "kept"].includes(tab) && (
             <p className="p-6 text-center text-muted">
               {state.busy ? "Envanterine ve piyasaya bakıyor, bir dakika kadar sürebilir…" : "Henüz plan yok. Deneme moduna geçince burada görünür."}
             </p>
           )}
-          {plan && tab === "sell" && sellTable(plan.sell, "Şu an satmaya değer bir şey yok.")}
-          {plan && tab === "waiting" && sellTable(plan.waiting, "Sırada bekleyen yok, hepsi ilanda.")}
+          {plan && tab === "sell" && sellTable("sell", sellRows, "Şu an satmaya değer bir şey yok.")}
+          {plan && tab === "waiting" && sellTable("waiting", waitingRows, "Sırada bekleyen yok, hepsi ilanda.")}
           {plan && tab === "ducats" && (
-            <Table empty="Dukata çevrilecek parça yok." head={<>
-              <th className={TH}>Parça</th><th className={`${TH} ${NUM}`}>Adet</th><th className={`${TH} ${NUM}`}>Dukat</th><th className={TH} />
+            <Table empty={plan.ducats.length ? NO_MATCH : "Dukata çevrilecek parça yok."} head={<>
+              {sortHeader("ducats")("name", "Parça")}{sortHeader("ducats")("quantity", "Adet", true)}
+              {sortHeader("ducats")("ducats", "Dukat", true)}
+              {sortHeader("ducats")("ratio", "p/100d", true, "100 dukat başına platin: yüksekse satmak daha kârlı olabilir")}
+              <th className={TH} />
             </>}>
-              {plan.ducats.map(d => (
+              {ducatRows.map(d => (
                 <tr key={d.slug}>
                   <td className={`${TD} font-semibold`}>{d.name}</td>
                   <td className={`${TD} ${NUM}`}>{d.quantity}</td>
                   <td className={`${TD} ${NUM} text-ducat`}>{d.ducats * d.quantity}</td>
+                  <td className={`${TD} ${NUM} text-muted`}>{platPer100(d) == null ? "–" : `${platPer100(d)!.toFixed(1)}p`}</td>
                   <td className={`${TD} text-right`}>{lockButton(d.slug, d.name)}</td>
                 </tr>
               ))}
             </Table>
           )}
           {plan && tab === "kept" && (
-            <Table empty="Ayrılan eşya yok." head={<>
-              <th className={TH}>Eşya</th><th className={`${TH} ${NUM}`}>Adet</th><th className={TH}>Neden</th><th className={TH} />
+            <Table empty={plan.kept.length ? NO_MATCH : "Ayrılan eşya yok."} head={<>
+              {sortHeader("kept")("name", "Eşya")}{sortHeader("kept")("quantity", "Adet", true)}
+              {sortHeader("kept")("reason", "Neden")}<th className={TH} />
             </>}>
-              {plan.kept.map(k => (
+              {keptRows.map(k => (
                 <tr key={`${k.slug}${k.reason}`}>
                   <td className={`${TD} font-semibold`}>{k.name}</td>
                   <td className={`${TD} ${NUM}`}>{k.quantity}</td>
@@ -302,11 +398,13 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
               ))}
             </Table>
           )}
+          {tab === "sales" && <SalesStats summary={state.salesSummary} />}
           {tab === "sales" && (
-            <Table empty="Program açıkken yaptığın takaslar burada listelenir." head={<>
-              <th className={TH}>Zaman</th><th className={TH}>Verdiğin</th><th className={TH}>Oyuncu</th><th className={`${TH} ${NUM}`}>Platin</th><th className={TH} />
+            <Table empty={state.sales.length ? NO_MATCH : "Program açıkken yaptığın takaslar burada listelenir."} head={<>
+              {sortHeader("sales")("at", "Zaman")}<th className={TH}>Verdiğin</th>
+              {sortHeader("sales")("player", "Oyuncu")}{sortHeader("sales")("platinum", "Platin", true)}<th className={TH} />
             </>}>
-              {state.sales.map(s => (
+              {saleRows.map(s => (
                 <tr key={`${s.at}${s.player}`}>
                   <td className={`${TD} text-muted`}>{time(s.at)}</td>
                   <td className={TD}>{s.items.join(", ") || "–"}</td>

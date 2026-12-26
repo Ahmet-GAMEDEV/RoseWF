@@ -11,6 +11,35 @@ use super::listing_key;
 use super::market::{Book, MarketData, Sales};
 use super::source::{Component, GameData, Inventory};
 
+/// The least platinum a prime part must fetch to be listed instead of being
+/// handed to Baro for ducats, by how many ducats it is worth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DucatThresholds {
+    /// Parts worth up to 25 ducats.
+    pub low: u32,
+    /// Parts worth up to 65 ducats.
+    pub mid: u32,
+    /// Everything above.
+    pub high: u32,
+}
+
+impl Default for DucatThresholds {
+    fn default() -> Self {
+        Self { low: 6, mid: 8, high: 10 }
+    }
+}
+
+impl DucatThresholds {
+    fn for_part(self, ducats: Option<u32>) -> u32 {
+        match ducats {
+            Some(d) if d <= 25 => self.low,
+            Some(d) if d <= 65 => self.mid,
+            _ => self.high,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
@@ -39,6 +68,7 @@ pub struct Config {
     pub thank_you_message: String,
     /// Put that whisper on the clipboard by itself. Never types into the game.
     pub auto_copy_thank_you: bool,
+    pub ducat_thresholds: DucatThresholds,
 }
 
 const THANK_YOU_MAX_CHARS: usize = 200;
@@ -68,6 +98,7 @@ impl Default for Config {
             rising_margin_pct: 15,
             thank_you_message: "Ty for the trade! Have a great day!".into(),
             auto_copy_thank_you: false,
+            ducat_thresholds: DucatThresholds::default(),
         }
     }
 }
@@ -82,6 +113,10 @@ impl Config {
         self.daily_trades = self.daily_trades.min(100);
         self.cycle_minutes = self.cycle_minutes.clamp(5, 240);
         self.rising_margin_pct = self.rising_margin_pct.min(50);
+        let t = &mut self.ducat_thresholds;
+        for value in [&mut t.low, &mut t.mid, &mut t.high] {
+            *value = (*value).clamp(1, 500);
+        }
         let message: String = single_line(&self.thank_you_message).chars().take(THANK_YOU_MAX_CHARS).collect();
         self.thank_you_message = message.trim_end().to_string();
         let mut seen = HashSet::new();
@@ -193,6 +228,8 @@ pub struct DucatLine {
     pub name: String,
     pub quantity: u32,
     pub ducats: u32,
+    /// What one copy fetches in platinum, if known.
+    pub plat_value: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -384,13 +421,13 @@ fn is_requiem(name: &str) -> bool {
 }
 
 /// Is a prime part worth listing at this price, or better as ducats?
+pub fn beats_ducats_with(price: u32, ducats: Option<u32>, t: DucatThresholds) -> bool {
+    price >= t.for_part(ducats)
+}
+
+/// `beats_ducats_with` at the default thresholds.
 pub fn beats_ducats(price: u32, ducats: Option<u32>) -> bool {
-    price
-        >= match ducats {
-            Some(d) if d <= 25 => 6,
-            Some(d) if d <= 65 => 8,
-            _ => 10,
-        }
+    beats_ducats_with(price, ducats, DucatThresholds::default())
 }
 
 /// The middle of the three cheapest asks.
@@ -508,7 +545,9 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
     for unique in parts {
         let h = &held[unique];
         // Clearly worth more as ducats: no need to ask warframe.market about it.
-        if market.quick(h.item, None, None).is_some_and(|q| q.median < 4.0) {
+        // A lowered threshold lowers this cut-off too.
+        let hopeless = (f64::from(cfg.ducat_thresholds.for_part(h.ducats)) * 2.0 / 3.0).min(4.0);
+        if market.quick(h.item, None, None).is_some_and(|q| q.median < hopeless) {
             continue;
         }
         match market.sales(h.item, None, None) {
@@ -546,7 +585,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
             .iter()
             .filter_map(|(p, n)| {
                 let s = part_sales.get(p.as_str())?;
-                beats_ducats(s.value.round() as u32, held[p].ducats).then_some(s.value * *n as f64)
+                beats_ducats_with(s.value.round() as u32, held[p].ducats, cfg.ducat_thresholds).then_some(s.value * *n as f64)
             })
             .sum();
         match market.sales(item, None, None) {
@@ -619,7 +658,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         let Some(sales) = sales else { continue };
         let worth = match h.kind {
             // Leave room for asks that sit above the sale value.
-            Kind::PrimePart => beats_ducats((sales.value * 1.2).round() as u32, h.ducats),
+            Kind::PrimePart => beats_ducats_with((sales.value * 1.2).round() as u32, h.ducats, cfg.ducat_thresholds),
             _ => sales.value >= f64::from(cfg.min_price) * 0.8,
         };
         if worth {
@@ -670,7 +709,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         // Judged without the margin: an item that only qualified thanks to it
         // would be removed after 48 hours and then listed afresh, again and again.
         let worth = match c.kind {
-            Kind::PrimePart => beats_ducats(base, c.ducats),
+            Kind::PrimePart => beats_ducats_with(base, c.ducats, cfg.ducat_thresholds),
             _ => base >= cfg.min_price,
         };
         if !worth {
@@ -721,11 +760,16 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         .filter(|(_, h)| !selling.contains(h.key.as_str()) && !unknown.contains(&h.key))
         .filter_map(|(unique, h)| {
             let quantity = h.spare() - used.get(unique.as_str()).copied().unwrap_or(0);
+            let plat = part_sales
+                .get(unique.as_str())
+                .map(|s| s.value)
+                .or_else(|| market.quick(h.item, None, None).map(|q| q.median));
             (quantity > 0).then(|| DucatLine {
                 slug: h.item.slug.clone(),
                 name: h.item.name.clone(),
                 quantity: quantity as u32,
                 ducats: h.ducats.unwrap_or(0),
+                plat_value: plat.map(|v| (v * 10.0).round() / 10.0),
             })
         })
         .collect();

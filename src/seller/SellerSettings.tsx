@@ -4,13 +4,35 @@ import type { SellerConfig } from "./types";
 type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes" | "risingMarginPct";
 type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart" | "autoCopyThankYou";
 
-const NUMBERS: { key: NumberKey; label: string; hint: string; min: number; max: number }[] = [
-  { key: "maxListings", label: "En çok açık ilan", hint: "Kalanlar sırada bekler, yer açıldıkça ilana girer.", min: 1, max: 100 },
-  { key: "minPrice", label: "En düşük fiyat (p)", hint: "Bundan ucuz mod, arcane ve relicler satılmaz.", min: 1, max: 1000 },
-  { key: "minWeeklySales", label: "En az haftalık satış", hint: "Daha az satılan eşyalar uzun süre bekler, o yüzden atlanır.", min: 0, max: 10000 },
-  { key: "dailyTrades", label: "Günlük takas hakkı", hint: "Ustalık rütben kadar. Dolunca görünmez olur. 0: sınır yok.", min: 0, max: 100 },
-  { key: "cycleMinutes", label: "Karar aralığı (dakika)", hint: "Fiyatlar ve envanter bu sıklıkta yeniden bakılır.", min: 5, max: 240 },
-  { key: "risingMarginPct", label: "Yükseliş kâr marjı (%)", hint: "Fiyatı yükselen, çok satan eşyalar ilk 48 saat daha pahalıya konur. 0: kapalı.", min: 0, max: 50 },
+interface NumberField {
+  key: string;
+  label: string;
+  hint: string;
+  min: number;
+  max: number;
+  get: (c: SellerConfig) => number;
+  set: (c: SellerConfig, value: number) => SellerConfig;
+}
+
+const plain = (key: NumberKey, label: string, hint: string, min: number, max: number): NumberField =>
+  ({ key, label, hint, min, max, get: c => c[key], set: (c, value) => ({ ...c, [key]: value }) });
+
+const ducat = (band: keyof SellerConfig["ducatThresholds"], range: string, hint: string): NumberField => ({
+  key: `ducat-${band}`, label: `Dukat eşiği: ${range} (p)`, hint, min: 1, max: 500,
+  get: c => c.ducatThresholds[band],
+  set: (c, value) => ({ ...c, ducatThresholds: { ...c.ducatThresholds, [band]: value } }),
+});
+
+const NUMBERS: NumberField[] = [
+  plain("maxListings", "En çok açık ilan", "Kalanlar sırada bekler, yer açıldıkça ilana girer.", 1, 100),
+  plain("minPrice", "En düşük fiyat (p)", "Bundan ucuz mod, arcane ve relicler satılmaz.", 1, 1000),
+  plain("minWeeklySales", "En az haftalık satış", "Daha az satılan eşyalar uzun süre bekler, o yüzden atlanır.", 0, 10000),
+  plain("dailyTrades", "Günlük takas hakkı", "Ustalık rütben kadar. Dolunca görünmez olur. 0: sınır yok.", 0, 100),
+  plain("cycleMinutes", "Karar aralığı (dakika)", "Fiyatlar ve envanter bu sıklıkta yeniden bakılır.", 5, 240),
+  plain("risingMarginPct", "Yükseliş kâr marjı (%)", "Fiyatı yükselen, çok satan eşyalar ilk 48 saat daha pahalıya konur. 0: kapalı.", 0, 50),
+  ducat("low", "15–25d", "Bu dukat değerindeki prime parçalar en az bu fiyata satılır, altı dukata ayrılır."),
+  ducat("mid", "45–65d", "Aynı kural, orta değerli parçalar için."),
+  ducat("high", "100d", "Aynı kural, en değerli parçalar için."),
 ];
 
 const SWITCHES: { key: SwitchKey; label: string; hint: string }[] = [
@@ -22,9 +44,9 @@ const SWITCHES: { key: SwitchKey; label: string; hint: string }[] = [
 ];
 
 function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: SellerConfig) => void }) {
-  const [draft, setDraft] = useState<Record<NumberKey, string>>(() => numbers(config));
+  const [draft, setDraft] = useState(() => numbers(config));
   // Values the backend clamped, or changed elsewhere, show up here again.
-  useEffect(() => setDraft(numbers(config)), [config.maxListings, config.minPrice, config.minWeeklySales, config.dailyTrades, config.cycleMinutes, config.risingMarginPct]);
+  useEffect(() => setDraft(numbers(config)), [JSON.stringify(numbers(config))]);
 
   const [thankYou, setThankYou] = useState(config.thankYouMessage);
   useEffect(() => setThankYou(config.thankYouMessage), [config.thankYouMessage]);
@@ -34,22 +56,22 @@ function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: 
     if (value !== config.thankYouMessage) onSave({ ...config, thankYouMessage: value });
   };
 
-  const commit = (key: NumberKey, min: number, max: number) => {
+  const commit = ({ key, min, max, get, set }: NumberField) => {
     const n = Math.round(Number(draft[key]));
     if (!draft[key].trim() || !Number.isFinite(n)) return setDraft(numbers(config));
     const value = Math.min(max, Math.max(min, n));
     setDraft({ ...draft, [key]: String(value) });
-    if (value !== config[key]) onSave({ ...config, [key]: value });
+    if (value !== get(config)) onSave(set(config, value));
   };
 
   return (
     <div className="flex max-w-150 flex-col gap-3 p-4 text-12">
-      {NUMBERS.map(({ key, label, hint, min, max }) => (
-        <label key={key} className="flex items-center gap-4">
-          <span className="flex-1"><span className="font-semibold">{label}</span><br /><span className="text-muted">{hint}</span></span>
-          <input type="number" min={min} max={max} value={draft[key]}
-            onChange={e => setDraft({ ...draft, [key]: e.target.value })}
-            onBlur={() => commit(key, min, max)}
+      {NUMBERS.map(field => (
+        <label key={field.key} className="flex items-center gap-4">
+          <span className="flex-1"><span className="font-semibold">{field.label}</span><br /><span className="text-muted">{field.hint}</span></span>
+          <input type="number" min={field.min} max={field.max} value={draft[field.key]}
+            onChange={e => setDraft({ ...draft, [field.key]: e.target.value })}
+            onBlur={() => commit(field)}
             onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}
             className="w-20 rounded-5 border border-border bg-background px-2 py-1 text-right text-foreground" />
         </label>
@@ -77,10 +99,6 @@ function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: 
 // Every new snapshot brings a new config object, so compare what is in it.
 export default memo(SellerSettings, (a, b) => a.onSave === b.onSave && JSON.stringify(a.config) === JSON.stringify(b.config));
 
-function numbers(c: SellerConfig): Record<NumberKey, string> {
-  return {
-    maxListings: String(c.maxListings), minPrice: String(c.minPrice), minWeeklySales: String(c.minWeeklySales),
-    dailyTrades: String(c.dailyTrades), cycleMinutes: String(c.cycleMinutes),
-    risingMarginPct: String(c.risingMarginPct),
-  };
+function numbers(c: SellerConfig): Record<string, string> {
+  return Object.fromEntries(NUMBERS.map(f => [f.key, String(f.get(c))]));
 }
