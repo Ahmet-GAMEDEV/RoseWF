@@ -3,9 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
 import { formatMemoryMb } from "../shared/memoryGuard";
-import { STRATEGIES } from "./format";
+import { parseSlugs, STRATEGIES } from "./format";
 import { BTN } from "./tableTools";
-import type { MemoryInfo, MissionStatusMode, Offer, OfferAutoCopy, SellerConfig, Strategy } from "./types";
+import type { BuyConfig, MemoryInfo, MissionStatusMode, Offer, OfferAutoCopy, SellerConfig, Strategy } from "./types";
 
 type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes" | "risingMarginPct";
 type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart" | "autoCopyThankYou" | "minimizeToTray" | "soundAlerts" | "flashTaskbar" | "autoCloseBuyOrders";
@@ -29,7 +29,22 @@ const ducat = (band: keyof SellerConfig["ducatThresholds"], range: string, hint:
   set: (c, value) => ({ ...c, ducatThresholds: { ...c.ducatThresholds, [band]: value } }),
 });
 
+const buy = (key: Exclude<keyof BuyConfig, "enabled" | "targets">, label: string, hint: string, min: number, max: number): NumberField => ({
+  key: `buy-${key}`, label, hint, min, max,
+  get: c => c.autoBuy[key],
+  set: (c, value) => ({ ...c, autoBuy: { ...c.autoBuy, [key]: value } }),
+});
+const BUY_NUMBERS: NumberField[] = [
+  buy("maxBudget", "Toplam bütçe (p)", "Botun açık alım emirlerinin toplamı bunu aşmaz.", 10, 100000),
+  buy("maxOrders", "En çok alım emri (WTB)", "Aynı anda açık tutulan alım emri sayısı.", 1, 10),
+  buy("minProfit", "En az net kâr (p)", "Beklenen satış fiyatı tekliften en az bu kadar yüksek olmalı.", 5, 500),
+  buy("minMarginPct", "En az marj (%)", "Net kârın teklife oranı.", 10, 80),
+  buy("minWeeklySales", "En az haftalık satış", "Aldığını hızlı satabilmen için.", 5, 500),
+  buy("maxItemPrice", "En yüksek eşya fiyatı (p)", "Tek eşyaya bundan fazla teklif verilmez.", 10, 5000),
+];
+
 const NUMBERS: NumberField[] = [
+  ...BUY_NUMBERS,
   plain("maxListings", "En çok açık ilan", "Kalanlar sırada bekler, yer açıldıkça ilana girer.", 1, 100),
   plain("minPrice", "En düşük fiyat (p)", "Bundan ucuz mod, arcane ve relicler satılmaz.", 1, 1000),
   plain("minWeeklySales", "En az haftalık satış", "Daha az satılan eşyalar uzun süre bekler, o yüzden atlanır.", 0, 10000),
@@ -128,6 +143,15 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
     if (value !== config.thankYouMessage) onSave({ ...config, thankYouMessage: value });
   };
 
+  const savedTargets = config.autoBuy.targets.join(", ");
+  const [targets, setTargets] = useState(savedTargets);
+  useEffect(() => setTargets(savedTargets), [savedTargets]);
+  const commitTargets = () => {
+    const slugs = parseSlugs(targets).slice(0, 20);
+    setTargets(slugs.join(", "));
+    if (slugs.join(", ") !== savedTargets) onSave({ ...config, autoBuy: { ...config.autoBuy, targets: slugs } });
+  };
+
   const [testError, setTestError] = useState<string | null>(null);
   // Sent as a real offer's event, so the sound and the card take the same path.
   const test = () => {
@@ -207,6 +231,25 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
             <span className="text-muted">{STRATEGIES[config.strategy].hint}</span>
           </div>
           {["minPrice", "risingMarginPct", "ducat-low", "ducat-mid", "ducat-high"].map(numberRow)}
+        </Group>
+        <Group title="Otomatik Alım (Auto-Buyer · Spread Flipper)">
+          <label className="flex cursor-pointer items-center gap-4">
+            <span className="flex-1"><span className="font-semibold">Kârlı eşyalara alım emri (WTB) aç</span><br />
+              <span className="text-muted">Canlı modda herkesin göreceği alım emirleri açar; Deneme modunda yalnızca planı gösterir. Kapatınca, canlı moddaki ilk kararda botun alım emirleri kaldırılır.</span></span>
+            <input type="checkbox" checked={config.autoBuy.enabled} className="size-4 shrink-0 accent-orokin"
+              onChange={e => onSave({ ...config, autoBuy: { ...config.autoBuy, enabled: e.target.checked } })} />
+          </label>
+          {BUY_NUMBERS.map(f => numberRow(f.key))}
+          <label className="flex flex-col gap-1">
+            <span><span className="font-semibold">Hedef eşyalar (slug)</span><br />
+              <span className="text-muted">Virgülle ayır, en çok 20. Boşsa bot çok satan prime, mod ve arcane'lerden kendisi seçer.</span></span>
+            <input type="text" value={targets} placeholder="primed_flow, arcane_energize" spellCheck={false}
+              onChange={e => setTargets(e.target.value)}
+              onBlur={commitTargets}
+              onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}
+              className={INPUT} />
+          </label>
+          <p className="text-muted">Elle açtığın veya elle değiştirdiğin alım emirlerine bot asla dokunmaz. Oyundaki takası yine sen yaparsın.</p>
         </Group>
         <Group title="Otomasyon & Bildirim">
           {numberRow("cycleMinutes")}

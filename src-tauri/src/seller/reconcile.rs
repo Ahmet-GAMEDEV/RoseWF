@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
+use super::buyer::BuyLine;
 use super::catalog::Catalog;
 use super::listing_key;
 use super::planner::SellLine;
@@ -70,8 +71,8 @@ pub fn parse_my_orders(raw: &serde_json::Value, catalog: &Catalog) -> Vec<LiveOr
     parse_orders(raw, catalog, "sell")
 }
 
-/// Buy orders from the same answer. The app never opens one, so these are the
-/// user's own; they are only ever closed by a purchase that fills them.
+/// Buy orders from the same answer: the user's own, which are only ever closed
+/// by a purchase that fills them, and those the automatic buyer opened.
 pub fn parse_my_buy_orders(raw: &serde_json::Value, catalog: &Catalog) -> Vec<LiveOrder> {
     parse_orders(raw, catalog, "buy")
 }
@@ -169,6 +170,86 @@ pub fn reconcile(
         out.actions.iter().filter(|a| matches!(a, Action::Create { .. })).count()
             <= if limits.may_grow { limits.max_creates } else { 0 },
         "reconcile: creates beyond the limits"
+    );
+    out
+}
+
+/// [`reconcile`] for buy orders, under the same rules: the user's own are never
+/// touched, one of ours edited by hand becomes the user's, and one the user
+/// deleted stays away for a day.
+///
+/// Two differences, because these spend platinum: a changed quantity counts as
+/// edited by hand too, and a bid above the line's `max_bid` always comes down,
+/// however small the step.
+pub fn reconcile_buys(
+    buy: &[BuyLine],
+    unknown: &HashSet<String>,
+    buy_orders: &[LiveOrder],
+    managed_buys: &HashMap<String, Managed>,
+    buy_cooldown: &HashMap<String, DateTime<Utc>>,
+    now: DateTime<Utc>,
+    max_creates: usize,
+) -> Outcome {
+    let mut out = Outcome::default();
+    let by_id: HashMap<&str, &LiveOrder> = buy_orders.iter().map(|o| (o.id.as_str(), o)).collect();
+    let planned: HashMap<&str, &BuyLine> = buy.iter().map(|l| (l.key.as_str(), l)).collect();
+    let mut occupied: HashSet<&str> = HashSet::new();
+
+    let mut ours: Vec<(&String, &Managed)> = managed_buys.iter().collect();
+    ours.sort_by(|a, b| a.0.cmp(b.0));
+    for (order_id, m) in ours {
+        occupied.insert(&m.key);
+        let Some(order) = by_id.get(order_id.as_str()) else {
+            out.vanished.push(order_id.clone());
+            continue;
+        };
+        if (order.platinum, order.quantity, order.visible) != (m.price, m.quantity, m.visible) {
+            out.released.push(order_id.clone());
+            continue;
+        }
+        if unknown.contains(&m.key) {
+            continue;
+        }
+        let Some(line) = planned.get(m.key.as_str()) else {
+            out.actions.push(Action::Delete { order_id: order_id.clone(), key: m.key.clone() });
+            continue;
+        };
+        let step = (f64::from(order.platinum) * 0.04).max(1.0);
+        let price_moved =
+            order.platinum > line.max_bid || (f64::from(line.bid) - f64::from(order.platinum)).abs() >= step;
+        if price_moved || line.quantity != order.quantity {
+            let price = if price_moved { line.bid } else { order.platinum };
+            let quantity = line.quantity;
+            out.actions.push(Action::Update { order_id: order_id.clone(), key: m.key.clone(), price, quantity });
+        }
+    }
+
+    for order in buy_orders {
+        if !managed_buys.contains_key(&order.id) && planned.contains_key(order.key.as_str()) {
+            out.manual.push(order.key.clone());
+        }
+        occupied.insert(&order.key);
+    }
+
+    let fresh = buy
+        .iter()
+        .filter(|l| l.quantity > 0 && !occupied.contains(l.key.as_str()))
+        .filter(|l| buy_cooldown.get(&l.key).is_none_or(|t| now - *t >= Duration::hours(24)))
+        .take(max_creates);
+    out.actions.extend(fresh.map(|l| Action::Create { key: l.key.clone() }));
+
+    // ensures: only our own orders are changed, and growth stays within the cap.
+    debug_assert!(
+        out.actions.iter().all(|a| match a {
+            Action::Update { order_id, .. } | Action::Delete { order_id, .. } =>
+                managed_buys.contains_key(order_id) && !out.released.contains(order_id),
+            Action::Create { key } => buy_orders.iter().all(|o| o.key != *key),
+        }),
+        "reconcile_buys: touches a buy order it did not open"
+    );
+    debug_assert!(
+        out.actions.iter().filter(|a| matches!(a, Action::Create { .. })).count() <= max_creates,
+        "reconcile_buys: creates beyond the cap"
     );
     out
 }
@@ -325,6 +406,74 @@ mod tests {
         let out = run(&sell, &[], vec![ours("o1", "a", 10, 1)], Limits { max_creates: 1, may_grow: true });
         assert_eq!(out.vanished, vec!["o1".to_string()]);
         assert_eq!(out.actions, vec![Action::Create { key: "b".into() }], "nor does it use up the cap");
+    }
+
+    fn bid(key: &str, bid: u32, max_bid: u32) -> BuyLine {
+        BuyLine {
+            key: key.into(), slug: key.into(), name: key.into(), item_id: key.into(), rank: None, subtype: None, bulk: false,
+            bid, max_bid, quantity: 1, top_competitor_bid: None, lowest_ask: 500, expected_sell: 500.0,
+            expected_profit: 20, margin_pct: 25.0, weekly: 100.0, trend_pct: 0.0, reason: String::new(),
+        }
+    }
+    fn run_buys(buy: &[BuyLine], orders: &[LiveOrder], managed: Vec<(String, Managed)>) -> Outcome {
+        reconcile_buys(buy, &HashSet::new(), orders, &managed.into_iter().collect(), &HashMap::new(), now(), 5)
+    }
+
+    #[test]
+    fn a_buy_order_the_user_made_is_never_touched_or_doubled() {
+        let orders = [order("u1", "a", 3, 7), order("u2", "z", 1, 1)];
+        let out = run_buys(&[bid("a", 50, 60)], &orders, vec![]);
+        assert_eq!(out, Outcome { manual: vec!["a".into()], ..Default::default() });
+        // Nor when the automatic buyer has nothing planned.
+        assert_eq!(run_buys(&[], &orders, vec![]), Outcome::default());
+    }
+
+    #[test]
+    fn a_buy_order_edited_by_hand_is_handed_over() {
+        let hidden = LiveOrder { visible: false, ..order("o1", "a", 50, 1) };
+        for edited in [order("o1", "a", 55, 1), order("o1", "a", 50, 4), hidden] {
+            for buy in [vec![bid("a", 50, 60)], vec![]] {
+                let out = run_buys(&buy, std::slice::from_ref(&edited), vec![ours("o1", "a", 50, 1)]);
+                assert_eq!((out.released, out.actions), (vec!["o1".to_string()], vec![]), "{edited:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_deleted_buy_order_stays_away_for_a_day() {
+        let buy = [bid("a", 50, 60)];
+        let out = run_buys(&buy, &[], vec![ours("o1", "a", 50, 1)]);
+        assert_eq!((out.vanished, out.actions), (vec!["o1".to_string()], vec![]));
+        for (hours, creates) in [(23, 0), (24, 1)] {
+            let cooldown = HashMap::from([("a".to_string(), now() - Duration::hours(hours))]);
+            let out = reconcile_buys(&buy, &HashSet::new(), &[], &HashMap::new(), &cooldown, now(), 5);
+            assert_eq!(out.actions.len(), creates, "{hours} hours");
+        }
+    }
+
+    #[test]
+    fn our_buy_orders_follow_the_plan() {
+        let act = |buy: &[BuyLine]| run_buys(buy, &[order("o1", "a", 100, 1)], vec![ours("o1", "a", 100, 1)]).actions;
+        let update = |price| vec![Action::Update { order_id: "o1".into(), key: "a".into(), price, quantity: 1 }];
+        assert_eq!(act(&[bid("a", 102, 120)]), vec![], "a small step is ignored");
+        assert_eq!(act(&[bid("a", 110, 120)]), update(110));
+        assert_eq!(act(&[bid("a", 98, 120)]), vec![]);
+        assert_eq!(act(&[bid("a", 98, 98)]), update(98), "above the limit it always comes down");
+        assert_eq!(act(&[]), vec![Action::Delete { order_id: "o1".into(), key: "a".into() }]);
+
+        let managed = [ours("o1", "a", 100, 1)].into();
+        let unknown = HashSet::from(["a".to_string()]);
+        let out = reconcile_buys(&[], &unknown, &[order("o1", "a", 100, 1)], &managed, &HashMap::new(), now(), 5);
+        assert_eq!(out, Outcome::default(), "could not be priced: left alone");
+    }
+
+    #[test]
+    fn new_buy_orders_stop_at_the_cap() {
+        let buy: Vec<BuyLine> = ["a", "b", "c"].map(|k| bid(k, 50, 60)).into();
+        for cap in 0..4 {
+            let out = reconcile_buys(&buy, &HashSet::new(), &[], &HashMap::new(), &HashMap::new(), now(), cap);
+            assert_eq!(out.actions.len(), cap);
+        }
     }
 
     #[test]

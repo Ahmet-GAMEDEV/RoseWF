@@ -101,10 +101,22 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
   - *Tamamlandı:* `platform/windows.rs` (`SetProcessWorkingSetSizeEx` + `K32EmptyWorkingSet` + `K32GetProcessMemoryInfo` yalnız `GetCurrentProcess()` üzerinde), `platform/unix.rs` (`malloc_trim(0)` + `/proc/self/statm`), `engine.rs` derin `Stopped` boşta tahliyesi (`game`+`catalog`+`market`+`shrink_to_fit`+`trim_memory`), `lib.rs` `app_memory_info`/`app_trim_memory` + tepsiye gizlenince otomatik budama, `memoryGuard.ts` ile sekme/gizli ağır state tahliyesi (`MarketIntelView` + `items`) ve Ayarlar'da canlı Bellek Yönetimi paneli eklendi; 339 test (265 Rust + 74 frontend), Linux & Windows clippy 0 uyarı.
 - [ ] **P4. Mod Yükseltme (R0→R10 Endo ROI), Arcane R0↔Max Arbitrajı & 10 Loid Vosfor Paket EV:**
   - `relics.run` `mod_rank=0` vs `max_rank` farkından 1000 Endo başına en yüksek platin getiren modlar, Arcane R0×21 vs R5 arbitrajı ve 10 Loid 200 Vosfor paketi (geometrik geri dönüşüm dahil) EV analizi.
-- [ ] **P8. [Öncelik #1] Otomatik Alım Emri Piyasa Yapıcısı (`Auto-Buyer / Spread Flipper`):**
-  - Çift yönlü tam otomatik Market Maker: sıkı bütçe/slot/düşen-bıçak/tavan korumasıyla likit makaslı eşyalara WTB açma, manuel WTB dokunulmazlığı, Deneme modu ve `P5` ile kapalı döngü alım→satış otomasyonu.
+- [x] **P8. [Öncelik #1] Otomatik Alım Emri Piyasa Yapıcısı (`Auto-Buyer / Spread Flipper`):**
+  - *Tamamlandı:* `buyer.rs` (`BuyConfig` varsayılan kapalı, bütçe/slot/düşen-bıçak `trend <= -15%`/tavan/rakip `+1p`/hedef sluglar + `debug_assert!` invaryantları), `reconcile_buys` (manuel WTB dokunulmazlığı, elle değişen adet/fiyat/görünürlük devri, 24s cooldown, `max_bid` üstü anında indirim), `engine.rs` (`apply_buys` çift bütçe kontrolü, Deneme modu, dolan WTB cooldown'sız temizlik, kapatılınca kendi WTB temizliği) ve `SellerSettings`/`SellerView` Alım Planı UI eklendi; 403 test (301 Rust + 102 frontend), Linux & Windows clippy 0 uyarı.
 - [x] **P9. [Öncelik #2] FIFO Al-Sat Kâr/Zarar (P&L) Defteri, Oturum `p/Saat` & Portföy Likidite Analitiği:**
   - *Tamamlandı:* `engine.rs` alım (`purchase`) takaslarında `received_items` kayıt düzeltmesi (+1 Rust testi) ve `ToastStack` `"Aldığın"` etiketi, saf `fifoLedger.ts` (FIFO kısmi lot eşleştirme, ağırlıklı ROI %, açık alım lotları, çoklu paket atlama, oturum `p/saat`, 3 kovalı portföy likiditesi + anında alıcı nakdi) ve `AnalyticsView.tsx` yeni panelleri eklendi; 353 test (266 Rust + 87 frontend), Linux & Windows clippy 0 uyarı.
+- [ ] **P10. [Kullanıcı Talebi & Öncelik #2] Sendika Standing En Pahalılar + Canlı Baro Ki'Teer & Ducanator (`🏛️ Sendika & Baro`):**
+  - 6 Ana Sendika + Cephalon Simaris + Kahl (Archon Modları) için en pahalı standing eşyaları ve Plat/25k verimlilik tablosu + canlı Baro Ki'Teer (`warframestat.us/pc/voidTrader`) & Prime Ducanator.
+- [ ] **P11. [Öncelik #1] Akıllı Fısıltı Kuyruğu & Karşı Teklif Komuta Merkezi (`Smart Whisper Queue`):**
+  - Aynı alıcının çoklu tekliflerini gruplama, bekleme süresi/aciliyet göstergesi, teklif aşaması (`Yeni`/`Davet edildi`/`2 dk`/`Karşı teklif`/`Bitti`), tek tık sıradaki `/invite` ve düşük tekliflerde otomatik karşı teklif fısıltısı.
+- [ ] **P12. [Öncelik #3] Derin Rust Bellek & Streaming Optimizasyonu:**
+  - `catalog.rs` `Box<str>` indeksleri, `source.rs` streaming `parse_mastered_bytes` & `BufReader` & `shrink_to_fit`, `intel.rs` zero-temp `DeserializeSeed` tarihçe okuyucusu ve `size_of` bellek bütçesi sözleşme testleri.
+- [ ] **P13. [Öncelik #1] Lowball Kalkanı (Kara Liste), Tek-Tık Ticaret Profilleri & Sessiz Saatler:**
+  - Tekrarlı lowballer takibi ve otomatik/manuel engelleme, 4 tek-tık profil (`Hızlı Nakit`/`Dengeli`/`Sabırlı`/`Baro`) ve gece yarısı aşımı destekli Sessiz Saatler (ses sustur + WFM `invisible`).
+- [ ] **P14. [Öncelik #2] Canlı Prime Resurgence (Varzia · Plat/Aya ROI) & Canlı Kuva Lich / Tenet Sister Fiyatlandırıcısı:**
+  - Varzia `vaultTrader` canlı Aya verimliliği + "Yakında Vault — Stokla!" uyarısı ve isteğe bağlı WFM açık artırma sorgulu Lich/Sister silah & Ephemera fiyatlandırıcısı.
+- [ ] **P15. [Öncelik #3] `React.lazy` Chunk Splitting, `LiveMarket` Idle Mirror Tahliyesi & Zero-Wakeup Timer'lar:**
+  - Ağır sekmelerde `React.lazy` + `vite.config.ts` manualChunks ile WebView2 açılış JS/RAM küçültmesi, `LiveMarket::release_idle_memory()` içine `mirror` tahliyesi + kompakt `MirrorRecord` ve gizli pencerede 0-wakeup timer disiplini.
 
 
 

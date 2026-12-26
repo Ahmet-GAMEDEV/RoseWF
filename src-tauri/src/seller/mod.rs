@@ -5,10 +5,12 @@
 //! * `catalog`   maps game items to warframe.market items
 //! * `market`    prices: bulk mirror, sale statistics, live order book
 //! * `planner`   pure decision rules, no network or disk
+//! * `buyer`     pure decision rules for buy orders, off by default
 //! * `reconcile` pure diff between the plan and the listings that exist
 //! * `engine`    the loop that ties them together and is the only writer
 //! * `intel`     market research, farm guide and riven prices (read-only)
 
+pub mod buyer;
 pub mod catalog;
 #[cfg(test)]
 mod contracts_tests;

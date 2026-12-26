@@ -27,7 +27,10 @@ export const KINDS: Record<SellLine["kind"], string> = {
 export const lineValue = (l: SellLine) => l.price * l.quantity;
 export const totalValue = (lines: SellLine[]) => lines.reduce((sum, l) => sum + lineValue(l), 0);
 
-export const signed = (platinum: number) => `${platinum > 0 ? "+" : ""}${platinum}p`;
+/** Item slugs typed as one text, separated by commas, spaces or line breaks. */
+export const parseSlugs = (text: string) => [...new Set(text.toLowerCase().split(/[\s,;]+/).filter(Boolean))];
+
+export const signed =(platinum: number) => `${platinum > 0 ? "+" : ""}${platinum}p`;
 
 export function detail(l: SellLine) {
   const parts = [KINDS[l.kind]];

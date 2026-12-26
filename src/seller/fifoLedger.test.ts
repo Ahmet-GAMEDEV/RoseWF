@@ -15,7 +15,7 @@ const line = (over: Partial<SellLine>): SellLine => ({
   weekly: 1, trendPct: 0, trend: "stable", marginNote: null, reason: "", buyer: null, ...over,
 });
 const plan = (sell: SellLine[], waiting: SellLine[] = []): Plan =>
-  ({ createdAt: "", inventoryAt: "", sell, waiting, ducats: [], kept: [], unknown: [], notes: [], nearSets: [] });
+  ({ createdAt: "", inventoryAt: "", sell, waiting, ducats: [], kept: [], unknown: [], notes: [], nearSets: [], buy: [] });
 
 test("a single item is read with or without a count", () => {
   assert.deepEqual(parseSingleTradeItem([" Forma Blueprint "]), { name: "Forma Blueprint", key: "forma blueprint", qty: 1 });

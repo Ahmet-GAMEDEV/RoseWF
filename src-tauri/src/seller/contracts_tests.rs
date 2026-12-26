@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
+use super::buyer::{plan_buys, BuyConfig};
 use super::catalog::{Catalog, MarketItem};
 use super::market::{Bid, Book, MarketData, Quick, Sales};
 use super::planner::*;
@@ -356,6 +357,52 @@ fn reconcile_leaves_the_users_listings_alone_and_respects_the_limits() {
         assert!(limits.may_grow || created == 0, "case {case}");
     }
     assert!(changes > 1_000 && creates > 1_000, "only {changes} changes and {creates} creates");
+}
+
+#[test]
+fn buy_plans_stay_within_budget_and_always_leave_their_profit() {
+    let mut lines = 0;
+    for case in 0..3_000 {
+        let r = &mut Rng::new(case);
+        let mut world = World::random(r);
+        let catalog = Catalog::from_items(world.items.clone());
+        let slugs: Vec<String> = world.items.iter().map(|i| i.slug.clone()).collect();
+        let some = |r: &mut Rng, percent| slugs.iter().filter(|_| r.chance(percent)).cloned().collect::<Vec<_>>();
+        let cfg = BuyConfig {
+            enabled: true,
+            max_orders: r.range(1, 10) as u32,
+            max_budget: r.range(10, 1_000) as u32,
+            min_profit: r.range(5, 40) as u32,
+            min_margin_pct: r.range(10, 80) as u32,
+            min_weekly_sales: r.range(5, 100) as u32,
+            max_item_price: r.range(10, 500) as u32,
+            targets: if r.chance(50) { some(r, 30) } else { vec![] },
+        };
+        let locked = some(r, 10);
+        let held: HashMap<String, i64> = slugs.iter().map(|s| (s.clone(), r.range(0, 3))).collect();
+
+        let mut unknown = HashSet::new();
+        let plan = plan_buys(&catalog, &mut world.market, &held, &locked, &cfg, &mut unknown);
+
+        assert!(plan.len() <= cfg.max_orders as usize, "case {case}");
+        assert!(plan.iter().map(|l| l.bid * l.quantity).sum::<u32>() <= cfg.max_budget, "case {case}");
+        let keys: HashSet<&str> = plan.iter().map(|l| l.key.as_str()).collect();
+        assert_eq!(keys.len(), plan.len(), "case {case}: one order per item");
+        for l in &plan {
+            lines += 1;
+            let bid = f64::from(l.bid);
+            assert!(l.bid >= 5 && l.bid <= l.max_bid && l.max_bid <= cfg.max_item_price, "case {case}: {l:?}");
+            assert!(l.bid < l.lowest_ask && l.expected_sell - bid >= f64::from(cfg.min_profit), "case {case}: {l:?}");
+            assert!(l.expected_profit >= cfg.min_profit, "case {case}: {l:?}");
+            let least = bid * (1.0 + f64::from(cfg.min_margin_pct) / 100.0);
+            assert!(l.expected_sell >= least - 1e-9, "case {case}: margin {l:?}");
+            assert!(l.trend_pct > -15.0 && l.weekly >= f64::from(cfg.min_weekly_sales), "case {case}: {l:?}");
+            assert!(!locked.contains(&l.slug) && held[&l.slug] < 2, "case {case}: {l:?}");
+            assert!(cfg.targets.is_empty() || cfg.targets.contains(&l.slug), "case {case}: {l:?}");
+            assert!(!unknown.contains(&l.key), "case {case}: {l:?}");
+        }
+    }
+    assert!(lines > 1_000, "only {lines} lines");
 }
 
 // ── 3. Sale bookkeeping ──────────────────────────────────────────────────────

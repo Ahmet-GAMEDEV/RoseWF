@@ -585,6 +585,30 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`76` modül, `406.74 kB` JS / `123.46 kB` gzip)
 
+---
+
+### [Product Director P8 · Öncelik #1] Otomatik Alım Emri Piyasa Yapıcısı (`Auto-Buyer / Spread Flipper Engine`)
+- **Durum:** Tamamlandı
+- **Commit:** `feat(buyer): add Auto-Buyer spread flipper engine with strict budget and manual WTB protection` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Saf Planlama Motoru (`src-tauri/src/seller/buyer.rs`, `planner.rs`, `mod.rs`):**
+     - `BuyConfig` (varsayılan `enabled: false`, sıkı clamp'li bütçe/slot/kâr/marj/hacim/fiyat tavanı + 20 hedef slug) ve `BuyLine`.
+     - `plan_buys()`: Kapalıyken 0 HTTP isteği; kilitli veya envanterde `>=2` serbest kopyası (parçalardan oluşan setler dahil) olanları atlar; düşen bıçak koruması (`trend_pct <= -15%`) ve düşük hacim kontrolünü order-book çağrısından önce yapar; rakip `+1p` (tavan `max_bid`) fiyatlaması ve `expected_profit * weekly.sqrt()` sıralamasıyla bütçe ve slot sınırında seçer (`debug_assert!` invaryantlı).
+     - Ağ hatasında fiyatlanamayan eşyalar `unknown` setine alınır (açık bot WTB'si geçici hatada silinmez).
+  2. **Güvenli Mutabakat & Engine (`reconcile.rs`, `engine.rs`, `engine_tests.rs`, `contracts_tests.rs`):**
+     - `reconcile_buys()`: Manuel WTB emirlerine asla dokunmaz; elle fiyat/adet/görünürlük değiştirilen bot WTB'sini kullanıcıya devreder (`released`); silinen bot WTB'sine 24 saat cooldown koyar; `max_bid` üstünde kalan teklifi %4 eşiğine bakmadan anında indirir (`debug_assert!` doğrulamalı).
+     - `engine.rs`: `apply_buys()` yalnızca Canlı modda çalışır (Deneme modu planı gösterir), emir açma/yükseltme öncesi canlı bot emirleriyle ikinci bütçe kontrolü yapar, 24 saatten eski envanterde yeni WTB açmaz, `auto_buy` kapatılınca kendi WTB'lerini temizler; dolan bot WTB'si `close_bought` ile cooldown'sız silinir ve `on_clear()` bot WTB'lerini de kapatır.
+  3. **Frontend (`src/seller/types.ts`, `SellerSettings.tsx`, `SellerView.tsx`, `format.ts`, `App.tsx`):**
+     - Ayarlarda **"Otomatik Alım (Auto-Buyer · Spread Flipper)"** grubu, Satıcı görünümünde bütçe çubuklu **"Alım Planı (Auto-Buyer · WTB)"** paneli ve Canlı mod onayında alım bütçesi/emir özeti eklendi.
+- **Supervisor Denetimi:**
+  - `buyer.rs`, `reconcile_buys` ve `SellerSettings.tsx` incelendi; varsayılan kapalı güvenlik kuralı, manuel WTB dokunulmazlığı, bütçe tavanı ve düşen bıçak koruması doğrulandı. İlk turda Linux + Windows çapraz derleme ve tüm testlerden geçti.
+- **Doğrulama çıktıları:**
+  - `cargo test` → **301 passed, 0 failed** (+25 yeni Rust testi)
+  - `npm test` → **102 passed, 0 failed** (+1 yeni test; **toplam 403 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`76` modül, `412.66 kB` JS / `124.90 kB` gzip)
+
+
 
 
 

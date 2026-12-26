@@ -3,7 +3,7 @@
 //!
 //! In trial mode it plans and shows, and writes nothing to warframe.market.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
+use super::buyer::{self, BuyConfig, BuyLine};
 use super::catalog::{Catalog, MarketItem};
 use super::listing_key;
 use super::market::LiveMarket;
@@ -28,6 +29,8 @@ use crate::{paths, platform};
 
 /// New listings per cycle.
 const MAX_CREATES: usize = 10;
+/// New buy orders per cycle.
+const MAX_BUY_CREATES: usize = 5;
 /// Older inventories may only shrink listings, never add to them.
 const INVENTORY_MAX_AGE_HOURS: i64 = 24;
 const STATUS_RENEW: Duration = Duration::from_secs(5 * 3600);
@@ -194,6 +197,10 @@ struct Store {
     pending: HashMap<String, Pending>,
     sales: Vec<Sale>,
     was_live: bool,
+    /// Buy orders the automatic buyer opened, by order id.
+    managed_buys: HashMap<String, Managed>,
+    /// Buy orders the user deleted, by listing key.
+    buy_cooldown: HashMap<String, DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -254,6 +261,8 @@ pub struct Snapshot {
     /// `plan` is left out because the caller already holds `plan_version`.
     pub plan_unchanged: bool,
     pub managed: Vec<Managed>,
+    /// Open buy orders of the automatic buyer.
+    pub managed_buys: Vec<Managed>,
     pub offers: Vec<Offer>,
     pub sales: Vec<Sale>,
     pub trades_today: u32,
@@ -354,8 +363,11 @@ impl Inner {
     }
 
     fn snapshot(&self) -> Snapshot {
-        let mut managed: Vec<Managed> = self.store.managed.values().cloned().collect();
-        managed.sort_by(|a, b| a.name.cmp(&b.name));
+        let by_name = |orders: &HashMap<String, Managed>| {
+            let mut all: Vec<Managed> = orders.values().cloned().collect();
+            all.sort_by(|a, b| a.name.cmp(&b.name));
+            all
+        };
         let (username, trades_today, _) = self.seen.clone();
         Snapshot {
             version: self.version,
@@ -369,7 +381,8 @@ impl Inner {
             plan: self.plan.clone(),
             plan_version: self.plan_version,
             plan_unchanged: false,
-            managed,
+            managed: by_name(&self.store.managed),
+            managed_buys: by_name(&self.store.managed_buys),
             offers: self.offers.iter().cloned().collect(),
             sales: self.store.sales.iter().rev().take(50).cloned().collect(),
             trades_today,
@@ -906,7 +919,7 @@ impl Engine {
         let orders = match mode {
             Mode::Live => {
                 let raw = self.authed(|w| w.my_orders())?;
-                Some(reconcile::parse_my_orders(&raw, &catalog))
+                Some((reconcile::parse_my_orders(&raw, &catalog), reconcile::parse_my_buy_orders(&raw, &catalog)))
             }
             _ => None,
         };
@@ -930,22 +943,44 @@ impl Engine {
             self.flush_save(prepared);
             (listed, sold)
         };
-        let plan = Arc::new(planner::plan(
+        let mut plan = planner::plan(
             &Inputs { inventory: &inventory, game: &worker.game, catalog: &catalog, config: &config, listed: &listed, sold: &sold },
             &mut worker.market,
             now,
-        ));
+        );
+        let mut buy_unknown = HashSet::new();
+        if config.auto_buy.enabled {
+            let sets = set_parts_by_key(&planner::prime_sets(&inventory, &worker.game, &catalog), &catalog);
+            let free = free_by_slug(&amounts, &sold, &sets);
+            plan.buy = buyer::plan_buys(
+                &catalog,
+                &mut worker.market,
+                &free,
+                &config.locked,
+                &config.auto_buy,
+                &mut buy_unknown,
+            );
+            if !buy_unknown.is_empty() {
+                plan.notes.push(format!("{} alım adayının fiyatı alınamadı, alım emirlerine dokunulmadı.", buy_unknown.len()));
+            }
+        }
+        let plan = Arc::new(plan);
         let total: u32 = plan.sell.iter().map(|l| l.price * l.quantity).sum();
         for note in &plan.notes {
             self.log("warn", note.clone());
         }
         self.lock().set_plan(plan.clone());
 
-        let Some(orders) = orders else {
+        let Some((orders, buy_orders)) = orders else {
             self.log("info", format!("Deneme: {} ilan açardım, toplam {total}p.", plan.sell.len()));
+            if !plan.buy.is_empty() {
+                let bids: u32 = plan.buy.iter().map(|l| l.bid * l.quantity).sum();
+                self.log("info", format!("Deneme: {} alım emri açardım, toplam {bids}p.", plan.buy.len()));
+            }
             return Ok(());
         };
         self.apply(&plan, &orders, now)?;
+        self.apply_buys(&plan, &buy_unknown, &buy_orders, &config.auto_buy, now)?;
         if config.auto_status {
             self.update_status(worker, game_running, &config)?;
         }
@@ -1057,6 +1092,159 @@ impl Engine {
         Ok(())
     }
 
+    /// The same for the automatic buyer's orders. Live mode only. Switched off,
+    /// it still takes down what it opened, and does nothing once that is gone.
+    fn apply_buys(
+        &self,
+        plan: &Plan,
+        unknown: &HashSet<String>,
+        buy_orders: &[LiveOrder],
+        config: &BuyConfig,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        // Whether enough copies are held is only known from a recent inventory.
+        let may_grow = config.enabled && (now - plan.inventory_at).num_hours() < INVENTORY_MAX_AGE_HOURS;
+        let (outcome, prepared) = {
+            let mut inner = self.lock();
+            let store = &mut inner.store;
+            if !config.enabled && store.managed_buys.is_empty() {
+                return Ok(());
+            }
+            let cooling = store.buy_cooldown.len();
+            store.buy_cooldown.retain(|_, t| (now - *t).num_hours() < 24);
+            let outcome = reconcile::reconcile_buys(
+                &plan.buy,
+                unknown,
+                buy_orders,
+                &store.managed_buys,
+                &store.buy_cooldown,
+                now,
+                if may_grow { MAX_BUY_CREATES } else { 0 },
+            );
+            let expired = store.buy_cooldown.len() != cooling;
+            for id in &outcome.vanished {
+                if let Some(m) = store.managed_buys.remove(id) {
+                    store.buy_cooldown.insert(m.key, now);
+                }
+            }
+            for id in &outcome.released {
+                store.managed_buys.remove(id);
+            }
+            let dropped = !outcome.vanished.is_empty() || !outcome.released.is_empty();
+            if dropped {
+                inner.bump();
+            }
+            let prepared = if expired || dropped { self.prepare_save(&mut inner) } else { None };
+            (outcome, prepared)
+        };
+        self.flush_save(prepared);
+        if !outcome.released.is_empty() {
+            self.log("info", format!("{} alım emrini elle değiştirmişsin, onlara artık karışmıyorum.", outcome.released.len()));
+        }
+        let lines: HashMap<&str, &BuyLine> = plan.buy.iter().map(|l| (l.key.as_str(), l)).collect();
+        let (mut created, mut updated, mut deleted) = (0, 0, 0);
+        for action in outcome.actions {
+            // Stopping, or switching the buyer off, takes effect between two writes.
+            let (mode, enabled) = {
+                let inner = self.lock();
+                (inner.mode, inner.store.config.auto_buy.enabled)
+            };
+            if mode != Mode::Live {
+                break;
+            }
+            match action {
+                Action::Create { key } => {
+                    let Some(line) = lines.get(key.as_str()) else { continue };
+                    // The plan fits the budget, but what is really open may not:
+                    // an order that could not be priced or removed still counts.
+                    if !enabled || !self.can_commit(None, line.bid * line.quantity, config) {
+                        continue;
+                    }
+                    match self.authed(|w| w.create_order(&new_buy_order(line))) {
+                        Ok(answer) => {
+                            let Some(id) = answer["id"].as_str() else {
+                                return Err(format!("{}: alım emri açıldı ama numarası gelmedi", line.name));
+                            };
+                            self.remember_buy(id, line, now);
+                            created += 1;
+                        }
+                        Err(e) if e.contains("HTTP 401") => return Err(e),
+                        Err(e) if e.to_lowercase().contains("limit") => {
+                            self.log("warn", format!("warframe.market emir sınırına takıldı, bu turda yeni alım emri yok ({e})"));
+                            break;
+                        }
+                        Err(e) => self.log("error", format!("{} için alım emri açılamadı: {e}", line.name)),
+                    }
+                }
+                Action::Update { order_id, key, price, quantity } => {
+                    let current = self.lock().store.managed_buys.get(&order_id).map_or(0, |m| m.price * m.quantity);
+                    let total = price * quantity;
+                    // Lowering a bid is always fine.
+                    if total > current && (!enabled || !self.can_commit(Some(&order_id), total, config)) {
+                        continue;
+                    }
+                    match self.authed(|w| w.update_order(&order_id, price, quantity, true)) {
+                        Ok(_) => {
+                            let mut inner = self.lock();
+                            if let Some(m) = inner.store.managed_buys.get_mut(&order_id) {
+                                if price < m.price {
+                                    m.repriced_at = Some(now);
+                                }
+                                (m.price, m.quantity) = (price, quantity);
+                            }
+                            inner.bump();
+                            self.save(inner);
+                            updated += 1;
+                        }
+                        Err(e) if e.contains("HTTP 401") => return Err(e),
+                        Err(e) => self.log("error", format!("{key} alım emri güncellenemedi: {e}")),
+                    }
+                }
+                Action::Delete { order_id, key } => match self.authed(|w| w.delete_order(&order_id)) {
+                    Ok(()) => {
+                        self.forget(&order_id);
+                        deleted += 1;
+                    }
+                    Err(e) if e.contains("HTTP 401") => return Err(e),
+                    Err(e) => self.log("error", format!("{key} alım emri kaldırılamadı: {e}")),
+                },
+            }
+        }
+        if created + updated + deleted > 0 {
+            self.log("info", format!("{created} alım emri açıldı, {updated} güncellendi, {deleted} kaldırıldı."));
+            (self.notify)(Notice::ListingsChanged);
+        }
+        Ok(())
+    }
+
+    /// Whether `platinum` more fits next to the buy orders that are really open.
+    /// `replacing` is the order the amount takes the place of.
+    fn can_commit(&self, replacing: Option<&str>, platinum: u32, config: &BuyConfig) -> bool {
+        let inner = self.lock();
+        let others = || inner.store.managed_buys.iter().filter(|(id, _)| Some(id.as_str()) != replacing);
+        let open: u32 = others().map(|(_, m)| m.price * m.quantity).sum();
+        others().count() < config.max_orders as usize && open + platinum <= config.max_budget
+    }
+
+    fn remember_buy(&self, id: &str, line: &BuyLine, now: DateTime<Utc>) {
+        let mut inner = self.lock();
+        inner.store.managed_buys.insert(
+            id.to_string(),
+            Managed {
+                key: line.key.clone(),
+                name: line.name.clone(),
+                slug: line.slug.clone(),
+                price: line.bid,
+                quantity: line.quantity,
+                visible: true,
+                listed_at: now,
+                repriced_at: None,
+            },
+        );
+        inner.bump();
+        self.save(inner);
+    }
+
     fn remember(&self, id: &str, line: &SellLine, now: DateTime<Utc>) {
         let mut inner = self.lock();
         inner.store.managed.insert(
@@ -1076,9 +1264,11 @@ impl Engine {
         self.save(inner);
     }
 
+    /// Drop an order of ours, whichever side it is on: ids are unique.
     fn forget(&self, id: &str) {
         let mut inner = self.lock();
         inner.store.managed.remove(id);
+        inner.store.managed_buys.remove(id);
         inner.bump();
         self.save(inner);
     }
@@ -1413,6 +1603,21 @@ impl Engine {
                 continue;
             }
             closed = true;
+            {
+                let mut inner = self.lock();
+                let left = inner.store.managed_buys.get_mut(&id).map(|m| {
+                    m.quantity = m.quantity.saturating_sub(n);
+                    m.quantity
+                });
+                // Filled: its budget is free again, and that is no user deletion.
+                if left == Some(0) {
+                    inner.store.managed_buys.remove(&id);
+                }
+                if left.is_some() {
+                    inner.bump();
+                    self.save(inner);
+                }
+            }
             let name = orders.iter().find(|o| o.id == id).map_or("?", |o| o.name.as_str());
             self.log("info", format!("Alım emri güncellendi: {name} ×{n} alındı."));
         }
@@ -1467,7 +1672,10 @@ impl Engine {
     }
 
     fn on_clear(&self) {
-        let ids: Vec<String> = self.lock().store.managed.keys().cloned().collect();
+        let ids: Vec<String> = {
+            let inner = self.lock();
+            inner.store.managed.keys().chain(inner.store.managed_buys.keys()).cloned().collect()
+        };
         let mut removed = 0;
         for id in ids {
             match self.authed(|w| w.delete_order(&id)) {
@@ -1582,6 +1790,27 @@ fn set_parts_by_key(sets: &[SetRecipe], catalog: &Catalog) -> HashMap<String, Ve
         .collect()
 }
 
+/// Copies in stock by slug, whatever their refinement, without those already
+/// sold. A set counts as often as its parts make it whole.
+fn free_by_slug(
+    amounts: &HashMap<String, i64>,
+    sold: &HashMap<String, i64>,
+    sets: &HashMap<String, Vec<(String, i64)>>,
+) -> HashMap<String, i64> {
+    let free = |key: &str| {
+        (amounts.get(key).copied().unwrap_or(0) - sold.get(key).copied().unwrap_or(0)).max(0)
+    };
+    let whole = |parts: &[(String, i64)]| parts.iter().map(|(key, n)| free(key) / n).min().unwrap_or(0);
+    let mut out: HashMap<String, i64> = HashMap::new();
+    let single = amounts.keys().map(|key| (key, free(key)));
+    for (key, n) in single.chain(sets.iter().map(|(key, parts)| (key, whole(parts)))) {
+        // The key is "slug|rank|subtype".
+        let slug = key.split('|').next().unwrap_or_default();
+        *out.entry(slug.to_string()).or_default() += n;
+    }
+    out
+}
+
 /// Listing key for an item name from the trade window, e.g. "Primed Flow (R3)".
 fn traded_key(name: &str, catalog: &Catalog) -> Option<String> {
     let (base, rank) = match name.rsplit_once(" (R") {
@@ -1598,6 +1827,19 @@ fn new_order(line: &SellLine) -> NewOrder {
         item_id: line.item_id.clone(),
         order_type: "sell".into(),
         platinum: line.price,
+        quantity: line.quantity,
+        visible: true,
+        rank: line.rank,
+        subtype: line.subtype.clone(),
+        per_trade: line.bulk.then_some(1),
+    }
+}
+
+fn new_buy_order(line: &BuyLine) -> NewOrder {
+    NewOrder {
+        item_id: line.item_id.clone(),
+        order_type: "buy".into(),
+        platinum: line.bid,
         quantity: line.quantity,
         visible: true,
         rank: line.rank,

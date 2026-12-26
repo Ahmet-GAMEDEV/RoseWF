@@ -179,7 +179,7 @@ fn line(slug: &str, rank: Option<u32>, price: u32, quantity: u32) -> SellLine {
 
 fn plan(sell: Vec<SellLine>) -> Plan {
     Plan {
-        created_at: now(), inventory_at: now(), sell, waiting: vec![], ducats: vec![], kept: vec![], unknown: HashSet::new(), notes: vec![], near_sets: vec![],
+        created_at: now(), inventory_at: now(), sell, waiting: vec![], ducats: vec![], kept: vec![], unknown: HashSet::new(), notes: vec![], near_sets: vec![], buy: vec![],
     }
 }
 
@@ -1234,6 +1234,187 @@ fn a_purchase_closes_only_matching_buy_orders() {
     assert_eq!(quantities(), [row("s1", 1), row("b1", 1), row("b2", 1)]);
     rig.engine.close_buy_orders(&got(5), &rig.catalog, &HashMap::new()).unwrap();
     assert_eq!(quantities(), [row("s1", 1), row("b2", 1)]);
+}
+
+// ── Automatic buyer ──────────────────────────────────────────────────────────
+
+fn buying() -> BuyConfig {
+    BuyConfig { enabled: true, ..Default::default() }
+}
+
+fn wtb(slug: &str, rank: Option<u32>, bid: u32) -> BuyLine {
+    BuyLine {
+        key: listing_key(slug, rank, None), slug: slug.into(), name: slug.into(), item_id: format!("id-{slug}"), rank,
+        subtype: None, bulk: false, bid, max_bid: bid + 20, quantity: 1, top_competitor_bid: None, lowest_ask: 500,
+        expected_sell: 500.0, expected_profit: 50, margin_pct: 50.0, weekly: 100.0, trend_pct: 0.0, reason: String::new(),
+    }
+}
+
+impl Rig {
+    /// The buy side of a live cycle with this plan.
+    fn apply_buys(&self, buy: Vec<BuyLine>, config: &BuyConfig) {
+        self.engine.set_config(Config { auto_buy: config.clone(), ..Config::default() });
+        let raw = self.engine.authed(|w| w.my_orders()).unwrap();
+        let orders = reconcile::parse_my_buy_orders(&raw, &self.catalog);
+        let plan = Plan { buy, ..plan(vec![]) };
+        self.engine.apply_buys(&plan, &HashSet::new(), &orders, config, now()).unwrap();
+    }
+    fn user_order(&self, id: &str, kind: &str, item: &str, platinum: u32) {
+        self.site.lock().unwrap().orders.push(
+            json!({ "id": id, "type": kind, "itemId": format!("id-{item}"), "platinum": platinum, "quantity": 1, "visible": true }),
+        );
+    }
+}
+
+#[test]
+fn the_buyer_opens_updates_and_removes_only_its_own_orders() {
+    let rig = Rig::new("buyer-lifecycle", "old");
+    rig.user_order("user1", "buy", "mine", 3);
+    // The user's own order for "mine" stays, and no second one joins it.
+    rig.apply_buys(vec![wtb("flow", Some(0), 50), wtb("part", None, 30), wtb("mine", None, 40)], &buying());
+    assert_eq!(rig.listed(), vec![row("flow", 50, 1), row("mine", 3, 1), row("part", 30, 1)]);
+    let sent = rig.site.lock().unwrap().orders.clone();
+    let flow = sent.iter().find(|o| o["itemId"] == "id-flow").unwrap();
+    assert_eq!((flow["type"].as_str(), flow["rank"].as_u64()), (Some("buy"), Some(0)));
+    let names: Vec<String> = rig.engine.snapshot().managed_buys.into_iter().map(|m| m.name).collect();
+    assert_eq!(names, ["flow", "part"]);
+
+    let before = rig.writes();
+    rig.apply_buys(vec![wtb("flow", Some(0), 50), wtb("part", None, 30)], &buying());
+    assert_eq!(rig.writes(), before, "the same plan changes nothing");
+
+    rig.apply_buys(vec![wtb("flow", Some(0), 60)], &buying());
+    assert_eq!(rig.listed(), vec![row("flow", 60, 1), row("mine", 3, 1)]);
+    assert_eq!(load_store(&rig.dir).managed_buys.len(), 1, "still known after a restart");
+}
+
+#[test]
+fn a_disabled_buyer_takes_down_its_orders_and_then_does_nothing() {
+    let rig = Rig::new("buyer-off", "old");
+    rig.user_order("user1", "buy", "mine", 3);
+    rig.apply_buys(vec![wtb("part", None, 30)], &buying());
+    assert_eq!(rig.listed().len(), 2);
+    let off = BuyConfig::default();
+    rig.apply_buys(vec![], &off);
+    assert_eq!(rig.listed(), vec![row("mine", 3, 1)]);
+    let before = rig.writes();
+    rig.apply_buys(vec![], &off);
+    assert_eq!(rig.writes(), before);
+}
+
+#[test]
+fn a_buy_order_edited_or_deleted_by_the_user_is_respected() {
+    let rig = Rig::new("buyer-manual", "old");
+    let buy = || vec![wtb("flow", Some(0), 50), wtb("part", None, 30)];
+    rig.apply_buys(buy(), &buying());
+    {
+        let mut site = rig.site.lock().unwrap();
+        site.orders.retain(|o| o["itemId"] != "id-flow");
+        site.orders[0]["platinum"] = json!(12);
+    }
+    let before = rig.writes();
+    rig.apply_buys(buy(), &buying());
+    rig.apply_buys(vec![], &buying());
+    assert_eq!(rig.writes(), before);
+    assert_eq!(rig.listed(), vec![row("part", 12, 1)]);
+    let store = load_store(&rig.dir);
+    assert!(store.managed_buys.is_empty());
+    assert_eq!(store.buy_cooldown.keys().collect::<Vec<_>>(), [&listing_key("flow", Some(0), None)]);
+}
+
+#[test]
+fn a_filled_buy_order_frees_its_budget_at_once_and_without_a_cooldown() {
+    let rig = Rig::new("buyer-filled", "old");
+    rig.apply_buys(vec![wtb("part", None, 30)], &buying());
+    let got = [(listing_key("part", None, None), 1)];
+    rig.engine.close_buy_orders(&got, &rig.catalog, &HashMap::new()).unwrap();
+    assert!(rig.engine.snapshot().managed_buys.is_empty());
+    let store = load_store(&rig.dir);
+    assert!(store.managed_buys.is_empty() && store.buy_cooldown.is_empty());
+    rig.apply_buys(vec![wtb("part", None, 30)], &buying());
+    assert_eq!(rig.listed(), vec![row("part", 30, 1)], "it may be bought again");
+
+    // Bought two of three: the rest stays open and stays ours.
+    let id = rig.engine.lock().store.managed_buys.keys().next().unwrap().clone();
+    rig.engine.lock().store.managed_buys.get_mut(&id).unwrap().quantity = 3;
+    rig.site.lock().unwrap().orders[0]["quantity"] = json!(3);
+    rig.engine.close_buy_orders(&[(listing_key("part", None, None), 2)], &rig.catalog, &HashMap::new()).unwrap();
+    assert_eq!(load_store(&rig.dir).managed_buys[&id].quantity, 1);
+}
+
+#[test]
+fn open_buy_orders_never_exceed_the_budget_or_the_slots() {
+    let rig = Rig::new("buyer-budget", "old");
+    let config = BuyConfig { max_budget: 100, ..buying() };
+    rig.apply_buys(vec![wtb("part", None, 60)], &config);
+    // "part" could not be priced, so its order stays and still counts.
+    let next = |bid, config: &BuyConfig| {
+        let orders = reconcile::parse_my_buy_orders(&rig.engine.authed(|w| w.my_orders()).unwrap(), &rig.catalog);
+        let unknown = HashSet::from([listing_key("part", None, None)]);
+        let plan = Plan { buy: vec![wtb("flow", Some(0), bid)], ..plan(vec![]) };
+        rig.engine.apply_buys(&plan, &unknown, &orders, config, now()).unwrap();
+        rig.listed()
+    };
+    assert_eq!(next(41, &config), vec![row("part", 60, 1)]);
+    assert_eq!(next(40, &BuyConfig { max_orders: 1, ..config.clone() }), vec![row("part", 60, 1)]);
+    assert_eq!(next(40, &config), vec![row("flow", 40, 1), row("part", 60, 1)]);
+    // Raising a bid is held to the budget as well.
+    assert_eq!(next(50, &config), vec![row("flow", 40, 1), row("part", 60, 1)]);
+}
+
+#[test]
+fn no_buy_order_is_opened_once_stopped_or_from_an_old_inventory() {
+    let rig = Rig::new("buyer-stopped", "old");
+    rig.engine.set_config(Config { auto_buy: buying(), ..Config::default() });
+    let apply = |plan: Plan| rig.engine.apply_buys(&plan, &HashSet::new(), &[], &buying(), now()).unwrap();
+    let fresh = || Plan { buy: vec![wtb("part", None, 30)], ..plan(vec![]) };
+    apply(Plan { inventory_at: now() - chrono::Duration::hours(30), ..fresh() });
+    rig.engine.set_mode(Mode::Trial).unwrap();
+    apply(fresh());
+    // Switched off while the cycle was still running.
+    rig.engine.set_mode(Mode::Live).unwrap();
+    rig.engine.set_config(Config::default());
+    apply(fresh());
+    assert_eq!(rig.writes(), 0);
+}
+
+#[test]
+fn clearing_removes_the_bots_orders_on_both_sides() {
+    let rig = Rig::new("buyer-clear", "old");
+    rig.user_order("user1", "buy", "mine", 3);
+    rig.apply(vec![line("flow", Some(0), 90, 1)]).unwrap();
+    rig.apply_buys(vec![wtb("part", None, 30)], &buying());
+    // Neither side takes the other's orders for its own.
+    rig.apply(vec![line("flow", Some(0), 90, 1)]).unwrap();
+    assert_eq!(rig.listed().len(), 3);
+    rig.engine.on_clear();
+    assert_eq!(rig.listed(), vec![row("mine", 3, 1)]);
+    let store = load_store(&rig.dir);
+    assert!(store.managed.is_empty() && store.managed_buys.is_empty());
+}
+
+#[test]
+fn a_state_file_from_before_the_buyer_loads_with_it_switched_off() {
+    let old = r#"{ "config": { "minPrice": 7 }, "managed": {}, "was_live": true }"#;
+    let store: Store = serde_json::from_str(old).unwrap();
+    assert_eq!((store.config.min_price, store.was_live), (7, true));
+    assert_eq!(store.config.auto_buy, BuyConfig::default());
+    assert!(!store.config.auto_buy.enabled && store.managed_buys.is_empty() && store.buy_cooldown.is_empty());
+
+    let partial: Config = serde_json::from_str(r#"{ "autoBuy": { "enabled": true, "maxBudget": 5 } }"#).unwrap();
+    assert_eq!(partial.sanitized().auto_buy, BuyConfig { max_budget: 10, ..buying() });
+}
+
+#[test]
+fn stock_is_counted_by_slug_and_whole_sets_from_their_parts() {
+    let map = |list: &[(&str, i64)]| list.iter().map(|(k, n)| (k.to_string(), *n)).collect::<HashMap<_, _>>();
+    let amounts = map(&[("meso||intact", 1), ("meso||radiant", 2), ("a||", 5), ("b||", 4)]);
+    let sets = HashMap::from([
+        ("set||".to_string(), vec![("a||".to_string(), 1), ("b||".to_string(), 2)]),
+        ("other||".to_string(), vec![("a||".to_string(), 1), ("none||".to_string(), 1)]),
+    ]);
+    let free = free_by_slug(&amounts, &map(&[("b||", 1)]), &sets);
+    assert_eq!(free, map(&[("meso", 3), ("a", 5), ("b", 3), ("set", 1), ("other", 0)]));
 }
 
 #[test]

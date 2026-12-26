@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { busyWhisper, buyerWhisper, detail, inviteWhisper, lineValue, signed, totalValue } from "./format.ts";
+import { busyWhisper, buyerWhisper, detail, inviteWhisper, lineValue, parseSlugs, signed, totalValue } from "./format.ts";
 import type { SellLine } from "./types.ts";
 
 const line = (over: Partial<SellLine> = {}): SellLine => ({
@@ -40,6 +40,11 @@ test("the busy reply names the player on a single line", () => {
 
 test("there is no busy reply without a name", () => {
   for (const name of ["", "   ", "\n\t\u0000"]) assert.equal(busyWhisper(name), "");
+});
+
+test("slugs are split, lowered and named once", () => {
+  assert.deepEqual(parseSlugs(" Primed_Flow, arcane_energize;\nprimed_flow ,, "), ["primed_flow", "arcane_energize"]);
+  assert.deepEqual(parseSlugs("  "), []);
 });
 
 test("values and signs", () => {

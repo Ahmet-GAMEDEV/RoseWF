@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use super::buyer::{BuyConfig, BuyLine};
 use super::catalog::{Catalog, MarketItem};
 use super::listing_key;
 use super::market::{Book, MarketData, Sales};
@@ -121,6 +122,9 @@ pub struct Config {
     /// Close the matching buy order on warframe.market after a purchase.
     #[serde(default = "yes")]
     pub auto_close_buy_orders: bool,
+    /// Opening buy orders to resell at a profit.
+    #[serde(default)]
+    pub auto_buy: BuyConfig,
 }
 
 const THANK_YOU_MAX_CHARS: usize = 200;
@@ -158,6 +162,7 @@ impl Default for Config {
             mission_status_mode: MissionStatusMode::Off,
             auto_copy_offer: OfferAutoCopy::Off,
             auto_close_buy_orders: true,
+            auto_buy: BuyConfig::default(),
         }
     }
 }
@@ -184,6 +189,7 @@ impl Config {
             !slug.is_empty() && seen.insert(slug.clone())
         });
         self.locked.shrink_to_fit();
+        self.auto_buy = self.auto_buy.sanitized();
         self
     }
 }
@@ -336,6 +342,9 @@ pub struct Plan {
     pub notes: Vec<String>,
     #[serde(default)]
     pub near_sets: Vec<NearSetLine>,
+    /// Buy orders worth having. Filled in by the engine from `buyer::plan_buys`.
+    #[serde(default)]
+    pub buy: Vec<BuyLine>,
 }
 
 /// What the planner needs to know about the listings already open.
@@ -949,7 +958,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
     if let Some(first) = failures.first() {
         notes.push(format!("{} eşyanın fiyatı alınamadı, bu turda onlara dokunulmadı. İlk hata: {first}", failures.len()));
     }
-    Plan { created_at: now, inventory_at: input.inventory.saved_at, sell: lines, waiting, ducats, kept, unknown, notes, near_sets }
+    Plan { created_at: now, inventory_at: input.inventory.saved_at, sell: lines, waiting, ducats, kept, unknown, notes, near_sets, buy: Vec::new() }
 }
 
 const MAX_NEAR_SETS: usize = 15;

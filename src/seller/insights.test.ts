@@ -8,7 +8,7 @@ const line = (key: string, over: Partial<SellLine> = {}): SellLine => ({
   weekly: 1, trendPct: 0, trend: "stable", marginNote: null, reason: "", buyer: null, ...over,
 });
 const plan = (sell: SellLine[] = [], waiting: SellLine[] = []): Plan =>
-  ({ createdAt: "", inventoryAt: "", sell, waiting, ducats: [], kept: [], unknown: [], notes: [], nearSets: [] });
+  ({ createdAt: "", inventoryAt: "", sell, waiting, ducats: [], kept: [], unknown: [], notes: [], nearSets: [], buy: [] });
 const keys = (lines: SellLine[]) => lines.map(l => l.key);
 const nothing = { buyers: [], rising: [], falling: [], valuable: [], cash: 0 };
 

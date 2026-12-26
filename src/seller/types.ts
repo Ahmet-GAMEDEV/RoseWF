@@ -24,6 +24,20 @@ export interface SellerConfig {
   missionStatusMode: MissionStatusMode;
   autoCopyOffer: OfferAutoCopy;
   autoCloseBuyOrders: boolean;
+  autoBuy: BuyConfig;
+}
+
+/** The automatic buyer. Off by default: it commits platinum. */
+export interface BuyConfig {
+  enabled: boolean;
+  maxOrders: number;
+  maxBudget: number;
+  minProfit: number;
+  minMarginPct: number;
+  minWeeklySales: number;
+  maxItemPrice: number;
+  /** Slugs to buy; empty picks from the whole market. */
+  targets: string[];
 }
 
 export type Strategy = "balanced" | "fastCash" | "maxPlatPerTrade";
@@ -65,6 +79,29 @@ export interface Plan {
   unknown: string[];
   notes: string[];
   nearSets: NearSetLine[];
+  buy: BuyLine[];
+}
+
+/** One buy order (WTB) worth having open. */
+export interface BuyLine {
+  key: string;
+  slug: string;
+  name: string;
+  itemId: string;
+  rank: number | null;
+  subtype: string | null;
+  bulk: boolean;
+  bid: number;
+  maxBid: number;
+  quantity: number;
+  topCompetitorBid: number | null;
+  lowestAsk: number;
+  expectedSell: number;
+  expectedProfit: number;
+  marginPct: number;
+  weekly: number;
+  trendPct: number;
+  reason: string;
 }
 
 /** A prime set that is one kind of part short of being worth more than its pieces. */
@@ -147,6 +184,8 @@ export interface SellerState {
   /** The backend left `plan` out: the one already held is still current. */
   planUnchanged?: boolean;
   managed: Managed[];
+  /** Open buy orders of the automatic buyer. */
+  managedBuys: Managed[];
   offers: Offer[];
   sales: Sale[];
   tradesToday: number;

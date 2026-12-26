@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
-import type { DucatLine, KeepLine, Mode, Sale, SalesSummary, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
+import type { BuyConfig, BuyLine, DucatLine, KeepLine, Managed, Mode, Sale, SalesSummary, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
 import { busyWhisper, buyerWhisper, detail, inviteWhisper, ItemName, KINDS, signed, STRATEGIES, totalValue, TrendBadge, type InspectedItem } from "./lines";
 import SellerSettings from "./SellerSettings";
 import { BTN, CopyButton, NUM, PLAIN_VIEW, SortHeader, TH, Toolbar, useRows, type Columns, type View } from "./tableTools";
@@ -106,6 +106,61 @@ function TradeAllowance({ used, limit }: { used: number; limit: number }) {
   );
 }
 
+/** The automatic buyer's plan, and what it really has open. */
+function BuyPanel({ lines, managed, config, onInspect }: {
+  lines: BuyLine[]; managed: Managed[]; config: BuyConfig; onInspect?: (item: InspectedItem) => void;
+}) {
+  const open = new Map(managed.map(m => [m.key, m]));
+  const planned = new Set(lines.map(l => l.key));
+  const others = managed.filter(m => !planned.has(m.key));
+  const total = lines.reduce((sum, l) => sum + l.bid * l.quantity, 0);
+  const live = managed.reduce((sum, m) => sum + m.price * m.quantity, 0);
+  return (
+    <section className="orokin-card p-3" aria-label="Alım planı">
+      <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+        <h2 className="text-13 font-bold text-orokin-bright">Alım Planı (Auto-Buyer · WTB)</h2>
+        <div className="min-w-48 flex-1" title="Planlanan alım emirlerinin toplamı / ayarlardaki bütçe">
+          <div className="flex justify-between gap-3 text-11">
+            <span className="text-muted">Bütçe · {lines.length}/{config.maxOrders} emir</span>
+            <span className="font-semibold tabular-nums">{total}/{config.maxBudget}p</span>
+          </div>
+          <div className="mt-1 h-1.5 overflow-hidden rounded-3 bg-white/8" role="progressbar" aria-label="Alım bütçesi"
+            aria-valuemin={0} aria-valuemax={config.maxBudget} aria-valuenow={Math.min(total, config.maxBudget)}>
+            <div className="h-full rounded-r-3 bg-void-teal" style={{ width: `${Math.min(100, (total / config.maxBudget) * 100)}%` }} />
+          </div>
+        </div>
+        <span className="text-11 text-muted">Canlı WTB: <strong className="tabular-nums text-foreground">{managed.length} emir, {live}p</strong></span>
+      </div>
+      <div className="max-h-60 overflow-auto">
+        <Table empty={config.enabled ? "Şu an kâr bırakan bir alım fırsatı yok." : "Otomatik alım kapalı. Ayarlar sekmesinden açabilirsin."} head={<>
+          <th className={TH}>Eşya</th><th className={`${TH} ${NUM}`}>Teklif</th><th className={`${TH} ${NUM}`}>Rakip</th>
+          <th className={`${TH} ${NUM}`}>Beklenen satış</th><th className={`${TH} ${NUM}`}>Net kâr</th><th className={`${TH} ${NUM}`}>Haftalık</th>
+        </>}>
+          {lines.map(l => (
+            <tr key={l.key} className={ROW}>
+              <td className={TD}>
+                <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                  <ItemName item={l} onInspect={onInspect} />
+                  {open.has(l.key) && <span className="orokin-badge text-void-teal">canlı WTB · {open.get(l.key)!.price}p</span>}
+                </div>
+                <div className="text-11 text-muted">{l.reason}</div>
+              </td>
+              <td className={`${TD} ${NUM} font-semibold text-price-platinum`} title={`Kâr sınırı: ${l.maxBid}p`}>{l.bid}p</td>
+              <td className={`${TD} ${NUM} text-muted`}>{l.topCompetitorBid == null ? "–" : `${l.topCompetitorBid}p`}</td>
+              <td className={`${TD} ${NUM} text-muted`} title={`En ucuz satıcı: ${l.lowestAsk}p`}>{l.expectedSell.toFixed(1)}p</td>
+              <td className={`${TD} ${NUM} font-semibold text-success`}>+{l.expectedProfit}p · %{Math.round(l.marginPct)}</td>
+              <td className={`${TD} ${NUM} text-muted`}>{Math.round(l.weekly)}</td>
+            </tr>
+          ))}
+        </Table>
+      </div>
+      {others.length > 0 && (
+        <p className="mt-2 text-11 text-muted">Planda olmayan canlı WTB: {others.map(m => `${m.name} (${m.price}p)`).join(", ")}</p>
+      )}
+    </section>
+  );
+}
+
 function Table({ head, children, empty }: { head: ReactNode; children: ReactNode[]; empty: string }) {
   if (children.length === 0) return <p className="p-6 text-center text-muted">{empty}</p>;
   return (
@@ -180,6 +235,8 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
   const ducats = useMemo(() => plan?.ducats.reduce((sum, d) => sum + d.ducats * d.quantity, 0) ?? 0, [plan]);
   const totals = useMemo(() => ({ sell: totalValue(plan?.sell ?? []), waiting: totalValue(plan?.waiting ?? []) }), [plan]);
   const shownError = error ?? state.error;
+  const botOrders = state.managed.length + state.managedBuys.length;
+  const buys = plan?.buy ?? [];
 
   const lockButton = (slug: string, name: string) => {
     const locked = config.locked.includes(slug);
@@ -279,7 +336,7 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
             <button className={BTN} disabled={state.mode === "stopped" || state.busy} onClick={() => run("seller_run_now")}>
               {state.busy ? "Hesaplıyor…" : "Şimdi hesapla"}
             </button>
-            {state.managed.length > 0 && (
+            {botOrders > 0 && (
               <button className={BTN} onClick={() => setConfirming("clear")}>Botun ilanlarını kaldır</button>
             )}
           </div>
@@ -295,7 +352,8 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
         <section className="flex flex-wrap items-center gap-3 rounded-8 border border-warning/60 bg-warning/10 p-3" role="alertdialog" aria-label="Canlı modu onayla">
           <p className="min-w-60 flex-1 text-12">
             Bot warframe.market hesabında herkesin göreceği ilanlar açacak
-            {plan ? `: şu anki plana göre ${plan.sell.length} ilan, toplam ${totals.sell}p` : ""}. Senin elle açtığın
+            {plan ? `: şu anki plana göre ${plan.sell.length} ilan, toplam ${totals.sell}p` : ""}.
+            {config.autoBuy.enabled && ` Otomatik alım açık: ${config.autoBuy.maxBudget}p bütçeyle en çok ${config.autoBuy.maxOrders} alım emri de açacak.`} Senin elle açtığın
             ilanlara dokunmaz. Oyundaki takası yine sen yaparsın.
           </p>
           <button className={`${BTN} !border-success/60 text-success`} onClick={() => run("seller_set_mode", { mode: "live" })}>Canlı satışı başlat</button>
@@ -304,8 +362,8 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
       )}
       {confirming === "clear" && (
         <section className="flex flex-wrap items-center gap-3 rounded-8 border border-danger/60 bg-danger/10 p-3" role="alertdialog" aria-label="İlanları kaldırmayı onayla">
-          <p className="min-w-60 flex-1 text-12">Botun açtığı {state.managed.length} ilan silinecek ve bot duracak. Kendi ilanların kalır.</p>
-          <button className={`${BTN} !border-danger/60 text-danger`} onClick={() => run("seller_clear_listings")}>{state.managed.length} ilanı kaldır</button>
+          <p className="min-w-60 flex-1 text-12">Botun açtığı {botOrders} ilan{state.managedBuys.length > 0 && ` (${state.managedBuys.length} alım emri dahil)`} silinecek ve bot duracak. Kendi ilanların kalır.</p>
+          <button className={`${BTN} !border-danger/60 text-danger`} onClick={() => run("seller_clear_listings")}>{botOrders} ilanı kaldır</button>
           <button className={BTN} onClick={() => setConfirming(null)}>Vazgeç</button>
         </section>
       )}
@@ -352,6 +410,10 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
             ))}
           </ul>
         </section>
+      )}
+
+      {(config.autoBuy.enabled || buys.length > 0 || state.managedBuys.length > 0) && (
+        <BuyPanel lines={buys} managed={state.managedBuys} config={config.autoBuy} onInspect={onInspect} />
       )}
 
       <section className="orokin-card flex min-h-60 flex-1 flex-col overflow-hidden">

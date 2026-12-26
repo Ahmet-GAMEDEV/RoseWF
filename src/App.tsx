@@ -71,6 +71,7 @@ export default function App() {
           ...next,
           plan: next.planUnchanged ? prev?.plan ?? null : next.plan,
           managed: keepSame(prev?.managed, next.managed),
+          managedBuys: keepSame(prev?.managedBuys, next.managedBuys),
           salesSummary: keepSame(prev?.salesSummary, next.salesSummary),
         }));
       })
