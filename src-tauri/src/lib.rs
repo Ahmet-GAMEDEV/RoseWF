@@ -22,6 +22,7 @@ use tauri::{Emitter, Manager, State, UserAttentionType};
 use tauri_plugin_notification::NotificationExt;
 
 use seller::engine::{Engine, Mode, Notice, Offer, Sale, Snapshot};
+use seller::intel::MarketIntelReport;
 use seller::planner::{Config, Trend};
 use wfm::Wfm;
 
@@ -88,6 +89,19 @@ fn seller_set_config(state: State<AppState>, config: Config) {
 #[tauri::command]
 fn seller_clear_listings(state: State<AppState>) -> Result<(), String> {
     state.engine.clear_listings()
+}
+
+/// Market research, farm guide and riven prices over the last 7 or 30 days.
+#[tauri::command]
+async fn market_intel_load(
+    state: State<'_, AppState>,
+    window_days: u32,
+    force_refresh: Option<bool>,
+) -> Result<MarketIntelReport, String> {
+    let wfm = state.wfm.clone();
+    tauri::async_runtime::spawn_blocking(move || seller::intel::load(&wfm, window_days, force_refresh.unwrap_or(false)))
+        .await
+        .map_err(|e| format!("Task: {e}"))?
 }
 
 /// The whole sales history, for the CSV export.
@@ -371,6 +385,7 @@ pub fn run() {
             seller_dismiss_offer,
             seller_all_sales,
             seller_test_notification,
+            market_intel_load,
             credentials::wfm_save_credentials,
             credentials::wfm_load_credentials,
             wfm_commands::fetch_wfm_items,
@@ -396,6 +411,7 @@ pub fn run() {
             wfm_commands::wfm_delete_auction,
             wfm_commands::wfm_update_auction,
             wfm_commands::wfm_set_auction_visible,
+            wfm_commands::wfm_search_riven_auctions,
         ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {

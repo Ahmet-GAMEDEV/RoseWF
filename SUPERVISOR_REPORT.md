@@ -386,3 +386,19 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** Tüm diff'ler satır satır incelendi, `npm audit --omit=dev` (0 açık), Linux + Windows (`x86_64-pc-windows-gnu`) `cargo check`/`clippy` ve 257 birim testi uyarısız geçti.
 - **Değişen dosyalar:** `src-tauri/tauri.conf.json`, `src-tauri/capabilities/default.json`, `src-tauri/src/wfm.rs`, `src-tauri/src/paths.rs`, `src/ItemImg.tsx`, `src/market/WfmTrading.tsx`, `src/lib/safeUrl.ts` (yeni), `src/lib/safeUrl.test.ts` (yeni)
 - **Doğrulama çıktıları:** `npm test` → **44 passed, 0 failed** (+2); `cargo test` → **213 passed, 0 failed** (+10); `cargo clippy --all-targets` (Linux & Windows) → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Otonom Denetim A15] Piyasa Araştırması, Farm Rehberi (Relic/Mod Drop) & Canlı Riven Fiyatlandırıcı Rust Motoru
+- **Durum:** Tamamlandı
+- **Commit:** `feat(intel): add 7d/30d market research, DE drop-table farm guide, and riven valuation engine` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **`src-tauri/src/seller/intel.rs` (yeni) & `lib.rs` (`market_intel_load`):**
+     - **7 Gün / 30 Gün Piyasa Araştırması:** `relics.run/history/price_history_YYYY-MM-DD.json` günlük dosyalarını değişmez disk önbelleği (`cache/history/`, 35 gün otomatik budama, ardışık 2 hatada erken kesme + `price_mirror.json` fallback) üzerinden tek tek streaming `serde` Visitor ile okuyup ham baytları hemen bırakır; 7 kategori için (`Arcane`, `Prime Set`, `Prime Parça`, `Mod`, `Relic`, `Riven`, `Diğer`) hacim % ve platin cirosu % hesaplar; en çok satan (`top_by_volume`), en çok ciro dönen (`top_by_turnover`) ve en pahalı (`top_by_price`) ilk 30 eşyayı çıkarır.
+     - **Resmi DE Drop Tabloları (`drops.warframestat.us`, 24 saat önbellek):** `relics.json`, `missionRewards.json` (hem rotasyonlu hem düz dizi uyumlu, event görevleri hariç) ve `modLocations.json` birleştirilerek en kârlı 60 Prime parçanın çıktığı relicler, **Açık / Vaulted** durumu ve açık reliclerde en yüksek düşme oranlı görev/nod+rotasyon; en kârlı 60 modun görev + efektif düşman düşme oranlı en iyi 3 kaynağı hesaplanır.
+     - **DE Haftalık PC Riven Piyasası (`weeklyRivensPC.json`, 24 saat önbellek) & Envanter Fiyat Tahmini:** Tüm silahların unrolled/rolled medyan, ortalama, min/maks, popülerlik verileri birleştirilip sıralanır; kapalı riven taban fiyatları ayrı listelenir; FrameForge `inventory_state_cache.json`'dan salt-okunur okunan `rivens` listesi için silah/reroll/stat yapısına göre tahmini fiyat bandı (`est_min`, `est_typical`, `est_high`, `basis`) üretilir.
+  2. **`src-tauri/src/seller/source.rs`:** `load_owned_rivens()` eklendi (bozuk/eksik dosyada güvenle boş döner, `load_inventory` davranışını değiştirmez).
+  3. **`src-tauri/src/wfm.rs` & `wfm_commands.rs`:** `search_riven_auctions` / `wfm_search_riven_auctions` eklendi (yol/sorgu enjeksiyonu doğrulamalı, `auction_wait()` hız sınırlı, kapalı/gizli ilanları eleyen en fazla 25 canlı buyout ilanı).
+- **Supervisor Denetimi:** `intel.rs`, `source.rs`, `wfm.rs`, `wfm_commands.rs` ve `lib.rs` diff'leri satır satır incelendi; canlı GitHub şemalarıyla birebir uyum doğrulandı; Linux + Windows (`x86_64-pc-windows-gnu`) kontrolleri uyarısız geçti.
+- **Değişen dosyalar:** `src-tauri/src/seller/intel.rs` (yeni), `src-tauri/src/seller/mod.rs`, `src-tauri/src/seller/source.rs`, `src-tauri/src/wfm.rs`, `src-tauri/src/wfm_commands.rs`, `src-tauri/src/lib.rs`
+- **Doğrulama çıktıları:** `npm test` → **44 passed, 0 failed**; `cargo test` → **224 passed, 0 failed** (+11 yeni Rust testi); `cargo clippy --all-targets` (Linux & Windows) → **0 uyarı**; `npm run build` → başarılı.

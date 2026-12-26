@@ -791,6 +791,31 @@ impl Wfm {
         Ok(list)
     }
 
+    /// The cheapest live direct-sale riven auctions for one weapon (public
+    /// data, no session), at most [`MAX_RIVEN_RESULTS`], trimmed to what the UI
+    /// shows.
+    pub fn search_riven_auctions(&self, weapon_url_name: &str) -> Result<serde_json::Value, String> {
+        validate_path_segment(weapon_url_name, "weapon name")?;
+        // It goes into the query, where `&` would start another field.
+        if weapon_url_name.contains('&') {
+            return Err("Invalid weapon name".into());
+        }
+        self.auction_wait();
+        let url = format!(
+            "{}/v1/auctions/search?type=riven&weapon_url_name={weapon_url_name}&sort_by=price_asc&buyout_policy=direct",
+            self.base
+        );
+        let response = self
+            .agent
+            .get(&url)
+            .set("language", "en")
+            .set("platform", "pc")
+            .set("User-Agent", USER_AGENT)
+            .call()
+            .map_err(|e| format!("Riven search: {}", http_error(e)))?;
+        Ok(compact_riven_auctions(read_json(response)?))
+    }
+
     /// Post a revealed riven as an auction. Returns the full response JSON; the
     /// caller extracts the new auction id for its own bookkeeping.
     #[allow(clippy::too_many_arguments)]
@@ -1257,6 +1282,38 @@ fn auction_error(action: &'static str) -> impl Fn(String) -> String {
     move |e| format!("{}: {}", action, e)
 }
 
+const MAX_RIVEN_RESULTS: usize = 25;
+
+/// The open, visible auctions of a search answer, in the order given.
+fn compact_riven_auctions(mut answer: serde_json::Value) -> serde_json::Value {
+    let auctions = match answer["payload"]["auctions"].take() {
+        serde_json::Value::Array(auctions) => auctions,
+        _ => Vec::new(),
+    };
+    auctions
+        .into_iter()
+        .filter(|a| a["closed"] != true && a["visible"] != false)
+        .take(MAX_RIVEN_RESULTS)
+        .map(|mut a| {
+            let mut item = a["item"].take();
+            serde_json::json!({
+                "id": a["id"].take(),
+                "buyout_price": a["buyout_price"].take(),
+                "starting_price": a["starting_price"].take(),
+                "top_bid": a["top_bid"].take(),
+                "rerolls": item["re_rolls"].take(),
+                "mod_rank": item["mod_rank"].take(),
+                "mastery_level": item["mastery_level"].take(),
+                "polarity": item["polarity"].take(),
+                "name": item["name"].take(),
+                "attributes": item["attributes"].take(),
+                "owner_name": a["owner"]["ingame_name"].take(),
+                "owner_status": a["owner"]["status"].take(),
+            })
+        })
+        .collect()
+}
+
 /// The params to recreate `auction` exactly as it was, for when WFM rejects
 /// a riven type switch after the original has already been closed. Reads
 /// from the fetched auction JSON; a missing/wrong-typed field falls back to
@@ -1480,6 +1537,40 @@ pub(crate) mod tests {
         // Ids the profile already returned are not fetched a second time.
         let requests = server.join().unwrap();
         assert!(requests[1].starts_with("GET /v1/auctions/entry/hidden "), "{}", requests[1]);
+    }
+
+    #[test]
+    fn a_riven_search_refuses_bad_names_and_keeps_25_live_auctions() {
+        let wfm = Wfm::for_test("http://127.0.0.1:9".into());
+        for bad in ["", "..", "a/b", "soma&type=lich", "soma?x", "a b"] {
+            assert_eq!(wfm.search_riven_auctions(bad), Err("Invalid weapon name".into()), "{bad:?}");
+        }
+
+        let auction = |id: usize, closed: bool, visible: bool| {
+            serde_json::json!({
+                "id": id.to_string(), "closed": closed, "visible": visible, "buyout_price": 100 + id,
+                "starting_price": 90, "top_bid": null, "note": "dropped",
+                "item": { "name": "visi-cron", "re_rolls": 4, "mod_rank": 8, "mastery_level": 12, "polarity": "madurai",
+                          "attributes": [{ "url_name": "critical_chance", "positive": true, "value": 100.0 }] },
+                "owner": { "ingame_name": "Seller", "status": "ingame", "reputation": 5 },
+            })
+        };
+        let mut auctions = vec![auction(0, true, true), auction(1, false, false)];
+        auctions.extend((2..40).map(|i| auction(i, false, true)));
+        let body = serde_json::json!({ "payload": { "auctions": auctions } }).to_string();
+        let (base, server) = answer_once(200, Box::leak(body.into_boxed_str()));
+        let found = Wfm::for_test(base).search_riven_auctions("soma").unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("GET /v1/auctions/search?type=riven&weapon_url_name=soma&sort_by=price_asc&buyout_policy=direct "),
+            "{request}"
+        );
+        let found = found.as_array().unwrap();
+        assert_eq!((found.len(), found[0]["id"].as_str(), found[24]["id"].as_str()), (25, Some("2"), Some("26")));
+        assert_eq!(found[0]["rerolls"], 4);
+        assert_eq!((found[0]["owner_name"].as_str(), found[0]["owner_status"].as_str()), (Some("Seller"), Some("ingame")));
+        assert_eq!(found[0]["attributes"][0]["url_name"], "critical_chance");
+        assert!(found[0].get("note").is_none());
     }
 
     #[test]

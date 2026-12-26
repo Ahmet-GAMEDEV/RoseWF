@@ -6,7 +6,9 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+use super::catalog::lenient;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct OwnedItem {
@@ -206,9 +208,116 @@ pub fn load_inventory(dir: &Path) -> Result<Inventory, String> {
     Ok(Inventory { items: file.items, saved_at })
 }
 
+/// One stat line of a revealed riven.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RivenStatEntry {
+    #[serde(default, alias = "Tag", deserialize_with = "lenient_or_default")]
+    pub tag: String,
+    #[serde(default, alias = "Value", deserialize_with = "lenient_or_default")]
+    pub value: f64,
+}
+
+/// A riven as FrameForge caches it (`BlobRivenEntry`). Every field is optional,
+/// and one of an unexpected type reads as missing.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct OwnedRiven {
+    #[serde(default, deserialize_with = "lenient_or_default")]
+    pub item_id: String,
+    #[serde(default, deserialize_with = "lenient_or_default")]
+    pub item_type: String,
+    #[serde(default, deserialize_with = "state_name")]
+    pub riven_state: Option<String>,
+    /// The weapon the riven fits; absent while it is veiled.
+    #[serde(default, deserialize_with = "lenient")]
+    pub compat: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub lvl_req: Option<u32>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub polarity: Option<String>,
+    #[serde(default, deserialize_with = "lenient_or_default")]
+    pub mod_rank: u8,
+    #[serde(default, deserialize_with = "lenient_or_default")]
+    pub count: u32,
+    #[serde(default, deserialize_with = "lenient_or_default")]
+    pub rerolls: u32,
+    #[serde(default, deserialize_with = "lenient_or_default")]
+    pub mod_name: String,
+    #[serde(default, deserialize_with = "lenient_or_default")]
+    pub buffs: Vec<RivenStatEntry>,
+    #[serde(default, deserialize_with = "lenient_or_default")]
+    pub curses: Vec<RivenStatEntry>,
+}
+
+fn lenient_or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(lenient(d)?.unwrap_or_default())
+}
+
+/// A state written as a plain string or as an enum object (`{"Name": {..}}`).
+fn state_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => Some(s),
+        serde_json::Value::Object(o) if o.len() == 1 => o.keys().next().cloned(),
+        _ => None,
+    })
+}
+
+/// The rivens in FrameForge's inventory cache. A missing file or field, or
+/// anything unreadable, gives an empty list; a bad entry is skipped.
+pub fn load_owned_rivens(dir: &Path) -> Vec<OwnedRiven> {
+    #[derive(Deserialize)]
+    struct File {
+        #[serde(default, deserialize_with = "lenient_or_default")]
+        rivens: Vec<serde_json::Value>,
+    }
+    read_json::<File>(&dir.join("inventory_state_cache.json"))
+        .map(|file| file.rivens.into_iter().filter(|v| v.is_object()).filter_map(|v| serde_json::from_value(v).ok()).collect())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_rivens_are_read_leniently_and_their_absence_is_fine() {
+        let dir = std::env::temp_dir().join(format!("trader-test-{}-rivens", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // No file at all, then a file that is not JSON, then one without rivens.
+        assert!(load_owned_rivens(&dir).is_empty());
+        let write = |text: &str| std::fs::write(dir.join("inventory_state_cache.json"), text).unwrap();
+        for text in ["<html>", r#"{"items":{}}"#, r#"{"items":{},"rivens":null}"#, r#"{"rivens":{}}"#] {
+            write(text);
+            assert!(load_owned_rivens(&dir).is_empty(), "{text}");
+        }
+
+        write(
+            r#"{"items":{"/L/a":{"name":"A","amount":1}},"rivens":[
+                {"item_id":"r1","item_type":"/L/Mods/Randomized/LotusRifleRandomModRare","riven_state":{"Unveiled":{"x":1}},
+                 "compat":"/L/Braton","lvl_req":12,"polarity":"madurai","mod_rank":8,"count":1,"rerolls":3,"mod_name":"Visi-critatis",
+                 "buffs":[{"tag":"crit","value":120.5,"extra":true}],"curses":[{"tag":"zoom","value":-30}],"future":1},
+                {"item_id":"r2","riven_state":"Veiled","compat":null,"mod_rank":"x","buffs":null},
+                5, null
+            ]}"#,
+        );
+        let rivens = load_owned_rivens(&dir);
+        assert_eq!(rivens.len(), 2);
+        let first = &rivens[0];
+        assert_eq!((first.riven_state.as_deref(), first.compat.as_deref()), (Some("Unveiled"), Some("/L/Braton")));
+        assert_eq!((first.lvl_req, first.mod_rank, first.rerolls), (Some(12), 8, 3));
+        assert_eq!(first.buffs, [RivenStatEntry { tag: "crit".into(), value: 120.5 }]);
+        assert_eq!(first.curses.len(), 1);
+        let second = &rivens[1];
+        assert_eq!((second.riven_state.as_deref(), &second.compat, second.mod_rank), (Some("Veiled"), &None, 0));
+        assert!(second.buffs.is_empty());
+        // The inventory itself reads as before.
+        assert_eq!(load_inventory(&dir).unwrap().items["/L/a"].amount, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn null_fields_read_as_empty() {

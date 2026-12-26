@@ -7,11 +7,13 @@
 //! * `planner`   pure decision rules, no network or disk
 //! * `reconcile` pure diff between the plan and the listings that exist
 //! * `engine`    the loop that ties them together and is the only writer
+//! * `intel`     market research, farm guide and riven prices (read-only)
 
 pub mod catalog;
 #[cfg(test)]
 mod contracts_tests;
 pub mod engine;
+pub mod intel;
 pub mod market;
 pub mod planner;
 pub mod reconcile;

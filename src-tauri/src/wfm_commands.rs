@@ -192,6 +192,15 @@ pub(crate) async fn wfm_close_order(state: State<'_, AppState>, order_id: String
     blocking(state.wfm.clone(), move |wfm| wfm.close_order(&order_id, quantity)).await
 }
 
+/// The cheapest live riven auctions for one weapon.
+#[tauri::command]
+pub(crate) async fn wfm_search_riven_auctions(
+    state: State<'_, AppState>,
+    weapon_url_name: String,
+) -> Result<serde_json::Value, String> {
+    blocking(state.wfm.clone(), move |wfm| wfm.search_riven_auctions(&weapon_url_name)).await
+}
+
 /// Post a revealed riven as an auction on warframe.market.
 #[tauri::command]
 pub(crate) async fn wfm_create_riven_auction(
