@@ -292,6 +292,75 @@ fn a_whisper_is_matched_by_rank_and_subtype() {
     assert!(is_about("Pistol Riven Mod (Veiled)", &riven));
 }
 
+// ── Controls ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn an_offer_is_dismissed_by_id_even_after_newer_ones_arrive() {
+    let rig = Rig::new("dismiss", "old");
+    let whisper = |from: &str| {
+        let line = format!("Net [Info]: IRC in: :{from}!x@y PRIVMSG Me :Hi! I want to buy: \"flow\" for 10 platinum. (warframe.market)");
+        rig.engine.on_whisper(parse_wfm_whisper(&line));
+    };
+    let offers = || rig.engine.snapshot().offers.iter().map(|o| (o.id, o.from.clone())).collect::<Vec<_>>();
+    whisper("Ann");
+    whisper("Bob");
+    assert_eq!(offers(), vec![(2, "Bob".into()), (1, "Ann".into())]);
+
+    // Cat writes between the list being drawn and the click on Ann's offer.
+    whisper("Cat");
+    rig.engine.dismiss_offer(1);
+    assert_eq!(offers(), vec![(3, "Cat".into()), (2, "Bob".into())]);
+
+    // Dismissing twice does nothing, and an id is never handed out again.
+    rig.engine.dismiss_offer(1);
+    rig.engine.dismiss_offer(3);
+    whisper("Dee");
+    assert_eq!(offers(), vec![(4, "Dee".into()), (2, "Bob".into())]);
+}
+
+#[test]
+fn only_a_manual_run_discards_the_cached_order_books() {
+    let rig = Rig::new("refresh", "old");
+    let mut market = LiveMarket::new(Arc::new(Wfm::for_test("http://127.0.0.1:9".into())));
+    market.cache_book("flow||", Default::default());
+
+    // A timed cycle keeps them.
+    rig.engine.begin_cycle(&mut market);
+    assert_eq!(market.cached_books(), 1);
+
+    rig.engine.run_now();
+    {
+        let inner = rig.engine.lock();
+        assert!(inner.run_now && inner.refresh_books);
+    }
+    rig.engine.begin_cycle(&mut market);
+    assert_eq!(market.cached_books(), 0);
+    let inner = rig.engine.lock();
+    assert!(!inner.run_now && !inner.refresh_books, "one press refreshes once");
+}
+
+#[test]
+fn saved_settings_are_read_back_within_bounds() {
+    let dir = std::env::temp_dir().join(format!("trader-test-{}-saved-config", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |text: &str| std::fs::write(dir.join(STATE_FILE), text).unwrap();
+
+    assert_eq!(load_saved_config(&dir), Config::default(), "no file yet");
+
+    write(r#"{ "config": { "minPrice": 12, "dailyTrades": 0, "locked": ["flow"] } }"#);
+    let expected = Config { min_price: 12, daily_trades: 0, locked: vec!["flow".into()], ..Config::default() };
+    assert_eq!(load_saved_config(&dir), expected);
+
+    write(r#"{ "config": { "maxListings": 5000, "dailyTrades": 500, "cycleMinutes": 0 } }"#);
+    let config = load_saved_config(&dir);
+    assert_eq!((config.max_listings, config.daily_trades, config.cycle_minutes), (100, 100, 5));
+
+    write("{ \"config\": ");
+    assert_eq!(load_saved_config(&dir), Config::default(), "broken file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ── Small rules ──────────────────────────────────────────────────────────────
 
 #[test]

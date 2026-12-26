@@ -22,11 +22,8 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 
 ## Görevler
 
-- [ ] **1. Çekirdek Hata Düzeltmeleri (Önbellek, Teklif ID, Config Sınırları & CLI):**
-  - `LiveMarket::forget_books()` çağrısı: manuel "Şimdi hesapla" tetiklendiğinde eski order book önbelleği temizlenip taze fiyat çekilsin (`market.rs` / `engine.rs`).
-  - Teklif kapatmada index race condition çözümü: `Offer` yapısına benzersiz `id: u64` ekle ve `dismiss_offer(id: u64)` ile kapat (`engine.rs`, `lib.rs`, `types.ts`, `SellerView.tsx`).
-  - `Config::sanitized()` üst sınırları: `daily_trades` için `clamp(1, 100)` ve ilgili sınırların UI ile tutarlılığı (`planner.rs`).
-  - CLI `plan` komutu (`plan_once()` in `lib.rs`) `%LOCALAPPDATA%\FrameForgeTrader\trader_state.json` (veya platform veri dizini) içindeki kayıtlı kullanıcı ayarlarını okuyabilsin, yoksa `Config::default()` kullansın.
+- [x] **1. Çekirdek Hata Düzeltmeleri (Önbellek, Teklif ID, Config Sınırları & CLI):**
+  - *Tamamlandı:* `run_now()` ile order book önbelleği sıfırlanıyor, `Offer.id` ile index race condition çözüldü, `daily_trades <= 100` clamp eklendi ve CLI `plan_once()` kayıtlı kullanıcı ayarlarını okuyor.
 
 - [ ] **2. Güvenli Envanter & Fiyat Koruması (Mastery Eşiği ve 4 Gün Undercut Koruması):**
   - `source.rs`: `mastery-progress-v1.json` ayrıştırmasında sadece anahtar varlığı yerine gerçek ustalaşma (max rank / affinity eşiği) kontrolü; max rank olmamış eşyaların parçalarının yanlışlıkla satılmasını engelle + unit testler.

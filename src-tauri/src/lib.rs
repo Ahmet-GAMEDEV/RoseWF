@@ -74,8 +74,8 @@ fn seller_clear_listings(state: State<AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn seller_dismiss_offer(state: State<AppState>, index: usize) {
-    state.engine.dismiss_offer(index);
+fn seller_dismiss_offer(state: State<AppState>, id: u64) {
+    state.engine.dismiss_offer(id);
 }
 
 // ─── App entry point ──────────────────────────────────────────────────────────
@@ -192,7 +192,8 @@ pub fn plan_once() -> Result<seller::planner::Plan, String> {
     let mut market = seller::market::LiveMarket::new(Arc::new(Wfm::new()));
     let catalog = market.load_catalog()?;
     market.refresh_mirror()?;
-    let (config, listed, sold) = (Config::default(), HashMap::new(), HashMap::new());
+    let config = seller::engine::load_saved_config(&paths::data_dir());
+    let (listed, sold) = (HashMap::new(), HashMap::new());
     let inputs = seller::planner::Inputs {
         inventory: &inventory,
         game: &game,

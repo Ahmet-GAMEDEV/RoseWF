@@ -107,6 +107,16 @@ impl LiveMarket {
     pub fn forget_books(&mut self) {
         self.books.clear();
     }
+
+    #[cfg(test)]
+    pub(crate) fn cache_book(&mut self, key: &str, book: Book) {
+        self.books.insert(key.into(), (Instant::now(), book));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_books(&self) -> usize {
+        self.books.len()
+    }
 }
 
 impl MarketData for LiveMarket {
@@ -276,6 +286,18 @@ mod tests {
 
     fn now() -> DateTime<Utc> {
         "2026-12-25T12:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn a_forgotten_book_is_fetched_again() {
+        // Nothing listens here, so any request fails.
+        let mut market = LiveMarket::new(Arc::new(Wfm::for_test("http://127.0.0.1:9".into())));
+        let item = MarketItem { slug: "flow".into(), ..Default::default() };
+        let cached = Book { asks: vec![10.0], bids: vec![] };
+        market.cache_book(&listing_key("flow", None, None), cached.clone());
+        assert_eq!(market.book(&item, None, None), Ok(cached));
+        market.forget_books();
+        assert!(market.book(&item, None, None).is_err());
     }
 
     #[test]

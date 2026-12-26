@@ -58,6 +58,8 @@ impl Config {
         self.max_listings = self.max_listings.clamp(1, 100);
         self.min_price = self.min_price.clamp(1, 1000);
         self.min_weekly_sales = self.min_weekly_sales.min(10_000);
+        // 0 means no limit, so there is no lower bound.
+        self.daily_trades = self.daily_trades.min(100);
         self.cycle_minutes = self.cycle_minutes.clamp(5, 240);
         self
     }

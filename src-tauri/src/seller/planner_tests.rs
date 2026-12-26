@@ -263,3 +263,20 @@ fn ducat_thresholds_match_what_a_part_is_worth_to_baro() {
     assert!(beats_ducats(8, Some(65)) && !beats_ducats(7, Some(45)));
     assert!(beats_ducats(10, Some(100)) && !beats_ducats(9, Some(100)));
 }
+
+#[test]
+fn settings_are_brought_back_into_range() {
+    let clean = |max_listings, min_price, min_weekly_sales, daily_trades, cycle_minutes| {
+        let c = Config { max_listings, min_price, min_weekly_sales, daily_trades, cycle_minutes, ..Config::default() }.sanitized();
+        (c.max_listings, c.min_price, c.min_weekly_sales, c.daily_trades, c.cycle_minutes)
+    };
+    // Below the range. 0 daily trades means no limit and stays.
+    assert_eq!(clean(0, 0, 0, 0, 0), (1, 1, 0, 0, 5));
+    // The edges are allowed.
+    assert_eq!(clean(1, 1, 0, 1, 5), (1, 1, 0, 1, 5));
+    assert_eq!(clean(100, 1000, 10_000, 100, 240), (100, 1000, 10_000, 100, 240));
+    // Above the range.
+    assert_eq!(clean(101, 1001, 10_001, 101, 241), (100, 1000, 10_000, 100, 240));
+    assert_eq!(clean(usize::MAX, u32::MAX, u32::MAX, u32::MAX, u64::MAX), (100, 1000, 10_000, 100, 240));
+    assert_eq!(Config::default().sanitized(), Config::default());
+}

@@ -45,6 +45,7 @@ export interface Plan {
 }
 
 export interface Offer {
+  id: number;
   at: string;
   from: string;
   item: string;

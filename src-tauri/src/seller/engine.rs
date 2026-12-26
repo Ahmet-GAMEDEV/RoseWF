@@ -83,6 +83,8 @@ pub struct LogLine {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Offer {
+    /// Unique while the app runs; the list shifts as new offers arrive.
+    pub id: u64,
     pub at: DateTime<Utc>,
     pub from: String,
     pub item: String,
@@ -125,12 +127,15 @@ struct Inner {
     plan: Option<Plan>,
     busy: bool,
     run_now: bool,
+    /// The next cycle must not reuse cached order books.
+    refresh_books: bool,
     error: Option<String>,
     last_cycle: Option<DateTime<Utc>>,
     next_cycle: Option<Instant>,
     game_running: bool,
     events: VecDeque<Event>,
     offers: VecDeque<Offer>,
+    next_offer_id: u64,
     log: VecDeque<LogLine>,
 }
 
@@ -178,10 +183,7 @@ impl GameLogReader {
 
 impl Engine {
     pub fn new(wfm: Arc<Wfm>, dir: PathBuf, notify: Box<dyn Fn(Notice) + Send + Sync>) -> Arc<Self> {
-        let store: Store = std::fs::read(dir.join(STATE_FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let store = load_store(&dir);
         let lock = open_lock(&dir);
         let engine = Self { dir, inner: Mutex::new(Inner { store, ..Default::default() }), wake: Condvar::new(), wfm, notify, _lock: lock };
         if engine._lock.is_none() {
@@ -283,8 +285,13 @@ impl Engine {
         wanted && self.set_mode(Mode::Live).is_ok()
     }
 
+    /// The user asked for a decision: decide now, on fresh order books.
     pub fn run_now(&self) {
-        self.lock().run_now = true;
+        {
+            let mut inner = self.lock();
+            inner.run_now = true;
+            inner.refresh_books = true;
+        }
         self.wake.notify_all();
     }
 
@@ -308,8 +315,8 @@ impl Engine {
         Ok(())
     }
 
-    pub fn dismiss_offer(&self, index: usize) {
-        self.lock().offers.remove(index);
+    pub fn dismiss_offer(&self, id: u64) {
+        self.lock().offers.retain(|o| o.id != id);
     }
 
     /// Called when the window closes, so nobody whispers to an empty chair.
@@ -363,13 +370,21 @@ impl Engine {
     }
 
     fn run_cycle(&self, worker: &mut Worker, mode: Mode) {
-        {
+        self.begin_cycle(&mut worker.market);
+        let result = self.cycle(worker, mode);
+        self.finish_cycle(result, mode);
+    }
+
+    fn begin_cycle(&self, market: &mut LiveMarket) {
+        let refresh_books = {
             let mut inner = self.lock();
             inner.busy = true;
             inner.run_now = false;
+            std::mem::take(&mut inner.refresh_books)
+        };
+        if refresh_books {
+            market.forget_books();
         }
-        let result = self.cycle(worker, mode);
-        self.finish_cycle(result, mode);
     }
 
     fn finish_cycle(&self, result: Result<(), String>, mode: Mode) {
@@ -748,7 +763,7 @@ impl Engine {
         // Only people who want to buy from us; our own messages are not offers.
         let (true, "sell", Some(item)) = (w.incoming, w.direction, w.item) else { return };
         let price = w.price.unwrap_or(0) as u32;
-        let offer = {
+        let mut offer = {
             let inner = self.lock();
             let line = inner.plan.as_ref().and_then(|p| p.sell.iter().chain(&p.waiting).find(|l| is_about(&item, l)));
             judge_offer(&w.from, &item, price, line.map(|l| l.price), Utc::now())
@@ -756,6 +771,8 @@ impl Engine {
         self.log("offer", format!("{} → {} için {}p teklif etti. {}", offer.from, offer.item, offer.price, offer.verdict));
         {
             let mut inner = self.lock();
+            inner.next_offer_id += 1;
+            offer.id = inner.next_offer_id;
             inner.offers.push_front(offer.clone());
             inner.offers.truncate(30);
         }
@@ -779,6 +796,19 @@ impl Engine {
         self.log("info", format!("Botun açtığı {removed} ilan kaldırıldı."));
         (self.notify)(Notice::ListingsChanged);
     }
+}
+
+/// A missing or unreadable state file means a fresh start.
+fn load_store(dir: &Path) -> Store {
+    std::fs::read(dir.join(STATE_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// The settings saved by the app, for tools that run without an engine.
+pub fn load_saved_config(dir: &Path) -> Config {
+    load_store(dir).config.sanitized()
 }
 
 /// `None` when another copy of the app already runs.
@@ -867,7 +897,8 @@ fn judge_offer(from: &str, item: &str, price: u32, asking: Option<u32>, now: Dat
         Some(ask) => (false, format!("Düşük, {ask}p iste."), format!("/w {from} Hi! I can do {ask}p.")),
         None => (false, "Bu eşya satış planımda yok, kararı sen ver.".to_string(), format!("/w {from} Hi! Sorry, not for sale right now.")),
     };
-    Offer { at: now, from: from.into(), item: item.into(), price, accept, verdict, reply }
+    // The id is given when the offer joins the list.
+    Offer { id: 0, at: now, from: from.into(), item: item.into(), price, accept, verdict, reply }
 }
 
 #[cfg(test)]

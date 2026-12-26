@@ -173,17 +173,17 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
         <section className="rounded-8 border border-border bg-surface p-3">
           <h2 className="mb-2 text-13 font-semibold">Alıcılar</h2>
           <ul className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
-            {state.offers.map((o, i) => (
-              <li key={`${o.at}${o.from}`} className="flex flex-wrap items-center gap-2 text-12">
+            {state.offers.map(o => (
+              <li key={o.id} className="flex flex-wrap items-center gap-2 text-12">
                 <span className="text-muted">{time(o.at)}</span>
                 <span className="font-semibold">{o.from}</span>
                 <span>{o.item}, {o.price}p</span>
                 <span className={`flex-1 ${o.accept ? "text-success" : "text-warning"}`}>{o.verdict}</span>
                 <button className={BTN} onClick={() => navigator.clipboard.writeText(o.reply).then(() => {
-                  setCopied(i);
+                  setCopied(o.id);
                   setTimeout(() => setCopied(null), 1500);
-                })}>{copied === i ? "Kopyalandı" : "Cevabı kopyala"}</button>
-                <button className={BTN} onClick={() => run("seller_dismiss_offer", { index: i })}>Kapat</button>
+                })}>{copied === o.id ? "Kopyalandı" : "Cevabı kopyala"}</button>
+                <button className={BTN} onClick={() => run("seller_dismiss_offer", { id: o.id })}>Kapat</button>
               </li>
             ))}
           </ul>
