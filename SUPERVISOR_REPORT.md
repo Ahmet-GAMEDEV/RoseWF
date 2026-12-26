@@ -634,6 +634,29 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`77` modül, `430.30 kB` JS / `129.09 kB` gzip)
 
+---
+
+### [Product Director P4 · Öncelik #2] Mod Yükseltme (Endo ROI), Arcane R0↔Max Arbitrajı & 10 Loid Vosfor Paketi EV (`⚡ Endo & Vosfor`)
+- **Durum:** Tamamlandı
+- **Commit:** `feat(intel): add Mod Endo ROI, Arcane R0-to-Max arbitrage and 10 Loid Vosfor Pack EV` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Endo & Vosfor Matematik + 10 Loid Koleksiyonu (`src-tauri/src/seller/endo_vosfor_data.rs`, `source.rs`, `mod.rs`):**
+     - `source.rs`: `GameItem.rarity` alanı `lenient` deserialization ile eklendi.
+     - `endo_vosfor_data.rs`: R0→R10 kesin Endo/Kredi/eritme maliyetleri (`10.230` / `20.460` / `30.690` / `40.920`), Arcane kopya sayısı (`(r+1)(r+2)/2`, R5=21, R3=10), 10 Loid koleksiyonu (`Eidolon`, `Ostron`, `Solaris`, `Necralisk`, `Steel`, `Zariman`, `Duviri`, `Cavia`, `1999 (Hex)`, `Lua (Conjunction)`) ve geometrik geri dönüşüm serili `calc_pack_ev` (`E / (1 - f)`, tavan `0.90`).
+  2. **Rust Analitik Motoru (`src-tauri/src/seller/intel.rs`):**
+     - `ItemAgg` sıfır ek HTTP isteğiyle hem R0 hem `top_rank` satışlarını toplar.
+     - `mod_flips` (Plat / 1k Endo), `arcane_arbitrage` (`craftMax` vs `buyMax` vs `fair`) ve `arcane_packs` (10 Loid paketi Plat / 1k Vosfor) üretildi; JSON ↔ `types.ts` sözleşme testi genişletildi.
+  3. **10. Şablon — "⚡ Endo & Vosfor" (`src/intel/endoVosfor.tsx`, `templates.tsx`, `types.ts`, `helpers.ts`, `helpers.test.ts`, `MarketIntelView.tsx`):**
+     - 3 alt görünüm: Mod Endo ROI, Arcane R0↔Max Arbitrajı ve interaktif trash-eritme eşiği slider'lı 10 Loid Vosfor Paketi EV tablosu + açılır ödül kırılımı.
+- **Claude Kota Notu (`2026-12-26T21:55Z`):**
+  - Claude Code Pro 5 saatlik kullanım kotası `p4-endo-vosfor-complete` görevinin son aşamasında doldu (`resets 01:20 UTC`). Claude tüm P4 kodunu ve testlerini eksiksiz tamamladığı için Supervisor bağımsız olarak doğrulayıp push'ladı; sonraki görevler (`P11`–`P15`) `AGENTS.md` §4 gereği doğrudan **Antigravity (Supervisor)** tarafından tamamlanacaktır.
+- **Doğrulama çıktıları:**
+  - `cargo test` → **319 passed, 0 failed** (+10 yeni Rust testi)
+  - `npm test` → **119 passed, 0 failed** (+8 yeni frontend testi; **toplam 438 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`78` modül, `451.78 kB` JS / `133.86 kB` gzip)
+
+
 
 
 

@@ -67,6 +67,9 @@ pub struct GameItem {
     pub ducats: Option<u32>,
     #[serde(default, deserialize_with = "or_default")]
     pub masterable: bool,
+    /// "Common", "Uncommon", "Rare" or "Legendary", for mods and arcanes.
+    #[serde(default, deserialize_with = "lenient")]
+    pub rarity: Option<String>,
 }
 
 /// The item list keyed by unique name. The name is stored once, as the key, and
@@ -86,6 +89,8 @@ impl<'de> Deserialize<'de> for ItemMap {
             ducats: Option<u32>,
             #[serde(default, deserialize_with = "or_default")]
             masterable: bool,
+            #[serde(default, deserialize_with = "lenient")]
+            rarity: Option<String>,
         }
         struct Items;
         impl<'de> serde::de::Visitor<'de> for Items {
@@ -98,7 +103,13 @@ impl<'de> Deserialize<'de> for ItemMap {
             fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<ItemMap, A::Error> {
                 let mut map = HashMap::new();
                 while let Some(e) = seq.next_element::<Entry>()? {
-                    let item = GameItem { name: e.name, category: e.category, ducats: e.ducats, masterable: e.masterable };
+                    let item = GameItem {
+                        name: e.name,
+                        category: e.category,
+                        ducats: e.ducats,
+                        masterable: e.masterable,
+                        rarity: e.rarity,
+                    };
                     map.insert(e.unique_name, item);
                 }
                 map.shrink_to_fit();
@@ -398,14 +409,17 @@ mod tests {
         write(
             STATIC_FILES[0],
             r#"[{"unique_name":"/L/a","name":"Old","category":null},
-                {"unique_name":"/L/a","name":"New","ducats":15,"masterable":true,"extra":[1]}]"#,
+                {"unique_name":"/L/a","name":"New","ducats":15,"masterable":true,"rarity":"Rare","extra":[1]},
+                {"unique_name":"/L/odd","rarity":5}, {"unique_name":"/L/none","rarity":null}, {"unique_name":"/L/old"}]"#,
         );
         let part = r#"{"unique_name":"/L/p","components":[]}"#;
         let five = [part; 5].join(",");
         write(STATIC_FILES[1], &format!(r#"{{"/L/a":[{{"unique_name":"/L/b","components":[{five}]}}]}}"#));
         let game = GameData::load(&dir).unwrap();
         let item = &game.items["/L/a"];
-        assert_eq!((game.items.len(), item.name.as_str(), item.ducats, item.masterable), (1, "New", Some(15), true));
+        assert_eq!((game.items.len(), item.name.as_str(), item.ducats, item.masterable), (4, "New", Some(15), true));
+        assert_eq!(item.rarity.as_deref(), Some("Rare"));
+        assert!(["/L/odd", "/L/none", "/L/old"].iter().all(|u| game.items[*u].rarity.is_none()));
         let top = &game.recipes["/L/a"];
         assert_eq!((top.capacity(), top[0].components.len(), top[0].components.capacity()), (1, 5, 5));
 

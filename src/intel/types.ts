@@ -282,6 +282,88 @@ export type SyndicateOfferRow = {
   liquidity: LiquidityTier;
 };
 
+export type ModRarity = "Common" | "Uncommon" | "Rare" | "Legendary";
+
+/**
+ * A mod bought unranked, raised to its highest rank with Endo and sold.
+ * The `r10` fields are of `max_rank`, which is 10 for most.
+ */
+export type ModFlipRow = {
+  name: string;
+  slug: string;
+  rarity: ModRarity;
+  max_rank: number;
+  /** Trading it costs 1,000,000 credits (Primed, Archon and the like). */
+  high_credit_tax: boolean;
+  r0_price: number;
+  r10_price: number;
+  r0_volume: number;
+  r10_volume: number;
+  r10_daily_vol: number;
+  endo_cost: number;
+  credit_cost: number;
+  dissolve_endo: number;
+  flip_profit: number;
+  /** The profit over the price of the unranked mod. */
+  roi_pct: number;
+  plat_per_1k_endo: number;
+  endo_per_plat: number;
+  liquidity: LiquidityTier;
+  value_score: number;
+};
+
+/** "partial": only one of the two ranks has a price. */
+export type ArcaneVerdict = "mergeSell" | "sellR0" | "fair" | "partial";
+
+export type ArcaneArbitrageRow = {
+  name: string;
+  slug: string;
+  max_rank: number;
+  copies_to_max: number;
+  r0_price: number | null;
+  max_price: number | null;
+  r0_volume: number;
+  max_volume: number;
+  r0_daily_vol: number;
+  max_daily_vol: number;
+  r0_total_cost: number | null;
+  max_unit_equiv: number | null;
+  /** `max_price - r0_total_cost`: above 0 favours merging, below 0 selling the copies. */
+  diff: number | null;
+  margin_pct: number | null;
+  verdict: ArcaneVerdict;
+  base_vosfor: number | null;
+  max_vosfor: number | null;
+  vosfor_per_plat: number | null;
+};
+
+export type ArcanePackItem = {
+  name: string;
+  slug: string;
+  tier: ModRarity;
+  /** Percent, for each of the three draws of a pack. */
+  drop_chance_pct: number;
+  unit_price: number;
+  daily_volume: number;
+  base_vosfor: number;
+  copies_to_max: number;
+};
+
+/** One of Loid's collections: 200 Vosfor for three arcanes. */
+export type ArcanePackRow = {
+  key: string;
+  name: string;
+  arcane_count: number;
+  priced_count: number;
+  legendary_chance_pct: number;
+  /** The four below are for the backend's default threshold; the view uses `calcPackEv`. */
+  direct_ev: number;
+  recycle_fraction: number;
+  total_ev: number;
+  plat_per_1k_vosfor: number;
+  items: ArcanePackItem[];
+};
+
 export type MarketIntelReport = {
   window_days: number;
   sampled_days: number;
@@ -302,6 +384,9 @@ export type MarketIntelReport = {
   baro: BaroReport | null;
   ducanator: DucanatorRow[];
   syndicate_offers: SyndicateOfferRow[];
+  mod_flips: ModFlipRow[];
+  arcane_arbitrage: ArcaneArbitrageRow[];
+  arcane_packs: ArcanePackRow[];
   notes: string[];
 };
 

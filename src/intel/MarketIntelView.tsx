@@ -4,14 +4,15 @@ import { Empty, Panel } from "../seller/cards";
 import type { InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
 import { BaroSyndicate } from "./baroSyndicate";
+import { EndoVosfor } from "./endoVosfor";
 import { buildDonutSlices, CATEGORY_COLORS, formatCompact, formatPlat, type Metric } from "./helpers";
 import { RelicAdvisor } from "./relicAdvisor";
 import { SetArbitrage } from "./setArbitrage";
 import { StockpileAdvisor } from "./stockpileAdvisor";
-import { Leaders, ModFarms, MyRivens, PrimeFarms, RivenMarket } from "./templates";
+import { Leaders, ModFarms, MyRivens, PrimeFarms, RivenMarket, Segments } from "./templates";
 import type { CategoryShare, IntelCategory, MarketIntelReport } from "./types";
 
-type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics" | "sets" | "stockpile" | "baro";
+type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics" | "sets" | "stockpile" | "baro" | "endo";
 type WindowDays = 7 | 30;
 
 const TEMPLATES: [Template, string][] = [
@@ -24,23 +25,8 @@ const TEMPLATES: [Template, string][] = [
   ["sets", "⚖️ Set vs Parça"],
   ["stockpile", "📈 Stokla & Grafikler"],
   ["baro", "🏛️ Sendika & Baro"],
+  ["endo", "⚡ Endo & Vosfor"],
 ];
-
-function Segments<T extends string | number>({ value, onChange, label, options }: {
-  value: T; onChange: (v: T) => void; label: string; options: [T, string][];
-}) {
-  return (
-    <div role="group" aria-label={label} className="flex overflow-hidden rounded-6 border border-border">
-      {options.map(([id, name]) => (
-        <button key={id} onClick={() => onChange(id)} aria-pressed={value === id}
-          className={`cursor-pointer px-2.5 py-1 text-12 font-semibold transition-colors ${value === id
-            ? "bg-orokin/18 text-orokin-bright" : "text-muted hover:text-foreground"}`}>
-          {name}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 function Shares({ shares, metric }: { shares: CategoryShare[]; metric: Metric }) {
   const [hovered, setHovered] = useState<IntelCategory | null>(null);
@@ -181,6 +167,7 @@ function MarketIntelView({ onInspect }: { onInspect: (item: InspectedItem) => vo
           {template === "sets" && <SetArbitrage report={report} onInspect={onInspect} />}
           {template === "stockpile" && <StockpileAdvisor report={report} onInspect={onInspect} />}
           {template === "baro" && <BaroSyndicate report={report} onInspect={onInspect} />}
+          {template === "endo" && <EndoVosfor report={report} onInspect={onInspect} />}
         </>
       )}
     </div>

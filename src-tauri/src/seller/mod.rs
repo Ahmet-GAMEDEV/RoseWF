@@ -10,11 +10,13 @@
 //! * `engine`    the loop that ties them together and is the only writer
 //! * `intel`     market research, farm guide and riven prices (read-only)
 //! * `syndicate_data` what syndicates sell for standing, a fixed table
+//! * `endo_vosfor_data` Endo and Vosfor costs, Loid's arcane collections
 
 pub mod buyer;
 pub mod catalog;
 #[cfg(test)]
 mod contracts_tests;
+mod endo_vosfor_data;
 pub mod engine;
 pub mod intel;
 pub mod market;

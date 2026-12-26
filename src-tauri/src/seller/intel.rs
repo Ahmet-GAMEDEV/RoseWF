@@ -15,6 +15,9 @@ use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::catalog::{lenient, Catalog, MarketItem};
+use super::endo_vosfor_data::{
+    calc_pack_ev, copies_needed, credit_cost, dissolve_endo, drop_chances, endo_cost, pack_rarity, vosfor_value, Drop, Rarity, PACKS,
+};
 use super::market::load_market_items;
 use super::planner::prime_recipes;
 use super::source::{load_inventory, load_owned_rivens, Component, GameData, GameItem, OwnedItem, OwnedRiven, RivenStatEntry};
@@ -73,6 +76,13 @@ const BARO_MIN_PROFIT: f64 = 5.0;
 /// Of the ducats' value: this much above is a profit, this much below still fair.
 const BARO_MARGIN: f64 = 0.10;
 
+// What is worth ranking up, see `build_mod_flips` and `build_arcane_arbitrage`.
+const MIN_FLIP_RANK: u32 = 5;
+const MIN_ARCANE_RANK: u32 = 3;
+// Below these an arcane from a pack is dissolved. The view starts with the same.
+const PACK_MIN_PRICE: f64 = 10.0;
+const PACK_MIN_DAILY: f64 = 1.0;
+
 const CATEGORIES: [(&str, &str); 7] = [
     ("arcane", "Arcane"),
     ("primeSet", "Prime Set"),
@@ -114,6 +124,12 @@ pub struct MarketIntelReport {
     pub ducanator: Vec<DucanatorRow>,
     /// Every priced item syndicates sell, most expensive first.
     pub syndicate_offers: Vec<SyndicateOfferRow>,
+    /// Every mod priced at both ranks, most platinum per Endo first.
+    pub mod_flips: Vec<ModFlipRow>,
+    /// Every arcane with a price, the most profitable merge first.
+    pub arcane_arbitrage: Vec<ArcaneArbitrageRow>,
+    /// Loid's collections, most platinum per Vosfor first.
+    pub arcane_packs: Vec<ArcanePackRow>,
     /// What is missing or out of date, for the user.
     pub notes: Vec<String>,
 }
@@ -441,10 +457,108 @@ pub struct SyndicateOfferRow {
     pub liquidity: &'static str,
 }
 
+/// A mod bought unranked, raised to its highest rank with Endo and sold. The
+/// `r10` fields are of `max_rank`, which is 10 for most.
+#[derive(Clone, Debug, Serialize)]
+pub struct ModFlipRow {
+    pub name: String,
+    pub slug: String,
+    pub rarity: Rarity,
+    pub max_rank: u32,
+    /// Trading it costs a million credits.
+    pub high_credit_tax: bool,
+    pub r0_price: f64,
+    pub r10_price: f64,
+    pub r0_volume: f64,
+    pub r10_volume: f64,
+    pub r10_daily_vol: f64,
+    pub endo_cost: u32,
+    pub credit_cost: u64,
+    /// Endo from dissolving the ranked copy.
+    pub dissolve_endo: f64,
+    pub flip_profit: f64,
+    /// The profit over the price of the unranked mod.
+    pub roi_pct: f64,
+    pub plat_per_1k_endo: f64,
+    /// For the ranked copy, bought to be dissolved.
+    pub endo_per_plat: f64,
+    /// "high", "medium" or "low", of the ranked copy.
+    pub liquidity: &'static str,
+    pub value_score: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ArcaneVerdict {
+    MergeSell,
+    SellR0,
+    Fair,
+    /// Only one of the two ranks has a price.
+    Partial,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ArcaneArbitrageRow {
+    pub name: String,
+    pub slug: String,
+    pub max_rank: u32,
+    pub copies_to_max: u32,
+    pub r0_price: Option<f64>,
+    pub max_price: Option<f64>,
+    pub r0_volume: f64,
+    pub max_volume: f64,
+    pub r0_daily_vol: f64,
+    pub max_daily_vol: f64,
+    pub r0_total_cost: Option<f64>,
+    pub max_unit_equiv: Option<f64>,
+    /// `max_price - r0_total_cost`: above 0 favours merging, below 0 selling the copies.
+    pub diff: Option<f64>,
+    /// The gap over the price of the cheaper side.
+    pub margin_pct: Option<f64>,
+    pub verdict: ArcaneVerdict,
+    /// `None` when the rarity is not known.
+    pub base_vosfor: Option<u32>,
+    pub max_vosfor: Option<u32>,
+    /// For unranked copies, bought to be dissolved.
+    pub vosfor_per_plat: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ArcanePackItem {
+    pub name: String,
+    pub slug: String,
+    pub tier: Rarity,
+    /// Percent, for each of the three draws of a pack.
+    pub drop_chance_pct: f64,
+    /// Unranked; 0 when it never sold.
+    pub unit_price: f64,
+    pub daily_volume: f64,
+    pub base_vosfor: u32,
+    pub copies_to_max: u32,
+}
+
+/// One of Loid's collections: 200 Vosfor for three arcanes.
+#[derive(Clone, Debug, Serialize)]
+pub struct ArcanePackRow {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub arcane_count: usize,
+    pub priced_count: usize,
+    pub legendary_chance_pct: f64,
+    /// These four are for `PACK_MIN_PRICE` and `PACK_MIN_DAILY`.
+    pub direct_ev: f64,
+    pub recycle_fraction: f64,
+    pub total_ev: f64,
+    pub plat_per_1k_vosfor: f64,
+    /// Most valuable first.
+    pub items: Vec<ArcanePackItem>,
+}
+
 // ─── Price aggregation ────────────────────────────────────────────────────────
 
 /// Sums over the closed sales of one item. The `base` pair counts only the
-/// unranked, intact form, which is what a farmed drop sells as.
+/// unranked, intact form, which is what a farmed drop sells as; the `top` pair
+/// only the highest rank that sold.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ItemAgg {
     pub volume: f64,
@@ -454,10 +568,20 @@ pub struct ItemAgg {
     /// Sealed radiant relics.
     radiant_volume: f64,
     radiant_turnover: f64,
+    /// Above 0; `None` while no ranked copy sold.
+    top_rank: Option<u32>,
+    top_volume: f64,
+    top_turnover: f64,
 }
 
 impl ItemAgg {
     fn add(&mut self, other: ItemAgg) {
+        if other.top_rank > self.top_rank {
+            (self.top_rank, self.top_volume, self.top_turnover) = (other.top_rank, other.top_volume, other.top_turnover);
+        } else if other.top_rank == self.top_rank {
+            self.top_volume += other.top_volume;
+            self.top_turnover += other.top_turnover;
+        }
         self.volume += other.volume;
         self.turnover += other.turnover;
         self.base_volume += other.base_volume;
@@ -474,6 +598,11 @@ impl ItemAgg {
     /// Price of a radiant relic, if one sold.
     pub fn radiant_price(&self) -> Option<f64> {
         (self.radiant_volume > 0.0).then(|| self.radiant_turnover / self.radiant_volume)
+    }
+
+    /// Price and volume at `rank`, if that is the highest rank and it sold.
+    fn at_top_rank(&self, rank: u32) -> Option<(f64, f64)> {
+        (self.top_rank == Some(rank) && self.top_volume > 0.0).then(|| (self.top_turnover / self.top_volume, self.top_volume))
     }
 
     /// Volume-weighted median price, of the base form if it sold at all.
@@ -538,6 +667,7 @@ impl<'de> Deserialize<'de> for Summed {
                     }
                     let base = r.mod_rank.unwrap_or(0) == 0 && r.subtype.as_deref().is_none_or(|s| s == "intact");
                     let radiant = r.subtype.as_deref() == Some("radiant");
+                    let top_rank = r.mod_rank.and_then(|rank| u32::try_from(rank).ok()).filter(|rank| *rank > 0);
                     sum.add(ItemAgg {
                         volume,
                         turnover: volume * median,
@@ -545,6 +675,9 @@ impl<'de> Deserialize<'de> for Summed {
                         base_turnover: if base { volume * median } else { 0.0 },
                         radiant_volume: if radiant { volume } else { 0.0 },
                         radiant_turnover: if radiant { volume * median } else { 0.0 },
+                        top_rank,
+                        top_volume: if top_rank.is_some() { volume } else { 0.0 },
+                        top_turnover: if top_rank.is_some() { volume * median } else { 0.0 },
                     });
                 }
                 Ok(Summed(sum))
@@ -1308,6 +1441,12 @@ fn liquidity(daily: f64) -> &'static str {
     }
 }
 
+/// The gap between a whole and its parts over the price of the cheaper side,
+/// which is the one bought.
+fn gap_margin_pct(whole: f64, parts: f64) -> f64 {
+    percent((whole - parts).abs(), whole.min(parts))
+}
+
 /// Prices one set. `None` when it has fewer than two parts or anything in it has
 /// no price: a missing price would show up as profit.
 fn set_row(
@@ -1345,13 +1484,7 @@ fn set_row(
     let set_price = set.median;
     let parts_sum: f64 = parts.iter().map(|p| p.total_price).sum();
     let diff = set_price - parts_sum;
-    let margin_pct = if diff > 0.0 {
-        percent(diff, parts_sum)
-    } else if diff < 0.0 {
-        percent(-diff, set_price)
-    } else {
-        0.0
-    };
+    let margin_pct = gap_margin_pct(set_price, parts_sum);
     let total_part_copies: u32 = parts.iter().map(|p| p.qty).sum();
     let owned_copies: u32 = parts.iter().map(|p| p.owned.min(p.qty)).sum();
     let missing_cost: f64 = parts.iter().map(|p| f64::from(p.qty - p.owned.min(p.qty)) * p.unit_price).sum();
@@ -1922,6 +2055,184 @@ fn baro_report(
     }
 }
 
+// ─── Endo and Vosfor ──────────────────────────────────────────────────────────
+
+/// The rarity FrameForge's item list has for a mod or an arcane.
+fn game_rarity(input: &Inputs, item: &MarketItem) -> Option<Rarity> {
+    input.game_items.get(&item.game_ref)?.rarity.as_deref().and_then(Rarity::parse)
+}
+
+fn arcane_rarity(input: &Inputs, item: &MarketItem) -> Option<Rarity> {
+    game_rarity(input, item).or_else(|| pack_rarity(&item.slug))
+}
+
+/// What buying each mod unranked and selling it at its highest rank brings in.
+fn build_mod_flips(input: &Inputs, scale: f64) -> Vec<ModFlipRow> {
+    let days = f64::from(input.sampled_days.max(1));
+    let mut rows: Vec<ModFlipRow> = input
+        .aggregates
+        .iter()
+        .filter_map(|(name, sum)| {
+            let item = input.catalog.by_name(name)?;
+            // What has subtypes is a riven.
+            if !item.has_tag("mod") || item.has_tag("arcane_enhancement") || item.has_subtypes {
+                return None;
+            }
+            let max_rank = item.max_rank.filter(|r| *r >= MIN_FLIP_RANK)?;
+            let r0_price = sum.base_price()?;
+            let (r10_price, r10_sold) = sum.at_top_rank(max_rank)?;
+            let rarity = game_rarity(input, item).unwrap_or_else(|| Rarity::of_unknown_mod(&item.slug));
+            let endo = endo_cost(rarity, max_rank);
+            let dissolve_endo = dissolve_endo(rarity, max_rank);
+            let flip_profit = r10_price - r0_price;
+            let plat_per_1k_endo = flip_profit * 1000.0 / f64::from(endo);
+            let r10_daily_vol = r10_sold / days;
+            Some(ModFlipRow {
+                name: item.name.clone(),
+                slug: item.slug.clone(),
+                rarity,
+                max_rank,
+                high_credit_tax: rarity == Rarity::Legendary,
+                r0_price,
+                r10_price,
+                r0_volume: sum.base_volume * scale,
+                r10_volume: r10_sold * scale,
+                r10_daily_vol,
+                endo_cost: endo,
+                credit_cost: credit_cost(endo),
+                dissolve_endo,
+                flip_profit,
+                roi_pct: percent(flip_profit, r0_price),
+                plat_per_1k_endo,
+                endo_per_plat: dissolve_endo / r10_price,
+                liquidity: liquidity(r10_daily_vol),
+                value_score: plat_per_1k_endo * r10_daily_vol.sqrt(),
+            })
+        })
+        .collect();
+    rows.sort_by(|a, b| b.plat_per_1k_endo.total_cmp(&a.plat_per_1k_endo).then_with(|| a.name.cmp(&b.name)));
+    rows
+}
+
+/// Each arcane at its highest rank against the unranked copies that make one.
+fn build_arcane_arbitrage(input: &Inputs, scale: f64) -> Vec<ArcaneArbitrageRow> {
+    let days = f64::from(input.sampled_days.max(1));
+    let mut rows: Vec<ArcaneArbitrageRow> = input
+        .aggregates
+        .iter()
+        .filter_map(|(name, sum)| {
+            let item = input.catalog.by_name(name).filter(|i| i.has_tag("arcane_enhancement"))?;
+            let max_rank = item.max_rank.filter(|r| *r >= MIN_ARCANE_RANK)?;
+            let r0_price = sum.base_price();
+            let (max_price, max_sold) = sum.at_top_rank(max_rank).unzip();
+            if r0_price.is_none() && max_price.is_none() {
+                return None;
+            }
+            let max_sold = max_sold.unwrap_or(0.0);
+            let copies = copies_needed(max_rank);
+            let r0_total_cost = r0_price.map(|p| p * f64::from(copies));
+            let both = max_price.zip(r0_total_cost);
+            let diff = both.map(|(max, parts)| max - parts);
+            let margin_pct = both.map(|(max, parts)| gap_margin_pct(max, parts));
+            let verdict = match diff.zip(margin_pct) {
+                None => ArcaneVerdict::Partial,
+                Some((_, margin)) if margin < SET_MIN_MARGIN_PCT => ArcaneVerdict::Fair,
+                Some((diff, _)) if diff >= SET_MIN_DIFF => ArcaneVerdict::MergeSell,
+                Some((diff, _)) if diff <= -SET_MIN_DIFF => ArcaneVerdict::SellR0,
+                Some(_) => ArcaneVerdict::Fair,
+            };
+            let base_vosfor = arcane_rarity(input, item).map(vosfor_value);
+            Some(ArcaneArbitrageRow {
+                name: item.name.clone(),
+                slug: item.slug.clone(),
+                max_rank,
+                copies_to_max: copies,
+                r0_price,
+                max_price,
+                r0_volume: sum.base_volume * scale,
+                max_volume: max_sold * scale,
+                r0_daily_vol: sum.base_volume / days,
+                max_daily_vol: max_sold / days,
+                r0_total_cost,
+                max_unit_equiv: max_price.map(|p| p / f64::from(copies)),
+                diff,
+                margin_pct,
+                verdict,
+                base_vosfor,
+                max_vosfor: base_vosfor.map(|v| v * copies),
+                vosfor_per_plat: base_vosfor.zip(r0_price).map(|(v, price)| f64::from(v) / price),
+            })
+        })
+        .collect();
+    // Those without both prices last.
+    let key = |r: &ArcaneArbitrageRow| r.diff.unwrap_or(f64::NEG_INFINITY);
+    rows.sort_by(|a, b| key(b).total_cmp(&key(a)).then_with(|| a.name.cmp(&b.name)));
+    rows
+}
+
+/// What 200 Vosfor bring in from each of Loid's collections.
+fn build_arcane_packs(input: &Inputs, sales: &HashMap<&str, Sales>) -> Vec<ArcanePackRow> {
+    let by_slug: HashMap<&str, &MarketItem> = input.catalog.items().iter().map(|i| (i.slug.as_str(), i)).collect();
+    let mut rows: Vec<ArcanePackRow> = PACKS
+        .iter()
+        .map(|pack| {
+            let rarities: Vec<Rarity> = pack
+                .arcanes
+                .iter()
+                .map(|(slug, listed)| by_slug.get(slug).and_then(|i| game_rarity(input, i)).unwrap_or(*listed))
+                .collect();
+            let mut items: Vec<ArcanePackItem> = pack
+                .arcanes
+                .iter()
+                .zip(rarities.iter().zip(drop_chances(&rarities)))
+                .map(|((slug, _), (rarity, chance))| {
+                    let item = by_slug.get(slug);
+                    let sold = sales.get(slug);
+                    ArcanePackItem {
+                        name: item.map_or_else(|| title_case(&slug.replace('_', " ")), |i| i.name.clone()),
+                        slug: slug.to_string(),
+                        tier: *rarity,
+                        drop_chance_pct: chance * 100.0,
+                        unit_price: sold.map_or(0.0, |s| s.price),
+                        daily_volume: sold.map_or(0.0, |s| s.daily),
+                        base_vosfor: vosfor_value(*rarity),
+                        copies_to_max: copies_needed(item.and_then(|i| i.max_rank).unwrap_or(5)),
+                    }
+                })
+                .collect();
+            items.sort_by(|a, b| b.unit_price.total_cmp(&a.unit_price).then_with(|| a.name.cmp(&b.name)));
+            let drops: Vec<Drop> = items
+                .iter()
+                .map(|i| Drop {
+                    chance: i.drop_chance_pct / 100.0,
+                    price: i.unit_price,
+                    daily_volume: i.daily_volume,
+                    vosfor: f64::from(i.base_vosfor),
+                })
+                .collect();
+            let ev = calc_pack_ev(&drops, PACK_MIN_PRICE, PACK_MIN_DAILY);
+            ArcanePackRow {
+                key: pack.key,
+                name: pack.name,
+                arcane_count: items.len(),
+                priced_count: items.iter().filter(|i| i.unit_price > 0.0).count(),
+                // From 0.0: an empty float sum is -0.0.
+                legendary_chance_pct: items
+                    .iter()
+                    .filter(|i| i.tier == Rarity::Legendary)
+                    .fold(0.0, |sum, i| sum + i.drop_chance_pct),
+                direct_ev: ev.direct_ev,
+                recycle_fraction: ev.recycle_fraction,
+                total_ev: ev.total_ev,
+                plat_per_1k_vosfor: ev.plat_per_1k_vosfor,
+                items,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| b.plat_per_1k_vosfor.total_cmp(&a.plat_per_1k_vosfor).then_with(|| a.name.cmp(b.name)));
+    rows
+}
+
 // ─── Rivens ───────────────────────────────────────────────────────────────────
 
 /// One line of DE's weekly riven trade statistics.
@@ -2192,6 +2503,9 @@ pub fn build_report(mut input: Inputs) -> MarketIntelReport {
     let ducanator = ducanator(&input.catalog, &sales, &input.owned_parts);
     let syndicate_offers = syndicate_offers(&input.catalog, &sales);
     let baro = input.baro.as_ref().map(|t| baro_report(t, Utc::now(), &input.catalog, &sales, &ducanator));
+    let mod_flips = build_mod_flips(&input, scale);
+    let arcane_arbitrage = build_arcane_arbitrage(&input, scale);
+    let arcane_packs = build_arcane_packs(&input, &sales);
     let my_rivens = value_rivens(std::mem::take(&mut input.owned_rivens), &input.game_items, &riven_market, &veiled_rivens);
     let relic_advisor = relic_advisor(&input.drops, &all, &input.aggregates, scale, &input.catalog, &input.owned_relics);
     MarketIntelReport {
@@ -2214,6 +2528,9 @@ pub fn build_report(mut input: Inputs) -> MarketIntelReport {
         baro,
         ducanator,
         syndicate_offers,
+        mod_flips,
+        arcane_arbitrage,
+        arcane_packs,
         notes: input.notes,
     }
 }
@@ -3447,6 +3764,127 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    fn at_rank(median: f64, volume: f64, rank: u32) -> serde_json::Value {
+        json!({ "order_type": "closed", "median": median, "volume": volume, "mod_rank": rank })
+    }
+
+    /// Seven sampled days, for a window of fourteen.
+    fn endo_inputs() -> Inputs {
+        let ranked = |slug: &str, name: &str, tag: &str, rank| MarketItem {
+            max_rank: Some(rank),
+            game_ref: format!("/L/{slug}"),
+            ..item(slug, name, &["mod", tag])
+        };
+        let arcane = "arcane_enhancement";
+        let rarity = |slug: &str, rarity: &str| {
+            (format!("/L/{slug}"), GameItem { rarity: Some(rarity.into()), ..Default::default() })
+        };
+        Inputs {
+            window_days: 14,
+            sampled_days: 7,
+            catalog: Catalog::from_items(vec![
+                ranked("primed_flow", "Primed Flow", "", 10),
+                ranked("serration", "Serration", "", 10),
+                ranked("ice_storm", "Ice Storm", "", 5),
+                ranked("small_mod", "Small Mod", "", 3),
+                ranked("half_sold", "Half Sold", "", 10),
+                ranked("arcane_energize", "Arcane Energize", arcane, 5),
+                ranked("arcane_ice", "Arcane Ice", arcane, 5),
+                ranked("magus_lockdown", "Magus Lockdown", arcane, 3),
+                ranked("arcane_unheard", "Arcane Unheard", arcane, 5),
+            ]),
+            game_items: HashMap::from([rarity("serration", "UNCOMMON"), rarity("arcane_ice", "Rare")]),
+            aggregates: day(json!({
+                "Primed Flow": [at_rank(50.0, 14.0, 0), at_rank(150.0, 70.0, 10)],
+                "Serration": [at_rank(5.0, 7.0, 0), at_rank(25.46, 7.0, 10)],
+                "Ice Storm": [at_rank(10.0, 7.0, 0), at_rank(19.3, 7.0, 5)],
+                "Small Mod": [at_rank(1.0, 7.0, 0), at_rank(90.0, 7.0, 3)],
+                // Sold at rank 8, but never at 10.
+                "Half Sold": [at_rank(1.0, 7.0, 0), at_rank(90.0, 7.0, 8)],
+                "Arcane Energize": [at_rank(20.0, 70.0, 0), at_rank(500.0, 14.0, 5)],
+                "Arcane Ice": [at_rank(4.0, 7.0, 0), at_rank(42.0, 7.0, 5)],
+                "Magus Lockdown": [at_rank(5.0, 7.0, 0), at_rank(52.0, 7.0, 3)],
+                "Arcane Unheard": [at_rank(80.0, 7.0, 5)],
+            })),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_the_highest_rank_that_sold_is_summed_as_top() {
+        let mut total = day(json!({ "A": [at_rank(30.0, 1.0, 5), at_rank(100.0, 1.0, 10), at_rank(4.0, 2.0, 0)] }));
+        merge(&mut total, day(json!({ "A": [at_rank(200.0, 3.0, 10)] })));
+        merge(&mut total, day(json!({ "A": [at_rank(50.0, 9.0, 5)] })));
+        assert_eq!((total["A"].at_top_rank(10), total["A"].at_top_rank(5)), (Some((175.0, 4.0)), None));
+        assert_eq!((total["A"].base_price(), total["A"].volume), (Some(4.0), 16.0));
+        assert_eq!(day(json!({ "B": [closed(1.0, 1.0)] }))["B"].at_top_rank(0), None);
+    }
+
+    #[test]
+    fn mod_flips_weigh_the_profit_against_the_endo() {
+        let rows = build_report(endo_inputs()).mod_flips;
+        // Neither a mod of rank 3, nor one without a price at its highest rank, nor arcanes.
+        let got: Vec<(&str, u32, Rarity, u32)> = rows.iter().map(|r| (r.slug.as_str(), r.max_rank, r.rarity, r.endo_cost)).collect();
+        assert_eq!(
+            got,
+            [
+                ("ice_storm", 5, Rarity::Rare, 930),
+                ("primed_flow", 10, Rarity::Legendary, 40_920),
+                ("serration", 10, Rarity::Uncommon, 20_460),
+            ]
+        );
+        assert!((rows[0].plat_per_1k_endo - 10.0).abs() < 1e-9 && (rows[2].plat_per_1k_endo - 1.0).abs() < 1e-9);
+        let flow = &rows[1];
+        assert_eq!((flow.r0_price, flow.r10_price, flow.flip_profit, flow.roi_pct), (50.0, 150.0, 100.0, 200.0));
+        assert_eq!((flow.r0_volume, flow.r10_volume, flow.r10_daily_vol, flow.liquidity), (28.0, 140.0, 10.0, "high"));
+        assert_eq!((flow.credit_cost, flow.dissolve_endo), (1_976_436, 30_710.0));
+        assert!((flow.endo_per_plat - 30_710.0 / 150.0).abs() < 1e-9);
+        assert!(flow.high_credit_tax && !rows[2].high_credit_tax);
+    }
+
+    #[test]
+    fn arcanes_are_weighed_against_the_copies_that_make_them() {
+        let rows = build_report(endo_inputs()).arcane_arbitrage;
+        let got: Vec<(&str, u32, Option<f64>, ArcaneVerdict)> =
+            rows.iter().map(|r| (r.slug.as_str(), r.copies_to_max, r.diff, r.verdict)).collect();
+        assert_eq!(
+            got,
+            [
+                ("arcane_energize", 21, Some(80.0), ArcaneVerdict::MergeSell),
+                ("magus_lockdown", 10, Some(2.0), ArcaneVerdict::Fair),
+                ("arcane_ice", 21, Some(-42.0), ArcaneVerdict::SellR0),
+                ("arcane_unheard", 21, None, ArcaneVerdict::Partial),
+            ]
+        );
+        let energize = &rows[0];
+        assert_eq!((energize.r0_total_cost, energize.max_daily_vol, energize.r0_volume), (Some(420.0), 2.0, 140.0));
+        assert_eq!((energize.base_vosfor, energize.max_vosfor, energize.vosfor_per_plat), (Some(84), Some(1764), Some(4.2)));
+        assert!((energize.margin_pct.unwrap() - 8000.0 / 420.0).abs() < 1e-9);
+        // FrameForge's rarity goes before the table's.
+        assert_eq!((rows[2].margin_pct, rows[2].base_vosfor), (Some(100.0), Some(24)));
+        assert_eq!((rows[3].r0_price, rows[3].base_vosfor, rows[3].vosfor_per_plat), (None, None, None));
+    }
+
+    #[test]
+    fn packs_are_priced_by_their_arcanes() {
+        let rows = build_report(endo_inputs()).arcane_packs;
+        assert_eq!(rows.len(), 10);
+        assert!(rows.windows(2).all(|w| w[0].plat_per_1k_vosfor >= w[1].plat_per_1k_vosfor));
+        for row in &rows {
+            assert!((row.items.iter().map(|i| i.drop_chance_pct).sum::<f64>() - 100.0).abs() < 1e-9, "{}", row.key);
+        }
+        // Energize is the only arcane above both limits; Ice is priced, but dissolved.
+        let eidolon = &rows[0];
+        assert_eq!((eidolon.key, eidolon.priced_count, eidolon.items[0].slug.as_str()), ("eidolon", 2, "arcane_energize"));
+        assert!((eidolon.legendary_chance_pct - 5.0).abs() < 1e-9);
+        assert!((eidolon.direct_ev - 3.0 * 0.05 / 3.0 * 20.0).abs() < 1e-9);
+        assert!((eidolon.total_ev - eidolon.direct_ev / (1.0 - eidolon.recycle_fraction)).abs() < 1e-9);
+        let ice = eidolon.items.iter().find(|i| i.slug == "arcane_ice").unwrap();
+        assert_eq!((ice.tier, ice.unit_price, ice.base_vosfor), (Rarity::Rare, 4.0, 24));
+        assert_eq!(eidolon.items.iter().find(|i| i.slug == "arcane_grace").unwrap().name, "Arcane Grace");
+        assert!(rows[1..].iter().all(|r| r.total_ev == 0.0 && r.recycle_fraction > 0.0));
+    }
+
     /// The field names of `type name = { … }` in the frontend's types.ts.
     fn ts_fields(name: &str) -> Vec<String> {
         let types = include_str!("../../../src/intel/types.ts").replace("\r\n", "\n");
@@ -3468,7 +3906,12 @@ mod tests {
         input.baro = Some(VoidTrader { active: Some(true), activation: None, ..trader() });
         let report = serde_json::to_value(build_report(input)).unwrap();
         let baro = &report["baro"];
+        let endo = serde_json::to_value(build_report(endo_inputs())).unwrap();
         for (name, value) in [
+            ("ModFlipRow", &endo["mod_flips"][0]),
+            ("ArcaneArbitrageRow", &endo["arcane_arbitrage"][0]),
+            ("ArcanePackRow", &endo["arcane_packs"][0]),
+            ("ArcanePackItem", &endo["arcane_packs"][0]["items"][0]),
             ("MarketIntelReport", &report),
             ("BaroReport", baro),
             ("BaroItemRow", &baro["items"][0]),
@@ -3481,6 +3924,9 @@ mod tests {
         }
         assert_eq!(baro["items"][0]["verdict"], "buyProfit");
         assert_eq!(baro["expiry"], "2026-12-27T14:00:00Z");
+        use ArcaneVerdict::{Fair, MergeSell, Partial, SellR0};
+        assert_eq!(json!([MergeSell, SellR0, Fair, Partial]), json!(["mergeSell", "sellR0", "fair", "partial"]));
+        assert_eq!((&endo["mod_flips"][1]["rarity"], &endo["arcane_packs"][0]["items"][0]["tier"]), (&json!("Legendary"), &json!("Legendary")));
         use SyndicateKind::{ArchwingPart, Augment, Special, Weapon, WeaponAugment};
         let kinds = json!([Augment, WeaponAugment, Weapon, ArchwingPart, Special]);
         assert_eq!(kinds, json!(["augment", "weaponAugment", "weapon", "archwingPart", "special"]));

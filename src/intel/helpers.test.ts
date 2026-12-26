@@ -9,10 +9,12 @@ import {
   filterBaroItems, filterDucanator, filterSyndicateOffers, formatCountdown, parseSyndicates, summarizeDucanator,
   summarizeSyndicateOffers, SYNDICATES,
   type DucanatorFilter, type DucanatorSort, type SyndicateFilter, type SyndicateSort,
+  calcPackEv, filterArcaneArbitrage, filterModFlips, summarizeArcanes, summarizeModFlips, summarizeVosforRoi,
+  type ArcaneFilter, type ArcaneSort, type ModFlipFilter, type ModFlipSort,
 } from "./helpers.ts";
 import type {
-  BaroItemRow, CategoryShare, DucanatorRow, LiveRivenAuction, ModFarmRow, PrimeFarmRow, RelicAdvisorRow, RivenMarketRow,
-  SetArbitrageRow, StockpileRow, SyndicateOfferRow,
+  ArcaneArbitrageRow, ArcanePackItem, ArcanePackRow, BaroItemRow, CategoryShare, DucanatorRow, LiveRivenAuction, ModFarmRow,
+  ModFlipRow, PrimeFarmRow, RelicAdvisorRow, RivenMarketRow, SetArbitrageRow, StockpileRow, SyndicateOfferRow,
 } from "./types";
 
 const share = (category: CategoryShare["category"], turnover: number, volume: number): CategoryShare =>
@@ -332,6 +334,164 @@ test("stockpile signals sort five ways without touching the input", () => {
   assert.deepEqual(STOCK.map(r => r.name), before);
   // Equal rows fall back to the name.
   assert.deepEqual(filterStockpileSignals([stock("B", {}), stock("A", {})], ANY_STOCK).map(r => r.name), ["A", "B"]);
+});
+
+const flip = (name: string, over: Partial<ModFlipRow>): ModFlipRow => ({
+  name, slug: name, rarity: "Rare", max_rank: 10, high_credit_tax: false, r0_price: 10, r10_price: 40, r0_volume: 10,
+  r10_volume: 10, r10_daily_vol: 1, endo_cost: 30_690, credit_cost: 1_482_327, dissolve_endo: 0, flip_profit: 30, roi_pct: 300,
+  plat_per_1k_endo: 1, endo_per_plat: 1, liquidity: "medium", value_score: 1, ...over,
+});
+
+const FLIPS = [
+  flip("Primed Flow", { rarity: "Legendary", high_credit_tax: true, liquidity: "high", r10_price: 150, flip_profit: 90, plat_per_1k_endo: 2.2, endo_per_plat: 50, r10_daily_vol: 20, value_score: 9 }),
+  flip("Blind Rage", { r10_price: 60, flip_profit: 50, plat_per_1k_endo: 1.6, endo_per_plat: 300, r10_daily_vol: 4, value_score: 3 }),
+  flip("İnferno Lens", { rarity: "Common", liquidity: "low", r10_price: 70, flip_profit: 65, plat_per_1k_endo: 6, endo_per_plat: 90, r10_daily_vol: 0.1, value_score: 2 }),
+  flip("Vigor", { rarity: "Uncommon", liquidity: "high", r10_price: 20, flip_profit: 15, plat_per_1k_endo: 0.7, endo_per_plat: 200, r10_daily_vol: 9, value_score: 5 }),
+];
+const ANY_FLIP: ModFlipFilter = { query: "", hideHighTax: false, rarity: "all", liquidity: "all", sortBy: "platPer1kEndo" };
+const flipNames = (over: Partial<ModFlipFilter>) => filterModFlips(FLIPS, { ...ANY_FLIP, ...over }).map(r => r.name.split(" ")[0]);
+
+test("mod flips are narrowed by credit tax, rarity, liquidity and text", () => {
+  assert.deepEqual(flipNames({ hideHighTax: true }), ["İnferno", "Blind", "Vigor"]);
+  assert.deepEqual(flipNames({ rarity: "Legendary" }), ["Primed"]);
+  assert.deepEqual(flipNames({ rarity: "Legendary", hideHighTax: true }), []);
+  assert.deepEqual(flipNames({ liquidity: "high" }), ["Primed", "Vigor"]);
+  assert.deepEqual(flipNames({ liquidity: "mediumPlus" }), ["Primed", "Blind", "Vigor"]);
+  assert.deepEqual(flipNames({ liquidity: "low" }), ["İnferno"]);
+  assert.deepEqual(flipNames({ query: "  BLİND " }), ["Blind"]);
+  assert.deepEqual(flipNames({ query: "ınferno" }), ["İnferno"]);
+});
+
+test("mod flips sort six ways without touching the input", () => {
+  const before = FLIPS.map(r => r.name);
+  const expected: Record<ModFlipSort, string[]> = {
+    platPer1kEndo: ["İnferno", "Primed", "Blind", "Vigor"],
+    flipProfit: ["Primed", "İnferno", "Blind", "Vigor"],
+    valueScore: ["Primed", "Vigor", "Blind", "İnferno"],
+    endoPerPlat: ["Blind", "Vigor", "İnferno", "Primed"],
+    volume: ["Primed", "Vigor", "Blind", "İnferno"],
+    r10Price: ["Primed", "İnferno", "Blind", "Vigor"],
+  };
+  for (const [sortBy, names] of Object.entries(expected)) {
+    assert.deepEqual(flipNames({ sortBy: sortBy as ModFlipSort }), names, sortBy);
+  }
+  assert.deepEqual(FLIPS.map(r => r.name), before);
+});
+
+test("the mod summary prefers liquid mods and never praises a loss", () => {
+  const sum = summarizeModFlips(FLIPS);
+  assert.deepEqual([sum.bestPlatPerEndo?.name, sum.bestFlip?.name, sum.bestEndoPerPlat?.name], ["Primed Flow", "Primed Flow", "Blind Rage"]);
+  assert.equal(summarizeModFlips([FLIPS[2]]).bestFlip?.name, "İnferno Lens");
+  assert.equal(summarizeModFlips([flip("Loss", { flip_profit: -5 })]).bestFlip, null);
+  assert.deepEqual(summarizeModFlips([]), { bestPlatPerEndo: null, bestFlip: null, bestEndoPerPlat: null });
+});
+
+const arcane = (name: string, over: Partial<ArcaneArbitrageRow>): ArcaneArbitrageRow => ({
+  name, slug: name, max_rank: 5, copies_to_max: 21, r0_price: 5, max_price: 105, r0_volume: 10, max_volume: 10,
+  r0_daily_vol: 1, max_daily_vol: 1, r0_total_cost: 105, max_unit_equiv: 5, diff: 0, margin_pct: 0, verdict: "fair",
+  base_vosfor: 24, max_vosfor: 504, vosfor_per_plat: 4.8, ...over,
+});
+
+const ARCANES = [
+  arcane("Arcane Energize", { diff: 40, verdict: "mergeSell", max_price: 400, max_daily_vol: 30, vosfor_per_plat: 2 }),
+  arcane("Arcane Ice", { diff: -25, verdict: "sellR0", max_price: 30, max_daily_vol: 2, vosfor_per_plat: 20 }),
+  arcane("Magus Lockdown", { max_rank: 3, copies_to_max: 10, diff: 3, max_price: 60, max_daily_vol: 5, vosfor_per_plat: 8 }),
+  arcane("Theorem Demulcent", { verdict: "partial", max_price: null, diff: null, max_daily_vol: 0, vosfor_per_plat: null }),
+];
+const ANY_ARCANE: ArcaneFilter = { query: "", verdict: "all", maxRank: "all", sortBy: "vosforPerPlat" };
+const arcaneNames = (over: Partial<ArcaneFilter>) =>
+  filterArcaneArbitrage(ARCANES, { ...ANY_ARCANE, ...over }).map(r => r.name.split(" ")[1]);
+
+test("arcanes are narrowed by verdict, rank and text", () => {
+  assert.deepEqual(arcaneNames({ verdict: "mergeSell" }), ["Energize"]);
+  assert.deepEqual(arcaneNames({ verdict: "partial" }), ["Demulcent"]);
+  assert.deepEqual(arcaneNames({ maxRank: 3 }), ["Lockdown"]);
+  assert.deepEqual(arcaneNames({ maxRank: 5, verdict: "fair" }), []);
+  assert.deepEqual(arcaneNames({ query: " ENERGİZE" }), ["Energize"]);
+  assert.deepEqual(arcaneNames({ query: "ıce" }), ["Ice"]);
+});
+
+test("arcanes sort five ways with missing prices last", () => {
+  const before = ARCANES.map(r => r.name);
+  const expected: Record<ArcaneSort, string[]> = {
+    vosforPerPlat: ["Ice", "Lockdown", "Energize", "Demulcent"],
+    mergeProfit: ["Energize", "Lockdown", "Ice", "Demulcent"],
+    r0Advantage: ["Ice", "Lockdown", "Energize", "Demulcent"],
+    maxPrice: ["Energize", "Lockdown", "Ice", "Demulcent"],
+    maxVolume: ["Energize", "Lockdown", "Ice", "Demulcent"],
+  };
+  for (const [sortBy, names] of Object.entries(expected)) {
+    assert.deepEqual(arcaneNames({ sortBy: sortBy as ArcaneSort }), names, sortBy);
+  }
+  assert.deepEqual(ARCANES.map(r => r.name), before);
+
+  const sum = summarizeArcanes(ARCANES);
+  assert.deepEqual([sum.bestMerge?.name, sum.bestSellR0?.name, sum.cheapestVosfor?.name], ["Arcane Energize", "Arcane Ice", "Arcane Ice"]);
+  // A small gap the backend calls fair is not an opportunity.
+  assert.equal(summarizeArcanes([ARCANES[2]]).bestMerge, null);
+});
+
+const drop = (chance: number, price: number, vosfor: number, volume = 5): ArcanePackItem => ({
+  name: `${chance}/${price}`, slug: `${chance}-${price}`, tier: "Rare", drop_chance_pct: chance, unit_price: price,
+  daily_volume: volume, base_vosfor: vosfor, copies_to_max: 21,
+});
+const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} ≠ ${expected}`);
+
+test("a pack is worth its sales plus the packs its leftovers pay for", () => {
+  // Nothing dissolved; both limits are inclusive.
+  const sold = calcPackEv([drop(50, 20, 24), drop(50, 10, 24, 1)], 10, 1);
+  near(sold.directEv, 45);
+  near(sold.totalEv, 45);
+  near(sold.platPer1kVosfor, 225);
+  assert.deepEqual([sold.recycleFraction, sold.keptCount], [0, 2]);
+
+  // One too cheap, one too slow: 3 × (0.25 × 40 + 0.25 × 24) = 48 of 200 Vosfor.
+  const mixed = calcPackEv([drop(50, 20, 24), drop(25, 4, 40), drop(25, 90, 24, 0.5)], 10, 1);
+  near(mixed.directEv, 30);
+  near(mixed.recycleFraction, 0.24);
+  near(mixed.totalEv, 30 / 0.76);
+  near(mixed.platPer1kVosfor, (30 / 0.76) * 5);
+  assert.equal(mixed.keptCount, 1);
+
+  // Everything dissolved never turns into platinum.
+  const dissolved = calcPackEv([drop(100, 4, 24)], 10, 1);
+  near(dissolved.recycleFraction, 0.36);
+  assert.deepEqual([dissolved.directEv, dissolved.totalEv, dissolved.keptCount], [0, 0, 0]);
+  // Without a price there is nothing to sell, however low the limits.
+  const unpriced = calcPackEv([drop(100, 0, 24, 0)], 0, 0);
+  near(unpriced.recycleFraction, 0.36);
+  assert.equal(unpriced.keptCount, 0);
+
+  assert.deepEqual(calcPackEv([], 10, 1), { directEv: 0, recycleFraction: 0, totalEv: 0, platPer1kVosfor: 0, keptCount: 0 });
+});
+
+test("a pack that would pay for itself is capped at 90% recycling", () => {
+  const ev = calcPackEv([drop(10, 100, 24), drop(90, 1, 200)], 10, 1);
+  assert.equal(ev.recycleFraction, 0.9);
+  near(ev.directEv, 30);
+  assert.ok(Math.abs(ev.totalEv - 300) < 1e-6);
+});
+
+test("the Vosfor return follows the thresholds, not the backend's defaults", () => {
+  const pack = (name: string, items: ArcanePackItem[], total_ev: number): ArcanePackRow => ({
+    key: name, name, arcane_count: items.length, priced_count: items.length, legendary_chance_pct: 5,
+    direct_ev: 0, recycle_fraction: 0, total_ev, plat_per_1k_vosfor: 0, items,
+  });
+  const packs = [pack("Cavia", [drop(100, 12, 0)], 1), pack("Eidolon", [drop(100, 8, 0)], 999)];
+
+  const sum = summarizeVosforRoi(packs, ARCANES, 10, 1);
+  assert.deepEqual([sum.bestPack?.name, sum.cheapestVosfor?.name], ["Cavia", "Arcane Ice"]);
+  near(sum.bestEv!.totalEv, 36);
+  // 20 Vosfor for 1p: a pack costs 10p and brings in 36p.
+  near(sum.cost200!, 10);
+  near(sum.netPackRoiPct!, 260);
+
+  const strict = summarizeVosforRoi(packs, ARCANES, 50, 1);
+  assert.deepEqual([strict.bestPack, strict.bestEv, strict.netPackRoiPct], [null, null, null]);
+  const unpriced = summarizeVosforRoi(packs, [ARCANES[3]], 10, 1);
+  assert.deepEqual([unpriced.bestPack?.name, unpriced.cost200, unpriced.netPackRoiPct], ["Cavia", null, null]);
+  assert.deepEqual(summarizeVosforRoi([], [], 10, 1),
+    { bestPack: null, bestEv: null, cheapestVosfor: null, cost200: null, netPackRoiPct: null });
 });
 
 test("the stockpile summary prefers clear signals", () => {

@@ -36,6 +36,22 @@ export function Select<T extends string>({ value, onChange, label, options }: {
   );
 }
 
+export function Segments<T extends string | number>({ value, onChange, label, options }: {
+  value: T; onChange: (v: T) => void; label: string; options: [T, string][];
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex overflow-hidden rounded-6 border border-border">
+      {options.map(([id, name]) => (
+        <button key={id} onClick={() => onChange(id)} aria-pressed={value === id}
+          className={`cursor-pointer px-2.5 py-1 text-12 font-semibold transition-colors ${value === id
+            ? "bg-orokin/18 text-orokin-bright" : "text-muted hover:text-foreground"}`}>
+          {name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function LiveButton({ open, onClick }: { open: boolean; onClick: () => void }) {
   return (
     <button className={`${BTN} whitespace-nowrap ${open ? "border-void-teal/70 text-void-teal" : ""}`} aria-expanded={open} onClick={onClick}>
