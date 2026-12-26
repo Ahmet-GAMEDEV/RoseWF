@@ -323,14 +323,17 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
 
   // Re-fetch orders whenever the item or the active mod rank changes
   useEffect(() => {
+    // Commands run concurrently, so an older request can answer after a newer one.
+    let stale = false;
     setLoadingO(true);
     setOrdersError("");
     invoke<WfmItemOrders>("wfm_get_item_orders", {
       urlName,
       modRank: modMaxRank !== null ? modRank : undefined,
     })
-      .then(o => { setOrders(o); setLoadingO(false); })
-      .catch(e => { setOrdersError(String(e)); setLoadingO(false); });
+      .then(o => { if (!stale) { setOrders(o); setLoadingO(false); } })
+      .catch(e => { if (!stale) { setOrdersError(String(e)); setLoadingO(false); } });
+    return () => { stale = true; };
   }, [urlName, modRank, modMaxRank]); // eslint-disable-line
 
   const lowestSell  = orders?.sell[0]?.platinum;

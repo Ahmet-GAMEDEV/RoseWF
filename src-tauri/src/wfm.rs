@@ -95,6 +95,15 @@ impl RateLimiter {
     /// or Some(duration) if the caller should sleep before retrying.
     fn try_acquire(&mut self) -> Option<Duration> {
         let now = Instant::now();
+        let wait = self.blocked_for(now);
+        if wait.is_none() {
+            self.times.push_back(now);
+        }
+        wait
+    }
+
+    /// How long until a slot is free, without taking it.
+    fn blocked_for(&mut self, now: Instant) -> Option<Duration> {
         while let Some(&front) = self.times.front() {
             if now.duration_since(front) >= self.window {
                 self.times.pop_front();
@@ -103,7 +112,6 @@ impl RateLimiter {
             }
         }
         if self.times.len() < self.limit {
-            self.times.push_back(now);
             None
         } else {
             let oldest = *self.times.front().expect("times.len() >= limit >= 1, so the window is non-empty");
@@ -178,18 +186,24 @@ impl Wfm {
 
     /// Block until both the general 3/sec and the auction 10/min budgets allow one.
     fn auction_wait(&self) {
-        self.wait();
-        loop {
-            let sleep_dur = self
-                .auction_limiter
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .try_acquire();
-            match sleep_dur {
-                None => break,
-                Some(d) => std::thread::sleep(d),
-            }
+        while let Some(d) = self.try_acquire_auction() {
+            std::thread::sleep(d);
         }
+    }
+
+    /// Take a slot in both budgets at once, or neither. A general slot taken
+    /// before a long wait for the auction budget would be stale when the request
+    /// is finally sent, letting concurrent callers exceed 3/sec.
+    fn try_acquire_auction(&self) -> Option<Duration> {
+        let mut auction = self.auction_limiter.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(d) = auction.blocked_for(Instant::now()) {
+            return Some(d);
+        }
+        if let Some(d) = self.limiter.lock().unwrap_or_else(|e| e.into_inner()).try_acquire() {
+            return Some(d);
+        }
+        auction.times.push_back(Instant::now());
+        None
     }
 
     /// A client logged in to a stand-in server.
@@ -1167,6 +1181,31 @@ mod tests {
         assert!(rl.try_acquire().is_none() && rl.try_acquire().is_none());
         std::thread::sleep(rl.try_acquire().expect("full"));
         assert!(rl.try_acquire().is_none());
+    }
+
+    #[test]
+    fn an_auction_request_takes_both_budgets_or_neither() {
+        let wfm = Wfm::new();
+        let used = || (wfm.limiter.lock().unwrap().times.len(), wfm.auction_limiter.lock().unwrap().times.len());
+
+        // General budget full: no auction slot is spent while waiting.
+        for _ in 0..3 {
+            assert!(wfm.limiter.lock().unwrap().try_acquire().is_none());
+        }
+        assert!(wfm.try_acquire_auction().is_some());
+        assert_eq!(used(), (3, 0));
+
+        // Auction budget full: no general slot is spent while waiting.
+        wfm.limiter.lock().unwrap().times.clear();
+        for _ in 0..10 {
+            assert!(wfm.auction_limiter.lock().unwrap().try_acquire().is_none());
+        }
+        assert!(wfm.try_acquire_auction().is_some());
+        assert_eq!(used(), (0, 10));
+
+        wfm.auction_limiter.lock().unwrap().times.clear();
+        assert!(wfm.try_acquire_auction().is_none());
+        assert_eq!(used(), (1, 1));
     }
 
     /// A local server that answers one request; hands back what it received.

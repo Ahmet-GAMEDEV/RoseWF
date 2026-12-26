@@ -177,3 +177,20 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda tüm testler, clippy ve frontend build sıfır uyarı/hata ile geçti. `platform/windows.rs` FFI güvenliği ve `planner.rs` taban mantığı satır satır incelendi.
 - **Değişen dosyalar:** `src-tauri/Cargo.toml`, `src-tauri/src/platform/windows.rs`, `src-tauri/src/platform/unix.rs`, `src-tauri/src/platform/mod.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src/seller/types.ts`, `src/seller/SellerView.tsx`
 - **Doğrulama çıktıları:** `cargo test` → **139 passed, 0 failed** (+2 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Otonom Denetim A3] UI Donmalarını Önleme — Asenkron WFM Ağ Komutları & Eşzamanlılık Korumaları
+- **Durum:** Tamamlandı
+- **Commit:** `audit-a3-async-wfm-commands` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `wfm_commands.rs`: Ağa çıkan tüm 17 senkron WFM Tauri komutu (`wfm_login`, `wfm_set_jwt`, `wfm_refresh_token`, `wfm_fetch_status`, `wfm_get_orders`, `wfm_get_item_orders`, `wfm_get_item_statistics`, `wfm_get_item_info`, `wfm_create_order`, `wfm_update_order`, `wfm_delete_order`, `wfm_close_order` ve 5 Riven komutu) ortak `blocking()` yardımcısıyla `async fn` + `tauri::async_runtime::spawn_blocking` üzerine taşındı.
+  2. `wfm_commands.rs`: `update_auction_ids()` ile eşzamanlı yazma yarış durumu giderildi (ağ çağrısı sırasında kilit tutulmuyor, dosya yazımı kilit altında yapılıyor).
+  3. `wfm.rs`: `try_acquire_auction()` ile genel 3/sn ve riven 10/dk hız sınırları atomik olarak birlikte alınıyor (uzun bekleme sonrası 3/sn aşımı riski kaldırıldı, kilit sırası deadlock-free).
+  4. `ItemMarketPopup.tsx`: Hızlı mod rank geçişlerinde geç gelen eski yanıtın yeni yanıtı ezmesi (`stale` bayrağı ile) engellendi.
+- **Nasıl yapıldı:**
+  - Tüm Tauri komut adları, parametreleri ve hata metinleri (`"401"` algılaması dahil) bozulmadan korundu.
+  - `blocking()`, eşzamanlı `update_auction_ids` (16 thread) ve atomik `try_acquire_auction` için 6 yeni unit test eklendi.
+- **Supervisor Denetimi:** İlk turda tüm testler, clippy ve build sıfır uyarı/hata ile geçti. Kilit sırası (`auction_limiter` → `limiter`) deadlock güvenliği açısından doğrulandı.
+- **Değişen dosyalar:** `src-tauri/src/wfm_commands.rs`, `src-tauri/src/wfm.rs`, `src/market/ItemMarketPopup.tsx`
+- **Doğrulama çıktıları:** `cargo test` → **145 passed, 0 failed** (+6 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
