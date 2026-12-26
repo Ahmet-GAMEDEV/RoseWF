@@ -57,7 +57,6 @@ where
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct GameItem {
-    pub unique_name: String,
     #[serde(default, deserialize_with = "or_default")]
     pub name: String,
     #[serde(default, deserialize_with = "or_default")]
@@ -66,6 +65,53 @@ pub struct GameItem {
     pub ducats: Option<u32>,
     #[serde(default, deserialize_with = "or_default")]
     pub masterable: bool,
+}
+
+/// The item list keyed by unique name. The name is stored once, as the key, and
+/// entries are moved into the map as they are read.
+struct ItemMap(HashMap<String, GameItem>);
+
+impl<'de> Deserialize<'de> for ItemMap {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Entry {
+            unique_name: String,
+            #[serde(default, deserialize_with = "or_default")]
+            name: String,
+            #[serde(default, deserialize_with = "or_default")]
+            category: String,
+            #[serde(default, deserialize_with = "or_default")]
+            ducats: Option<u32>,
+            #[serde(default, deserialize_with = "or_default")]
+            masterable: bool,
+        }
+        struct Items;
+        impl<'de> serde::de::Visitor<'de> for Items {
+            type Value = ItemMap;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a list of items")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<ItemMap, A::Error> {
+                let mut map = HashMap::new();
+                while let Some(e) = seq.next_element::<Entry>()? {
+                    let item = GameItem { name: e.name, category: e.category, ducats: e.ducats, masterable: e.masterable };
+                    map.insert(e.unique_name, item);
+                }
+                map.shrink_to_fit();
+                Ok(ItemMap(map))
+            }
+        }
+        d.deserialize_seq(Items)
+    }
+}
+
+fn shrink_components(list: &mut Vec<Component>) {
+    list.shrink_to_fit();
+    for c in list {
+        shrink_components(&mut c.components);
+    }
 }
 
 /// Item list, recipes and mastery: large files that change only when FrameForge
@@ -131,8 +177,7 @@ impl GameData {
 
     pub fn load(dir: &Path) -> Result<Self, String> {
         let stamp = STATIC_FILES.map(|f| modified(&dir.join(f))).to_vec();
-        let items: Vec<GameItem> = read_json(&dir.join(STATIC_FILES[0]))?;
-        let mut items: HashMap<String, GameItem> = items.into_iter().map(|i| (i.unique_name.clone(), i)).collect();
+        let ItemMap(items) = read_json(&dir.join(STATIC_FILES[0]))?;
         let mut recipes: HashMap<String, Vec<Component>> = read_json(&dir.join(STATIC_FILES[1]))?;
         // A new account has no mastery file; nothing counts as built then.
         let mut mastered = read_json::<serde_json::Value>(&dir.join(STATIC_FILES[2]))
@@ -140,7 +185,7 @@ impl GameData {
             .map(|v| parse_mastered(&v, &items))
             .unwrap_or_default();
         // Kept for as long as the app runs.
-        items.shrink_to_fit();
+        recipes.values_mut().for_each(shrink_components);
         recipes.shrink_to_fit();
         mastered.shrink_to_fit();
         Ok(Self { items, recipes, mastered, stamp })
@@ -187,7 +232,7 @@ mod tests {
     fn items(entries: &[(&str, &str)]) -> HashMap<String, GameItem> {
         entries
             .iter()
-            .map(|(u, c)| (u.to_string(), GameItem { unique_name: u.to_string(), category: c.to_string(), ..Default::default() }))
+            .map(|(u, c)| (u.to_string(), GameItem { category: c.to_string(), ..Default::default() }))
             .collect()
     }
 
@@ -233,6 +278,32 @@ mod tests {
     fn an_explicit_mastered_list_is_merged_in() {
         let raw = serde_json::json!({ "affinity": { "/L/a": 450_000, "/L/b": 1 }, "mastered": ["/L/c", 5, null, "/L/a"] });
         assert_eq!(parse_mastered(&raw, &HashMap::new()), HashSet::from(["/L/a".to_string(), "/L/c".to_string()]));
+    }
+
+    #[test]
+    fn loaded_data_is_keyed_by_unique_name_without_spare_capacity() {
+        let dir = std::env::temp_dir().join(format!("trader-test-{}-compact", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+        write(
+            STATIC_FILES[0],
+            r#"[{"unique_name":"/L/a","name":"Old","category":null},
+                {"unique_name":"/L/a","name":"New","ducats":15,"masterable":true,"extra":[1]}]"#,
+        );
+        let part = r#"{"unique_name":"/L/p","components":[]}"#;
+        let five = [part; 5].join(",");
+        write(STATIC_FILES[1], &format!(r#"{{"/L/a":[{{"unique_name":"/L/b","components":[{five}]}}]}}"#));
+        let game = GameData::load(&dir).unwrap();
+        let item = &game.items["/L/a"];
+        assert_eq!((game.items.len(), item.name.as_str(), item.ducats, item.masterable), (1, "New", Some(15), true));
+        let top = &game.recipes["/L/a"];
+        assert_eq!((top.capacity(), top[0].components.len(), top[0].components.capacity()), (1, 5, 5));
+
+        // An entry without a name to key it by is still an error.
+        write(STATIC_FILES[0], r#"[{"name":"X"}]"#);
+        assert!(GameData::load(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

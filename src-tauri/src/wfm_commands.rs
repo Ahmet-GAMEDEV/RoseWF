@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use tauri::State;
 
 use crate::credentials;
+use crate::seller::catalog::{lenient, parse_item_list};
 use crate::wfm::{NewOrder, Wfm, WfmItem, WfmRivenAttribute};
 use crate::AppState;
 
@@ -289,20 +290,40 @@ pub(crate) async fn wfm_set_auction_visible(state: State<'_, AppState>, auction_
 /// The warframe.market item list, for names and slugs in the UI.
 #[tauri::command]
 pub(crate) async fn fetch_wfm_items(state: State<'_, AppState>) -> Result<Vec<WfmItem>, String> {
-    let raw = blocking(state.wfm.clone(), |wfm| wfm.items_raw()).await?;
-    Ok(raw
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| {
-            Some(WfmItem {
-                id: v["id"].as_str()?.to_string(),
-                item_name: crate::wfm::sanitize_display_name(v["i18n"]["en"]["name"].as_str()?),
-                url_name: v["slug"].as_str()?.to_string(),
-                thumb: v["i18n"]["en"]["thumb"].as_str().map(|t| format!("https://warframe.market/static/assets/{t}")),
-            })
+    blocking(state.wfm.clone(), |wfm| parse_wfm_items(&wfm.items_raw_bytes()?)).await
+}
+
+fn parse_wfm_items(bytes: &[u8]) -> Result<Vec<WfmItem>, String> {
+    #[derive(serde::Deserialize)]
+    struct Item {
+        #[serde(default, deserialize_with = "lenient")]
+        id: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        slug: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        i18n: Option<I18n>,
+    }
+    #[derive(serde::Deserialize)]
+    struct I18n {
+        en: Option<Texts>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Texts {
+        #[serde(default, deserialize_with = "lenient")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        thumb: Option<String>,
+    }
+    parse_item_list(bytes, |item: Item| {
+        let en = item.i18n?.en?;
+        Some(WfmItem {
+            id: item.id?,
+            item_name: crate::wfm::sanitize_display_name(&en.name?),
+            url_name: item.slug?,
+            thumb: en.thumb.map(|t| format!("https://warframe.market/static/assets/{t}")),
         })
-        .collect())
+    })
+    .map_err(|e| format!("Parse: {}", e))
 }
 
 #[cfg(test)]
@@ -319,6 +340,22 @@ mod tests {
         let error = block_on(blocking(wfm, |_| Err::<(), _>("HTTP 401: expired".into())));
         // Unchanged: the frontend looks for "401" to refresh the session.
         assert_eq!(error, Err("HTTP 401: expired".into()));
+    }
+
+    #[test]
+    fn the_item_list_for_the_ui_keeps_names_slugs_and_thumbs() {
+        let body = br#"{"data":[
+            {"id":"a","slug":"flow","i18n":{"en":{"name":"Flow ","thumb":"f.png","icon":"i.png"}}},
+            {"id":"b","slug":"bare","i18n":{"en":{"name":"Bare","thumb":null}}},
+            {"id":"c","i18n":{"en":{"name":"No slug"}}}
+        ]}"#;
+        let items = parse_wfm_items(body).unwrap();
+        let seen: Vec<_> = items.iter().map(|i| (i.item_name.as_str(), i.url_name.as_str(), i.thumb.as_deref())).collect();
+        assert_eq!(
+            seen,
+            [("Flow", "flow", Some("https://warframe.market/static/assets/f.png")), ("Bare", "bare", None)]
+        );
+        assert!(parse_wfm_items(b"<html>").is_err());
     }
 
     #[test]

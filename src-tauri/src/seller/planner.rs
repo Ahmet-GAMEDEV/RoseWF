@@ -377,7 +377,7 @@ pub fn holdings<'a>(
             || item.has_tag("fish")
             || item.has_tag("imprint")
             || item.has_stars
-            || (!item.subtypes.is_empty() && subtype.is_none())
+            || (item.has_subtypes && subtype.is_none())
         {
             continue;
         }

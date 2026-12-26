@@ -1,6 +1,36 @@
 //! warframe.market's item list, indexed for lookups from the game side.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::de::{DeserializeOwned, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+
+/// The only tags anything asks about, one bit each.
+const TAGS: [&str; 8] = ["set", "prime", "mod", "arcane_enhancement", "relic", "requiem", "fish", "imprint"];
+
+/// An item's tags, reduced to the ones in [`TAGS`]; all others are dropped. A
+/// new tag has to be added there before [`MarketItem::has_tag`] can find it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemTags(u8);
+
+impl ItemTags {
+    fn bit(tag: &str) -> u8 {
+        TAGS.iter().position(|t| *t == tag).map_or(0, |i| 1 << i)
+    }
+
+    pub fn contains(self, tag: &str) -> bool {
+        self.0 & Self::bit(tag) != 0
+    }
+}
+
+impl<S: AsRef<str>> FromIterator<S> for ItemTags {
+    fn from_iter<I: IntoIterator<Item = S>>(tags: I) -> Self {
+        Self(tags.into_iter().fold(0, |bits, t| bits | Self::bit(t.as_ref())))
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MarketItem {
@@ -8,9 +38,10 @@ pub struct MarketItem {
     pub slug: String,
     pub game_ref: String,
     pub name: String,
-    pub tags: Vec<String>,
+    pub tags: ItemTags,
     pub max_rank: Option<u32>,
-    pub subtypes: Vec<String>,
+    /// Comes in variants (refinement, size, …) that each trade on their own.
+    pub has_subtypes: bool,
     pub bulk: bool,
     pub ducats: Option<u32>,
     /// Ayatan sculptures need star counts we do not know.
@@ -19,7 +50,158 @@ pub struct MarketItem {
 
 impl MarketItem {
     pub fn has_tag(&self, tag: &str) -> bool {
-        self.tags.iter().any(|t| t == tag)
+        self.tags.contains(tag)
+    }
+}
+
+/// A field of an unexpected type reads as missing instead of failing the file.
+pub(crate) fn lenient<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Maybe<T> {
+        Is(T),
+        Other(IgnoredAny),
+    }
+    Ok(match Maybe::<T>::deserialize(d)? {
+        Maybe::Is(value) => Some(value),
+        Maybe::Other(_) => None,
+    })
+}
+
+/// Read an item list, either bare or wrapped as `{"data": [...]}`. Each element
+/// is converted as it is read, so no tree of the whole file is ever built.
+pub(crate) fn parse_item_list<R: DeserializeOwned, T>(bytes: &[u8], convert: fn(R) -> Option<T>) -> Result<Vec<T>, String> {
+    struct List<R, T>(fn(R) -> Option<T>, PhantomData<R>);
+
+    impl<'de, R: Deserialize<'de>, T> DeserializeSeed<'de> for List<R, T> {
+        type Value = Vec<T>;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Vec<T>, D::Error> {
+            d.deserialize_any(self)
+        }
+    }
+
+    impl<'de, R: Deserialize<'de>, T> Visitor<'de> for List<R, T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("an item list")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut out = Vec::new();
+            while let Some(raw) = seq.next_element::<Option<R>>()? {
+                out.extend(raw.and_then(self.0));
+            }
+            out.shrink_to_fit();
+            Ok(out)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Vec<T>, A::Error> {
+            let mut out = Vec::new();
+            while let Some(key) = map.next_key::<Cow<str>>()? {
+                if key == "data" {
+                    out = map.next_value_seed(List(self.0, PhantomData))?;
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(out)
+        }
+
+        /// `"data": null`.
+        fn visit_unit<E>(self) -> Result<Vec<T>, E> {
+            Ok(Vec::new())
+        }
+    }
+
+    let mut d = serde_json::Deserializer::from_slice(bytes);
+    let list = List(convert, PhantomData).deserialize(&mut d).map_err(|e| e.to_string())?;
+    d.end().map_err(|e| e.to_string())?;
+    Ok(list)
+}
+
+/// One element of `GET /v2/items`, only the parts we keep.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawItem {
+    #[serde(default, deserialize_with = "lenient")]
+    id: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    slug: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    game_ref: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    i18n: Option<RawI18n>,
+    #[serde(default, deserialize_with = "lenient")]
+    tags: Option<RawTags>,
+    #[serde(default, deserialize_with = "lenient")]
+    max_rank: Option<u64>,
+    #[serde(default, deserialize_with = "lenient")]
+    subtypes: Option<Vec<IgnoredAny>>,
+    #[serde(default, deserialize_with = "lenient")]
+    bulk_tradable: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    ducats: Option<u64>,
+    #[serde(default, deserialize_with = "lenient")]
+    max_amber_stars: Option<u64>,
+    #[serde(default, deserialize_with = "lenient")]
+    max_cyan_stars: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct RawI18n {
+    en: Option<RawName>,
+}
+
+#[derive(Deserialize)]
+struct RawName {
+    #[serde(default, deserialize_with = "lenient")]
+    name: Option<String>,
+}
+
+/// The tag array folded into bits while reading, without keeping the strings.
+struct RawTags(ItemTags);
+
+impl<'de> Deserialize<'de> for RawTags {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Tags;
+        impl<'de> Visitor<'de> for Tags {
+            type Value = RawTags;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a list of tags")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RawTags, A::Error> {
+                let mut bits = 0;
+                while let Some(tag) = seq.next_element::<serde_json::Value>()? {
+                    bits |= tag.as_str().map_or(0, ItemTags::bit);
+                }
+                Ok(RawTags(ItemTags(bits)))
+            }
+        }
+        d.deserialize_seq(Tags)
+    }
+}
+
+impl RawItem {
+    fn into_item(self) -> Option<MarketItem> {
+        let mut name = self.i18n?.en?.name?;
+        if name.trim().len() != name.len() {
+            name = name.trim().to_string();
+        }
+        Some(MarketItem {
+            id: self.id?,
+            slug: self.slug?,
+            game_ref: self.game_ref.unwrap_or_default(),
+            name,
+            tags: self.tags.map(|t| t.0).unwrap_or_default(),
+            max_rank: self.max_rank.map(|r| r as u32),
+            has_subtypes: self.subtypes.is_some_and(|s| !s.is_empty()),
+            bulk: self.bulk_tradable.unwrap_or(false),
+            ducats: self.ducats.map(|d| d as u32),
+            has_stars: self.max_amber_stars.is_some() || self.max_cyan_stars.is_some(),
+        })
     }
 }
 
@@ -32,39 +214,19 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// Parse the `data` array of `GET /v2/items`.
-    pub fn from_json(data: &serde_json::Value) -> Self {
-        let items = data
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| {
-                let strings = |key: &str| -> Vec<String> {
-                    let mut all: Vec<String> =
-                        v[key].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect();
-                    all.shrink_to_fit();
-                    all
-                };
-                Some(MarketItem {
-                    id: v["id"].as_str()?.to_string(),
-                    slug: v["slug"].as_str()?.to_string(),
-                    game_ref: v["gameRef"].as_str().unwrap_or("").to_string(),
-                    name: v["i18n"]["en"]["name"].as_str()?.trim().to_string(),
-                    tags: strings("tags"),
-                    max_rank: v["maxRank"].as_u64().map(|r| r as u32),
-                    subtypes: strings("subtypes"),
-                    bulk: v["bulkTradable"].as_bool().unwrap_or(false),
-                    ducats: v["ducats"].as_u64().map(|d| d as u32),
-                    has_stars: v["maxAmberStars"].is_u64() || v["maxCyanStars"].is_u64(),
-                })
-            })
-            .collect();
-        Self::from_items(items)
+    /// Parse `GET /v2/items`: the whole response or just its `data` array.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        parse_item_list(bytes, RawItem::into_item).map(Self::from_items)
     }
 
     pub fn from_items(mut items: Vec<MarketItem>) -> Self {
         // The catalog lives for a day: size for the items, then give back the rest.
         items.shrink_to_fit();
+        for item in &mut items {
+            for text in [&mut item.id, &mut item.slug, &mut item.game_ref, &mut item.name] {
+                text.shrink_to_fit();
+            }
+        }
         let mut c = Catalog {
             items: Vec::new(),
             by_ref: HashMap::with_capacity(items.len()),
@@ -174,7 +336,7 @@ mod tests {
     fn item(slug: &str, name: &str, game_ref: &str, tags: &[&str]) -> MarketItem {
         MarketItem {
             id: format!("id-{slug}"), slug: slug.into(), name: name.into(), game_ref: game_ref.into(),
-            tags: tags.iter().map(|t| t.to_string()).collect(), ..Default::default()
+            tags: tags.iter().collect(), ..Default::default()
         }
     }
 
@@ -224,5 +386,55 @@ mod tests {
     fn trade_names_tolerate_a_missing_blueprint_suffix() {
         assert!(catalog().resolve_trade_name("Ash Prime Systems").is_some());
         assert!(catalog().resolve_trade_name("Nothing Like It").is_none());
+    }
+
+    const LIST: &str = r#"[
+        {"id":"a","slug":"ash_set","gameRef":"/L/Ash","tags":["prime","set","warframe",7],"ducats":45,
+         "i18n":{"en":{"name":" Ash Prime Set ","thumb":"x.png"}},"unknown":{"deep":[1,2]}},
+        {"id":"b","slug":"relic","i18n":{"en":{"name":"Meso K9 Relic"}},"tags":["relic"],
+         "subtypes":["intact","radiant"],"bulkTradable":true,"maxRank":null},
+        {"id":"c","slug":"ayatan","i18n":{"en":{"name":"Ayatan"}},"maxAmberStars":2,"maxRank":"5","subtypes":[],"tags":null},
+        {"slug":"no_id","i18n":{"en":{"name":"No Id"}}},
+        {"id":"d","slug":"numbered","i18n":{"en":{"name":5}}},
+        null
+    ]"#;
+
+    #[test]
+    fn the_item_list_is_read_bare_or_wrapped() {
+        let wrapped = format!(r#"{{"apiVersion":"0.1","data":{LIST},"error":null}}"#);
+        for text in [LIST, &wrapped] {
+            let c = Catalog::from_bytes(text.as_bytes()).unwrap();
+            assert_eq!(c.len(), 3);
+            let set = c.by_ref("/L/Ash").unwrap();
+            assert_eq!((set.name.as_str(), set.ducats), ("Ash Prime Set", Some(45)));
+            assert!(set.has_tag("set") && set.has_tag("prime") && !set.has_tag("mod") && !set.has_subtypes);
+            let relic = c.by_id("b").unwrap();
+            assert!(relic.has_tag("relic") && relic.has_subtypes && relic.bulk && relic.max_rank.is_none());
+            let ayatan = c.by_name("ayatan").unwrap();
+            assert!(ayatan.has_stars && !ayatan.has_subtypes && ayatan.max_rank.is_none());
+            assert_eq!(ayatan.tags, ItemTags::default());
+        }
+    }
+
+    #[test]
+    fn a_broken_item_list_is_an_error() {
+        for text in ["", "<html>", "[{", "[] []", "5"] {
+            assert!(Catalog::from_bytes(text.as_bytes()).is_err(), "{text:?}");
+        }
+        for text in [r#"{"data":null}"#, "{}", "[]"] {
+            assert!(Catalog::from_bytes(text.as_bytes()).unwrap().is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_known_tag_has_its_own_bit() {
+        for tag in TAGS {
+            let only: ItemTags = [tag].into_iter().collect();
+            for other in TAGS {
+                assert_eq!(only.contains(other), tag == other, "{tag} {other}");
+            }
+        }
+        assert!(!ItemTags::from_iter(TAGS).contains("weapon"));
+        assert_eq!(std::mem::size_of::<ItemTags>(), 1);
     }
 }

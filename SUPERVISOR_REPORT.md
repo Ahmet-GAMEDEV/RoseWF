@@ -260,3 +260,17 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda `npm test` (23/23), `npm run build`, `cargo test` (156/156) ve `cargo clippy --all-targets` (0 uyarı) geçti. `ToastStack.tsx`, `lib.rs`, `engine.rs` diff'leri eksiksiz incelendi; Windows bloklarına dokunulmadı.
 - **Değişen dosyalar:** `src-tauri/src/lib.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src/constants/tauri.ts`, `src/App.tsx`, `src/seller/types.ts`, `src/seller/format.ts`, `src/seller/format.test.ts`, `src/seller/lines.tsx`, `src/seller/SellerView.tsx`, `src/seller/SellerSettings.tsx`, `src/seller/ToastStack.tsx` (yeni), `src/seller/sound.ts` (yeni), `src/seller/sound.test.ts` (yeni)
 - **Doğrulama çıktıları:** `npm test` → **23 passed, 0 failed**; `cargo test` → **156 passed, 0 failed** (+5 yeni Rust testi); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Otonom Denetim A8] Derin Bellek (RAM) Optimizasyonu Turu 2
+- **Durum:** Tamamlandı
+- **Commit:** `audit-a8-deep-low-ram-optimization` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `catalog.rs`: `MarketItem.tags` 1 baytlık `ItemTags(u8)` bitflag'e indirildi (`size_of::<ItemTags>() == 1`), `subtypes: Vec<String>` yerine `has_subtypes: bool` kullanıldı ve `Catalog::from_bytes` ile `market_items.json` dev geçici `serde_json::Value` ağacı kurmadan doğrudan tipli ayrıştırılıyor.
+  2. `market.rs` / `wfm.rs` / `wfm_commands.rs`: `cached_bytes` ile disk önbelleği ham bayt okuyup yazıyor (bozuk yanıt diske yazılmıyor); `price_mirror.json` ve `fetch_wfm_items` tipli ayrıştırılıyor; yeni ayna yüklenmeden önce eski ayna bırakılıyor; `LiveMarket::release_idle_memory()` eklendi.
+  3. `source.rs` / `engine.rs`: `GameData::load()` özel streaming `ItemMap` visitor ile ara `Vec<GameItem>` oluşturmadan ve `unique_name` yolunu iki kez saklamadan yükleniyor, tarif alt vektörleri `shrink_to_fit()` ile sıkıştırılıyor; satıcı `Mode::Stopped` olduğunda `release_idle_memory()` ile order book tablosu tamamen boşaltılıyor.
+  4. `src/App.tsx` / `src/market/WfmTrading.tsx` / `src/market/whispers.ts`: 3.500+ öğelik `wfmItems` + `imageMap` yalnızca İlanlar sekmesi veya canlı piyasa penceresi ilk kez açıldığında tembel yükleniyor; `WfmTrading` fısıltı listesi en fazla 100 kayıtla (`MAX_WHISPERS = 100`) sınırlandırıldı.
+- **Supervisor Denetimi:** İlk turda `npm test` (24/24), `npm run build`, `cargo test` (164/164) ve `cargo clippy --all-targets` (0 uyarı) geçti. `ItemTags` 1 bayt doğrulaması, streaming `ItemMap` ve lazy fetch hata sonrası tekrar deneme davranışı incelendi; Windows bloklarına dokunulmadı.
+- **Değişen dosyalar:** `src-tauri/src/seller/catalog.rs`, `src-tauri/src/seller/market.rs`, `src-tauri/src/seller/source.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/wfm.rs`, `src-tauri/src/wfm_commands.rs`, `src/App.tsx`, `src/market/WfmTrading.tsx`, `src/market/whispers.ts` (yeni), `src/market/whispers.test.ts` (yeni)
+- **Doğrulama çıktıları:** `npm test` → **24 passed, 0 failed**; `cargo test` → **164 passed, 0 failed** (+8 yeni Rust testi); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.

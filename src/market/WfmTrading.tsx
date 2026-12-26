@@ -7,6 +7,7 @@ import { TAURI_COMMANDS, TAURI_EVENTS } from "../constants/tauri";
 import type { WfmAuction, WfmItem, WfmManagedOrder, WfmWhisper } from "../types/market";
 import type { WfmCredentials, WfmSaveCredentialsArgs, WfmSession, WfmSetAuctionVisibleArgs, WfmUpdateOrderArgs } from "../types/tauri";
 import { invokeWfm } from "../lib/wfm";
+import { appendWhisper } from "./whispers";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -611,7 +612,7 @@ function MessagesPanel() {
 
   useEffect(() => {
     const unlisten = listen<WfmWhisper>(TAURI_EVENTS.WFM_WHISPER, e => {
-      setWhispers(prev => [...prev, e.payload]);
+      setWhispers(prev => appendWhisper(prev, e.payload));
     });
     return () => { unlisten.then(fn => fn()); };
   }, []);

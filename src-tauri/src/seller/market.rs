@@ -4,15 +4,19 @@
 //! warframe.market asks clients not to fetch what they already have.
 
 use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
+use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
-use super::catalog::{Catalog, MarketItem};
+use super::catalog::{lenient, Catalog, MarketItem};
 use super::listing_key;
 use crate::paths;
-use crate::wfm::Wfm;
+use crate::wfm::{read_body, Wfm};
 
 /// FrameForge's twice-daily price mirror (public, relics.run data).
 const MIRROR_URL: &str = "https://raw.githubusercontent.com/WyrmStudios/FrameForgePricing/main/price_history_latest.json";
@@ -83,29 +87,49 @@ impl LiveMarket {
     }
 
     pub fn load_catalog(&self) -> Result<Catalog, String> {
-        let raw = cached_json("market_items.json", CATALOG_TTL, || self.wfm.items_raw())?;
-        let catalog = Catalog::from_json(&raw);
-        if catalog.is_empty() {
-            return Err("warframe.market eşya listesi boş geldi".into());
-        }
-        Ok(catalog)
+        cached_bytes(
+            "market_items.json",
+            CATALOG_TTL,
+            || self.wfm.items_raw_bytes(),
+            |bytes| {
+                let catalog = Catalog::from_bytes(bytes).map_err(|e| format!("warframe.market eşya listesi okunamadı: {e}"))?;
+                if catalog.is_empty() {
+                    return Err("warframe.market eşya listesi boş geldi".into());
+                }
+                Ok(catalog)
+            },
+        )
     }
 
     pub fn refresh_mirror(&mut self) -> Result<(), String> {
         if self.mirror_at.is_some_and(|t| t.elapsed() < MIRROR_TTL) {
             return Ok(());
         }
-        let raw = cached_json("price_mirror.json", MIRROR_TTL, || {
-            ureq::get(MIRROR_URL)
+        let fetch = || {
+            let response = ureq::get(MIRROR_URL)
                 .timeout(Duration::from_secs(30))
                 .call()
-                .map_err(|e| format!("Fiyat aynası indirilemedi: {e}"))?
-                .into_json::<serde_json::Value>()
-                .map_err(|e| format!("Fiyat aynası okunamadı: {e}"))
-        })?;
-        self.mirror = parse_mirror(&raw);
+                .map_err(|e| format!("Fiyat aynası indirilemedi: {e}"))?;
+            read_body(response).map_err(|e| format!("Fiyat aynası okunamadı: {e}"))
+        };
+        // Free the old copy first, so two are never held at once. A failed
+        // reload ends the cycle before anything reads the empty map.
+        self.mirror = HashMap::new();
+        self.mirror_at = None;
+        self.mirror = cached_bytes("price_mirror.json", MIRROR_TTL, fetch, parse_mirror_bytes)?;
         self.mirror_at = Some(Instant::now());
         Ok(())
+    }
+
+    /// Whether there is anything [`Self::release_idle_memory`] would free.
+    pub fn holds_idle_memory(&self) -> bool {
+        self.books.capacity() > 0
+    }
+
+    /// Drop the order books and their table, for when the seller is stopped.
+    pub fn release_idle_memory(&mut self) {
+        self.books.clear();
+        self.books.shrink_to_fit();
     }
 
     /// Forget the order books, so the next cycle sees fresh competition.
@@ -167,62 +191,140 @@ impl MarketData for LiveMarket {
     }
 }
 
-/// Read a cached JSON file, or fetch and store it when missing or too old. An
-/// expired copy is still better than nothing when the network fails.
-fn cached_json(
+/// Read a cached file, or fetch and store it when missing or too old. Only what
+/// `parse` accepts is used or stored. An expired copy is still better than
+/// nothing when the network fails.
+fn cached_bytes<T>(
     name: &str,
     ttl: Duration,
-    fetch: impl FnOnce() -> Result<serde_json::Value, String>,
-) -> Result<serde_json::Value, String> {
-    let path = paths::data_dir().join("cache").join(name);
-    let read = || std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    fetch: impl FnOnce() -> Result<Vec<u8>, String>,
+    parse: impl Fn(&[u8]) -> Result<T, String>,
+) -> Result<T, String> {
+    cached_at(paths::data_dir().join("cache").join(name), ttl, fetch, parse)
+}
+
+fn cached_at<T>(
+    path: PathBuf,
+    ttl: Duration,
+    fetch: impl FnOnce() -> Result<Vec<u8>, String>,
+    parse: impl Fn(&[u8]) -> Result<T, String>,
+) -> Result<T, String> {
+    let read = |path: &Path| std::fs::read(path).ok().and_then(|b| parse(&b).ok());
     let age = std::fs::metadata(&path)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| SystemTime::now().duration_since(t).ok());
     if age.is_some_and(|a| a < ttl) {
-        if let Some(v) = read() {
+        if let Some(v) = read(&path) {
             return Ok(v);
         }
     }
-    match fetch() {
-        Ok(v) => {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Ok(bytes) = serde_json::to_vec(&v) {
-                let _ = paths::atomic_write(&path, &bytes);
-            }
-            Ok(v)
+    let fetched = fetch().and_then(|bytes| {
+        let value = parse(&bytes)?;
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
         }
-        Err(e) if age.is_some_and(|a| a < ttl * 4) => read().ok_or(e),
-        Err(e) => Err(e),
+        let _ = paths::atomic_write(&path, &bytes);
+        Ok(value)
+    });
+    match fetched {
+        Err(e) if age.is_some_and(|a| a < ttl * 4) => read(&path).ok_or(e),
+        other => other,
     }
 }
 
-fn parse_mirror(raw: &serde_json::Value) -> HashMap<String, Vec<MirrorRecord>> {
-    let mut out = HashMap::with_capacity(raw.as_object().map_or(0, |o| o.len()));
-    for (name, records) in raw.as_object().into_iter().flatten() {
-        let mut list: Vec<MirrorRecord> = records
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|r| r["order_type"] == "closed")
-            .filter_map(|r| {
-                Some(MirrorRecord {
-                    quick: Quick { median: r["median"].as_f64()?, volume: r["volume"].as_f64().unwrap_or(0.0) },
-                    rank: r["mod_rank"].as_u64().map(|n| n as u32),
-                    subtype: r["subtype"].as_str().map(String::from),
-                })
-            })
-            .collect();
-        if !list.is_empty() {
-            list.shrink_to_fit();
-            out.insert(name.to_lowercase(), list);
+fn cached_json(
+    name: &str,
+    ttl: Duration,
+    fetch: impl FnOnce() -> Result<serde_json::Value, String>,
+) -> Result<serde_json::Value, String> {
+    cached_bytes(
+        name,
+        ttl,
+        || fetch().and_then(|v| serde_json::to_vec(&v).map_err(|e| e.to_string())),
+        |bytes| serde_json::from_slice(bytes).map_err(|e| e.to_string()),
+    )
+}
+
+/// One bucket of the price mirror; every other field is skipped unread.
+#[derive(Deserialize)]
+struct RawRecord<'a> {
+    #[serde(borrow, default, deserialize_with = "lenient")]
+    order_type: Option<&'a str>,
+    #[serde(default, deserialize_with = "lenient")]
+    median: Option<f64>,
+    #[serde(default, deserialize_with = "lenient")]
+    volume: Option<f64>,
+    #[serde(default, deserialize_with = "lenient")]
+    mod_rank: Option<u64>,
+    #[serde(default, deserialize_with = "lenient")]
+    subtype: Option<String>,
+}
+
+/// The closed sales of one item, filtered while reading.
+struct Records(Vec<MirrorRecord>);
+
+impl<'de> Deserialize<'de> for Records {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct List;
+        impl<'de> Visitor<'de> for List {
+            type Value = Records;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a list of price records")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Records, A::Error> {
+                let mut list = Vec::new();
+                while let Some(r) = seq.next_element::<Option<RawRecord>>()? {
+                    let Some(r) = r.filter(|r| r.order_type == Some("closed")) else { continue };
+                    let Some(median) = r.median else { continue };
+                    list.push(MirrorRecord {
+                        quick: Quick { median, volume: r.volume.unwrap_or(0.0) },
+                        rank: r.mod_rank.map(|n| n as u32),
+                        subtype: r.subtype,
+                    });
+                }
+                list.shrink_to_fit();
+                Ok(Records(list))
+            }
+        }
+        d.deserialize_seq(List)
+    }
+}
+
+fn parse_mirror_bytes(bytes: &[u8]) -> Result<HashMap<String, Vec<MirrorRecord>>, String> {
+    struct Mirror(HashMap<String, Vec<MirrorRecord>>);
+
+    impl<'de> Deserialize<'de> for Mirror {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct Names;
+            impl<'de> Visitor<'de> for Names {
+                type Value = Mirror;
+
+                fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                    f.write_str("a map from item names to price records")
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Mirror, A::Error> {
+                    let mut out = HashMap::new();
+                    while let Some(name) = map.next_key::<String>()? {
+                        match map.next_value::<Option<Records>>()? {
+                            Some(Records(list)) if !list.is_empty() => {
+                                out.insert(name.to_lowercase(), list);
+                            }
+                            _ => {}
+                        }
+                    }
+                    out.shrink_to_fit();
+                    Ok(Mirror(out))
+                }
+            }
+            d.deserialize_map(Names)
         }
     }
-    out.shrink_to_fit();
-    out
+
+    serde_json::from_slice::<Mirror>(bytes).map(|m| m.0).map_err(|e| format!("Fiyat aynası okunamadı: {e}"))
 }
 
 /// Volume-weighted median price and total volume of a set of buckets.
@@ -436,9 +538,77 @@ mod tests {
     #[test]
     fn the_mirror_keeps_closed_sales_only() {
         let raw = json!({ "Arcane Reaper": [
-            { "order_type": "closed", "median": 12.0, "volume": 130, "mod_rank": 0 },
+            { "order_type": "closed", "median": 12.0, "volume": 130, "mod_rank": 0, "datetime": "x", "id": "y" },
             { "order_type": "sell", "median": 340.0, "volume": 157, "mod_rank": 5 },
-        ]});
-        assert_eq!(parse_mirror(&raw)["arcane reaper"].len(), 1);
+        ], "Only Orders": [{ "order_type": "buy", "median": 1.0 }] });
+        let mirror = parse_mirror_bytes(raw.to_string().as_bytes()).unwrap();
+        assert_eq!(mirror.len(), 1);
+        assert_eq!(mirror["arcane reaper"].len(), 1);
+        assert_eq!(mirror["arcane reaper"].capacity(), 1);
+    }
+
+    #[test]
+    fn unusable_mirror_fields_are_skipped_or_defaulted() {
+        let raw = json!({
+            "A": [
+                { "order_type": "closed", "volume": 1 },
+                { "order_type": "closed", "median": "12" },
+                { "order_type": 5, "median": 1.0 },
+                { "median": 1.0 },
+                null,
+                { "order_type": "closed", "median": 7, "volume": null, "mod_rank": -1, "subtype": 3 },
+                { "order_type": "closed", "median": 8.5, "volume": 2, "subtype": "radiant" },
+            ],
+            "B": null,
+        });
+        let mirror = parse_mirror_bytes(raw.to_string().as_bytes()).unwrap();
+        assert_eq!(mirror.len(), 1);
+        let kept: Vec<_> = mirror["a"].iter().map(|r| (r.quick, r.rank, r.subtype.as_deref())).collect();
+        assert_eq!(
+            kept,
+            [
+                (Quick { median: 7.0, volume: 0.0 }, None, None),
+                (Quick { median: 8.5, volume: 2.0 }, None, Some("radiant")),
+            ]
+        );
+        for broken in ["", "<html>", "[]", r#"{"a":["#] {
+            assert!(parse_mirror_bytes(broken.as_bytes()).is_err(), "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn the_cache_stores_the_fetched_bytes_and_only_good_ones() {
+        let path = std::env::temp_dir().join(format!("trader-test-{}-cache.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let parse = |b: &[u8]| serde_json::from_slice::<Vec<u8>>(b).map_err(|e| e.to_string());
+        let hour = Duration::from_secs(3600);
+        let get = |ttl, fetch: Result<&str, &str>| {
+            cached_at(path.clone(), ttl, || fetch.map(|s| s.as_bytes().to_vec()).map_err(String::from), parse)
+        };
+        assert!(get(hour, Ok("<html>")).is_err());
+        assert!(!path.exists());
+        assert_eq!(get(hour, Ok("[1, 2]")), Ok(vec![1, 2]));
+        assert_eq!(std::fs::read(&path).unwrap(), b"[1, 2]");
+        // Fresh: not fetched again.
+        assert_eq!(get(hour, Err("unused")), Ok(vec![1, 2]));
+        // Expired, and the download is unusable: the old copy stays and is used.
+        let old = SystemTime::now() - hour * 2;
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        assert_eq!(get(hour, Ok("<html>")), Ok(vec![1, 2]));
+        assert_eq!(get(hour, Err("down")), Ok(vec![1, 2]));
+        // Too old to fall back on.
+        assert_eq!(get(Duration::from_secs(60), Err("down")), Err("down".into()));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn releasing_idle_memory_frees_the_book_table() {
+        let mut market = LiveMarket::new(Arc::new(Wfm::for_test("http://127.0.0.1:9".into())));
+        assert!(!market.holds_idle_memory());
+        market.cache_book("k", Book::default());
+        assert!(market.holds_idle_memory());
+        market.release_idle_memory();
+        assert_eq!(market.cached_books(), 0);
+        assert!(!market.holds_idle_memory());
     }
 }

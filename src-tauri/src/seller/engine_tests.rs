@@ -600,7 +600,7 @@ fn traded_names_map_to_listing_keys() {
 fn traded_names_keep_relic_refinement_rank_and_suffix_apart() {
     let item = |slug: &str, name: &str, max_rank, tags: &[&str]| MarketItem {
         id: slug.into(), slug: slug.into(), name: name.into(), max_rank,
-        tags: tags.iter().map(|t| t.to_string()).collect(), ..Default::default()
+        tags: tags.iter().collect(), ..Default::default()
     };
     let c = Catalog::from_items(vec![
         item("meso_k9_relic", "Meso K9 Relic", None, &["relic"]),

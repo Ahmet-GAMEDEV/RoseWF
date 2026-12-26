@@ -531,7 +531,8 @@ impl Engine {
                 loop {
                     let timed = inner.mode != Mode::Stopped && inner.next_cycle.is_none_or(|t| Instant::now() >= t);
                     let due = inner.mode != Mode::Stopped && (inner.run_now || timed);
-                    if !inner.events.is_empty() || due || (was_live && inner.mode != Mode::Live) {
+                    let idle = inner.mode == Mode::Stopped && worker.market.holds_idle_memory();
+                    if !inner.events.is_empty() || due || idle || (was_live && inner.mode != Mode::Live) {
                         break (inner.events.pop_front(), inner.mode, due);
                     }
                     inner = self.wake.wait_timeout(inner, Duration::from_secs(5)).unwrap_or_else(|e| e.into_inner()).0;
@@ -544,6 +545,9 @@ impl Engine {
                 }
             }
             was_live = mode == Mode::Live;
+            if mode == Mode::Stopped {
+                worker.market.release_idle_memory();
+            }
             if let Some(event) = event {
                 match event {
                     Event::Trade(trade) => self.on_trade(&mut worker, trade, mode),

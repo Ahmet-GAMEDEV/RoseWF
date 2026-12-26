@@ -57,7 +57,7 @@ impl World {
     fn add(&mut self, slug: &str, tags: &[&str], price: f64, weekly: f64) -> &mut MarketItem {
         self.items.push(MarketItem {
             id: slug.into(), slug: slug.into(), game_ref: format!("/L/{slug}"), name: slug.replace('_', " "),
-            tags: tags.iter().map(|t| t.to_string()).collect(), ..Default::default()
+            tags: tags.iter().collect(), ..Default::default()
         });
         self.market.prices.insert(slug.into(), (price, weekly));
         self.items.last_mut().unwrap()
@@ -76,7 +76,7 @@ impl World {
         self.add("Foo_Prime_A", &["prime"], part_prices.0, 100.0).ducats = Some(ducats);
         self.add("Foo_Prime_B", &["prime"], part_prices.1, 100.0).ducats = Some(ducats);
         self.game.items.insert("/L/foo".into(), GameItem {
-            unique_name: "/L/foo".into(), name: "Foo Prime".into(), category: "Primary".into(), ..Default::default()
+            name: "Foo Prime".into(), category: "Primary".into(), ..Default::default()
         });
         let part = |slug: &str| Component { unique_name: format!("/L/{slug}"), name: slug.replace('_', " "), count: 1, components: vec![] };
         self.game.recipes.insert("/L/foo".into(), vec![part("Foo_Prime_A"), part("Foo_Prime_B")]);
@@ -207,7 +207,7 @@ fn leveled_gear_and_items_needing_unknown_details_are_skipped() {
     let mut w = World::new();
     w.add("prisma_gun", &["weapon"], 60.0, 100.0);
     w.add("sculpture", &[], 60.0, 100.0).has_stars = true;
-    w.add("scene", &[], 60.0, 100.0).subtypes = vec!["regular".into(), "atragraph".into()];
+    w.add("scene", &[], 60.0, 100.0).has_subtypes = true;
     for slug in ["prisma_gun", "sculpture", "scene"] {
         w.own(slug, 2, None);
     }

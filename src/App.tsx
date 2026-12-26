@@ -69,8 +69,18 @@ export default function App() {
     return () => clearInterval(timer);
   }, [refresh]);
 
+  // Thousands of items, only needed by the trading tab and the market popup, so
+  // they are fetched when either is first opened. A failed fetch is retried the
+  // next time one is.
+  const wantsItems = page === "trading" || inspected !== null;
+  const itemsRequested = useRef(false);
   useEffect(() => {
-    invoke<WfmItem[]>("fetch_wfm_items").then(setItems).catch(() => {});
+    if (!wantsItems || itemsRequested.current) return;
+    itemsRequested.current = true;
+    invoke<WfmItem[]>("fetch_wfm_items").then(setItems).catch(() => { itemsRequested.current = false; });
+  }, [wantsItems]);
+
+  useEffect(() => {
     const unlisten = listen(TAURI_EVENTS.LISTINGS_CHANGED, () => setRefreshKey(k => k + 1));
     return () => { unlisten.then(off => off()); };
   }, []);

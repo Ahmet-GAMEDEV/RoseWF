@@ -981,6 +981,10 @@ impl Wfm {
     // ── Catalogue and market data (public, no session) ────────────────────────
 
     fn get_public(&self, path: &str) -> Result<serde_json::Value, String> {
+        self.public_response(path)?.into_json().map_err(|e| format!("Parse: {}", e))
+    }
+
+    fn public_response(&self, path: &str) -> Result<ureq::Response, String> {
         self.wait();
         self.agent
             .get(&format!("{}{}", self.base, path))
@@ -988,14 +992,13 @@ impl Wfm {
             .set("platform", "pc")
             .set("User-Agent", USER_AGENT)
             .call()
-            .map_err(http_error)?
-            .into_json()
-            .map_err(|e| format!("Parse: {}", e))
+            .map_err(http_error)
     }
 
-    /// The full tradable item list, as WFM sends it.
-    pub fn items_raw(&self) -> Result<serde_json::Value, String> {
-        self.get_public("/v2/items").map(|j| j["data"].clone())
+    /// The full tradable item list, exactly as WFM sends it. Left unparsed so
+    /// that callers can read just what they keep.
+    pub fn items_raw_bytes(&self) -> Result<Vec<u8>, String> {
+        read_body(self.public_response("/v2/items")?)
     }
 
     /// Closed-sale statistics (48 hours and 90 days) for one item.
@@ -1019,6 +1022,20 @@ impl Wfm {
 // ==============================================================================
 // Pure helpers (no session, no network) — the tested core
 // ==============================================================================
+
+/// Largest response kept as bytes; the big downloads are a few megabytes.
+const MAX_BODY_BYTES: u64 = 32 * 1024 * 1024;
+
+/// The whole body of a response.
+pub fn read_body(response: ureq::Response) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(response.into_reader(), MAX_BODY_BYTES + 1), &mut body)
+        .map_err(|e| format!("Parse: {}", e))?;
+    if body.len() as u64 > MAX_BODY_BYTES {
+        return Err("Parse: response too large".into());
+    }
+    Ok(body)
+}
 
 /// Warframe uses Private Use Area glyphs for rank pips in some item names.
 /// Standard UI fonts render those glyphs as boxes, so omit them at the boundary.
