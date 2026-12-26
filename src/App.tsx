@@ -86,10 +86,11 @@ export default function App() {
     },
   }), [refresh]);
 
-  // Thousands of items, only needed by the trading tab and the market popup, so
-  // they are fetched when either is first opened. A failed fetch is retried the
-  // next time one is.
-  const wantsItems = page === "trading" || inspected !== null;
+  // Thousands of items, only needed by the trading tab, the market popup and the
+  // price watch search, so they are fetched when one is first opened. A failed
+  // fetch is retried the next time one is.
+  const [searchingItems, setSearchingItems] = useState(false);
+  const wantsItems = page === "trading" || inspected !== null || searchingItems;
   const itemsRequested = useRef(false);
   useEffect(() => {
     if (!wantsItems || itemsRequested.current) return;
@@ -178,7 +179,7 @@ export default function App() {
         </div>
         {page === "opportunities" && state && (
           <OpportunitiesView plan={state.plan} managed={state.managed} mode={state.mode} busy={state.busy} error={state.error}
-            onChanged={refresh} onInspect={setInspected} />
+            onChanged={refresh} onInspect={setInspected} wfmItems={items} onItemSearch={setSearchingItems} />
         )}
         {page === "analytics" && state && <AnalyticsView plan={state.plan} salesSummary={state.salesSummary} />}
         {intelOpened && (
@@ -192,7 +193,7 @@ export default function App() {
             refreshKey={refreshKey} autoStatus={state?.mode === "live" && state.config.autoStatus} />
         </div>
       </main>
-      <ToastStack soundAlerts={state?.config.soundAlerts ?? true} />
+      <ToastStack soundAlerts={state?.config.soundAlerts ?? true} onInspect={setInspected} />
       {inspected && (
         <ItemMarketPopup
           key={`${inspected.slug}:${inspected.rank ?? ""}:${inspected.subtype ?? ""}`}

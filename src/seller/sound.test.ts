@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { playOfferSound, playSaleSound } from "./sound.ts";
+import { playOfferSound, playSaleSound, playWatchlistSound } from "./sound.ts";
 
 const playAll = () => {
   playOfferSound(true);
   playOfferSound(false);
   playSaleSound();
+  playWatchlistSound();
 };
 
 // In this order: the module keeps the first context it manages to create.
@@ -36,4 +37,7 @@ test("an accepted offer rises and a low one falls", () => {
   assert.deepEqual(played.splice(0), [587, 880]);
   playOfferSound(false);
   assert.deepEqual(played.splice(0), [330, 277]);
+  // Unlike both of the other sounds: three rising bells, above them.
+  playWatchlistSound();
+  assert.deepEqual(played.splice(0), [1047, 1319, 1568]);
 });

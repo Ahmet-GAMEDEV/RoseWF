@@ -5,6 +5,8 @@ import { opportunities } from "./insights";
 import { buyerWhisper, detail, ItemName, lineValue, TrendBadge, type InspectedItem } from "./lines";
 import { BTN, CopyButton } from "./tableTools";
 import type { SellerState, SellLine } from "./types";
+import WatchlistPanel from "./WatchlistPanel";
+import type { WfmItem } from "../types/market";
 
 const ROW = "flex flex-wrap items-center gap-x-3 gap-y-1 rounded-6 px-2 py-1.5 hover:bg-white/5";
 
@@ -28,7 +30,7 @@ function NoPlan({ state, onChanged }: { state: Status; onChanged: () => void }) 
   const stopped = state.mode === "stopped";
   const shown = error ?? state.error;
   return (
-    <div className="flex h-full items-center justify-center p-6">
+    <div className="flex flex-1 shrink-0 items-center justify-center p-3">
       <div className="orokin-card max-w-110 p-6 text-center">
         <div className="text-22 text-orokin" aria-hidden="true">◈</div>
         <h2 className="mt-1 text-16 font-bold">Henüz fırsat listesi yok</h2>
@@ -48,28 +50,35 @@ function NoPlan({ state, onChanged }: { state: Status; onChanged: () => void }) 
 
 /** Takes only the parts of the state it shows, so that a new log line or offer
  *  does not render it again. */
-function OpportunitiesView({ plan, managed, mode, busy, error, onChanged, onInspect }: Status &
-  Pick<SellerState, "plan" | "managed"> & { onChanged: () => void; onInspect?: (item: InspectedItem) => void }) {
+function OpportunitiesView({ plan, managed, mode, busy, error, onChanged, onInspect, wfmItems, onItemSearch }: Status &
+  Pick<SellerState, "plan" | "managed"> & {
+    onChanged: () => void; onInspect?: (item: InspectedItem) => void;
+    wfmItems: WfmItem[]; onItemSearch: (open: boolean) => void;
+  }) {
   const found = useMemo(() => opportunities(plan), [plan]);
   const listed = useMemo(() => new Map(managed.map(m => [m.key, m.price])), [managed]);
-
-  if (!plan) return <NoPlan state={{ mode, busy, error }} onChanged={onChanged} />;
 
   const { buyers, rising, falling, valuable, cash } = found;
   const best = valuable[0];
 
+  // The watchlist needs no plan and keeps its place when one arrives.
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
-      <div className="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
-        <Kpi label="Anında nakit" value={`${cash}p`} tone="text-price-platinum"
-          note={`${buyers.length} alıcı teklifi`} title="Her alıcıya birer adet satarsan alacağın toplam" />
-        <Kpi label="Yükselişteki eşya" value={rising.length} tone="text-success" note="Fiyatı artanlar" />
-        <Kpi label="En yüksek potansiyel" value={best ? `${lineValue(best)}p` : "–"} tone="text-orokin-bright"
-          note={best ? `${best.name} ×${best.quantity}` : "Planda eşya yok"} title={best?.name} />
-        <Kpi label="Düşüş uyarısı" value={falling.length} tone={falling.length ? "text-danger" : "text-foreground"}
-          note="Fiyatı gerileyenler" />
-      </div>
+      {plan && (
+        <div className="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
+          <Kpi label="Anında nakit" value={`${cash}p`} tone="text-price-platinum"
+            note={`${buyers.length} alıcı teklifi`} title="Her alıcıya birer adet satarsan alacağın toplam" />
+          <Kpi label="Yükselişteki eşya" value={rising.length} tone="text-success" note="Fiyatı artanlar" />
+          <Kpi label="En yüksek potansiyel" value={best ? `${lineValue(best)}p` : "–"} tone="text-orokin-bright"
+            note={best ? `${best.name} ×${best.quantity}` : "Planda eşya yok"} title={best?.name} />
+          <Kpi label="Düşüş uyarısı" value={falling.length} tone={falling.length ? "text-danger" : "text-foreground"}
+            note="Fiyatı gerileyenler" />
+        </div>
+      )}
 
+      <WatchlistPanel wfmItems={wfmItems} onSearchOpenChange={onItemSearch} onInspect={onInspect} />
+
+      {!plan ? <NoPlan state={{ mode, busy, error }} onChanged={onChanged} /> : <>
       <Panel title="Anında Alıcılar" hint="Oyunda şu an alım emri veren oyuncular, en yüksek teklif önce" className="shrink-0">
         {buyers.length === 0 && <Empty>Şu an bekleyen alıcı yok.</Empty>}
         <ul>
@@ -170,6 +179,7 @@ function OpportunitiesView({ plan, managed, mode, busy, error, onChanged, onInsp
           </ul>
         </Panel>
       </div>
+      </>}
     </div>
   );
 }

@@ -2,17 +2,18 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
 import { useWindowActive } from "../shared/useWindowActive";
-import { busyWhisper, inviteWhisper, signed, TrendBadge } from "./lines";
-import { playOfferSound, playSaleSound } from "./sound";
+import { busyWhisper, inviteWhisper, signed, TrendBadge, type InspectedItem } from "./lines";
+import { playOfferSound, playSaleSound, playWatchlistSound } from "./sound";
 import { BTN, CopyButton } from "./tableTools";
 import type { Offer, TradeCompleted } from "./types";
+import type { WatchAlert } from "./watchlistLogic";
 
 const CLOSE_MS = 18_000;
 /** Older cards give way; offers stay listed on the seller page anyway. */
 const MAX_CARDS = 4;
 
-type Card = { id: number } & ({ offer: Offer } | { trade: TradeCompleted });
-type NewCard = { offer: Offer } | { trade: TradeCompleted };
+type NewCard = { offer: Offer } | { trade: TradeCompleted } | { alert: WatchAlert };
+type Card = { id: number } & NewCard;
 
 function Toast({ tone, title, onClose, children }: {
   tone: string; title: ReactNode; onClose: () => void; children: ReactNode;
@@ -77,8 +78,36 @@ function TradeBody({ trade }: { trade: TradeCompleted }) {
   );
 }
 
-/** New offers and finished trades, on top of whichever page is open. */
-export default function ToastStack({ soundAlerts }: { soundAlerts: boolean }) {
+function AlertBody({ alert, onInspect }: { alert: WatchAlert; onInspect?: (item: InspectedItem) => void }) {
+  const variant = [alert.rank != null ? `rank ${alert.rank}` : null, alert.subtype].filter(Boolean).join(", ");
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {variant && <span className="orokin-badge text-muted">{variant}</span>}
+        <span className="font-bold text-price-platinum">{alert.matchedPrice}p</span>
+        <span className="orokin-badge text-success">hedef {alert.side === "buy" ? "≤" : "≥"} {alert.targetPrice}p</span>
+      </div>
+      <p className="break-words">
+        {alert.side === "buy" ? "Satıcı" : "Alıcı"}: <strong>{alert.player}</strong>{" "}
+        <span className="text-muted">({alert.status === "ingame" ? "oyunda" : "çevrimiçi"})</span>
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <CopyButton label="Fısıltı kopyala" text={alert.whisper} />
+        {onInspect && (
+          <button type="button" className={BTN}
+            onClick={() => onInspect({ slug: alert.slug, name: alert.name, rank: alert.rank, subtype: alert.subtype })}>
+            Piyasayı gör
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** New offers, finished trades and price alerts, on top of whichever page is open. */
+export default function ToastStack({ soundAlerts, onInspect }: {
+  soundAlerts: boolean; onInspect?: (item: InspectedItem) => void;
+}) {
   const [cards, setCards] = useState<Card[]>([]);
   const nextId = useRef(0);
   // The listeners are registered once and read the setting of the moment.
@@ -100,9 +129,14 @@ export default function ToastStack({ soundAlerts }: { soundAlerts: boolean }) {
       if (sound.current) playSaleSound();
       show({ trade: payload });
     });
+    const alerts = listen<WatchAlert>(TAURI_EVENTS.WATCHLIST_ALERT, ({ payload }) => {
+      if (sound.current) playWatchlistSound();
+      show({ alert: payload });
+    });
     return () => {
       offers.then(off => off());
       trades.then(off => off());
+      alerts.then(off => off());
     };
   }, [show]);
 
@@ -112,6 +146,11 @@ export default function ToastStack({ soundAlerts }: { soundAlerts: boolean }) {
         <Toast key={card.id} onClose={() => dismiss(card.id)} tone={card.offer.accept ? "border-success/60" : "border-warning/60"}
           title={<><span className="text-orokin-bright">{card.offer.from}</span> almak istiyor</>}>
           <OfferBody offer={card.offer} />
+        </Toast>
+      ) : "alert" in card ? (
+        <Toast key={card.id} onClose={() => dismiss(card.id)} tone="border-orokin/60"
+          title={<>Hedef fiyat yakalandı · <span className="text-orokin-bright">{card.alert.name}</span></>}>
+          <AlertBody alert={card.alert} onInspect={onInspect} />
         </Toast>
       ) : (
         <Toast key={card.id} onClose={() => dismiss(card.id)} tone="border-void-teal/60"

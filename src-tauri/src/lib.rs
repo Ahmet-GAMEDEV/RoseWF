@@ -11,6 +11,7 @@ mod log_tail;
 mod paths;
 mod platform;
 pub mod seller;
+mod watchlist;
 mod wfm;
 mod wfm_commands;
 
@@ -24,11 +25,13 @@ use tauri_plugin_notification::NotificationExt;
 use seller::engine::{Engine, Mode, Notice, Offer, Sale, Snapshot};
 use seller::intel::MarketIntelReport;
 use seller::planner::{Config, Trend};
+use watchlist::{NewWatch, WatchAlert, WatchEvent, WatchItem, WatchPatch, WatchSide, Watchlist};
 use wfm::Wfm;
 
 pub(crate) struct AppState {
     pub wfm: Arc<Wfm>,
     pub engine: Arc<Engine>,
+    pub watchlist: Arc<Watchlist>,
     /// Hidden riven auctions are not in the profile listing; their ids are the
     /// only way to find them again.
     pub auction_ids: Mutex<Vec<String>>,
@@ -115,6 +118,33 @@ fn seller_dismiss_offer(state: State<AppState>, id: u64) {
     state.engine.dismiss_offer(id);
 }
 
+// ─── Price watch commands ─────────────────────────────────────────────────────
+
+#[tauri::command]
+fn watchlist_list(state: State<AppState>) -> Vec<WatchItem> {
+    state.watchlist.list()
+}
+
+#[tauri::command]
+fn watchlist_add(state: State<AppState>, watch: NewWatch) -> Result<WatchItem, String> {
+    state.watchlist.add(watch)
+}
+
+#[tauri::command]
+fn watchlist_update(state: State<AppState>, id: u64, patch: WatchPatch) -> Result<WatchItem, String> {
+    state.watchlist.update(id, patch)
+}
+
+#[tauri::command]
+fn watchlist_remove(state: State<AppState>, id: u64) -> Result<(), String> {
+    state.watchlist.remove(id)
+}
+
+#[tauri::command]
+fn watchlist_check_now(state: State<AppState>) -> Result<(), String> {
+    state.watchlist.check_now()
+}
+
 /// A made-up offer, so the user can see and hear what a real one does. It is not
 /// added to the offer list and nothing is sent to anyone.
 fn sample_offer() -> Offer {
@@ -184,6 +214,34 @@ fn format_sale_notification(s: &Sale, _trade_type: &str) -> (String, String) {
     };
     let body = if s.items.is_empty() { "Takas tamamlandı".to_string() } else { s.items.join(", ") };
     (title, body)
+}
+
+/// Title and body for a price watch that reached its target.
+fn format_watch_notification(a: &WatchAlert) -> (String, String) {
+    let title = format!("Hedef Fiyat Yakalandı: {} ({}p)", a.name, a.matched_price);
+    let (does, limit) = match a.side {
+        WatchSide::Buy => ("satıyor", '≤'),
+        WatchSide::Sell => ("alıyor", '≥'),
+    };
+    (title, format!("{} {does} · hedefin {limit} {}p", a.player, a.target_price))
+}
+
+fn watch_notifier(app: tauri::AppHandle) -> Box<dyn Fn(WatchEvent) + Send + Sync> {
+    Box::new(move |event| {
+        let alert = match event {
+            WatchEvent::Updated => {
+                let _ = app.emit("watchlist-updated", ());
+                return;
+            }
+            WatchEvent::Alert(alert) => alert,
+        };
+        let _ = app.emit("watchlist-alert", &alert);
+        let (title, body) = format_watch_notification(&alert);
+        let _ = app.notification().builder().title(title).body(body).show();
+        if app.try_state::<AppState>().is_some_and(|state| state.engine.should_flash_taskbar()) {
+            flash_taskbar(&app);
+        }
+    })
 }
 
 /// Ask for attention unless the user is already looking at the window.
@@ -278,7 +336,9 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "show" => show_main_window(app),
             "toggle_live" => toggle_live(app),
             "quit" => {
-                app.state::<AppState>().engine.shutdown();
+                let state = app.state::<AppState>();
+                state.watchlist.shutdown();
+                state.engine.shutdown();
                 app.exit(0);
             }
             _ => {}
@@ -369,7 +429,10 @@ pub fn run() {
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
-            app.manage(AppState { wfm, engine, auction_ids: Mutex::new(auction_ids) });
+            let watchlist = Watchlist::new(wfm.clone(), paths::data_dir(), watch_notifier(app.handle().clone()));
+            app.manage(AppState { wfm, engine, watchlist: watchlist.clone(), auction_ids: Mutex::new(auction_ids) });
+            // After `manage`: its notifier reads the state.
+            watchlist.spawn();
             // Its menu reads the state managed above.
             setup_tray(app);
             Ok(())
@@ -385,6 +448,11 @@ pub fn run() {
             seller_dismiss_offer,
             seller_all_sales,
             seller_test_notification,
+            watchlist_list,
+            watchlist_add,
+            watchlist_update,
+            watchlist_remove,
+            watchlist_check_now,
             market_intel_load,
             credentials::wfm_save_credentials,
             credentials::wfm_load_credentials,
@@ -426,7 +494,11 @@ pub fn run() {
                     }
                 }
             }
-            tauri::WindowEvent::Destroyed => window.state::<AppState>().engine.shutdown(),
+            tauri::WindowEvent::Destroyed => {
+                let state = window.state::<AppState>();
+                state.watchlist.shutdown();
+                state.engine.shutdown();
+            }
             _ => {}
         })
         .run(tauri::generate_context!())

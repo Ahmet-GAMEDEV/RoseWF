@@ -609,6 +609,28 @@ impl Wfm {
         mod_rank: Option<u32>,
         subtype: Option<&str>,
     ) -> Result<serde_json::Value, String> {
+        self.item_orders_capped(url_name, mod_rank, subtype, 15)
+    }
+
+    /// `item_orders` without the cap, from the same single request. The cap
+    /// keeps ingame users first, so it would hide a cheaper online one from a
+    /// price watch.
+    pub fn item_orders_uncapped(
+        &self,
+        url_name: &str,
+        mod_rank: Option<u32>,
+        subtype: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        self.item_orders_capped(url_name, mod_rank, subtype, usize::MAX)
+    }
+
+    fn item_orders_capped(
+        &self,
+        url_name: &str,
+        mod_rank: Option<u32>,
+        subtype: Option<&str>,
+        cap: usize,
+    ) -> Result<serde_json::Value, String> {
         validate_path_segment(url_name, "item name")?;
         let auth = self.auth_opt();
         self.wait();
@@ -668,8 +690,8 @@ impl Wfm {
                 .then_with(|| unit_price(b, 0.0).total_cmp(&unit_price(a, 0.0)))
                 .then_with(|| b["platinum"].as_i64().unwrap_or(0).cmp(&a["platinum"].as_i64().unwrap_or(0)))
         });
-        sell.truncate(15);
-        buy.truncate(15);
+        sell.truncate(cap);
+        buy.truncate(cap);
         // Built by hand: `json!` would serialise, and so copy, both lists again.
         let book = [("sell".to_string(), sell.into()), ("buy".to_string(), buy.into())];
         Ok(serde_json::Value::Object(book.into_iter().collect()))
@@ -1511,7 +1533,7 @@ pub(crate) mod tests {
         (address, server)
     }
 
-    fn answer_once(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+    pub(crate) fn answer_once(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
         let (address, server) = answer_in_order(vec![(status, body)]);
         (address, std::thread::spawn(move || server.join().unwrap().remove(0)))
     }

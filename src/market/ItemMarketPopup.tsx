@@ -6,6 +6,7 @@ import type { WfmItemInfo, WfmItemOrders, WfmPublicOrder, WfmStatPoint } from ".
 import type { WfmCreateOrderArgs } from "../types/tauri";
 import { invokeWfm } from "../lib/wfm";
 import { orderWhisper, pickSubtype, statsFor, unitPrice } from "./popupLogic";
+import WatchForm from "./WatchForm";
 
 // ── Tailwind class constants (formerly ItemMarketPopup.css) ───────────────────
 
@@ -340,6 +341,8 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
   const [ordersError, setOrdersError] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [prefill, setPrefill]   = useState<Prefill>({ price: 0, type: "sell" });
+  const [showWatch, setShowWatch] = useState(false);
+  const [watchNote, setWatchNote] = useState<string | null>(null);
 
   // Mod rank state — lifted here so orders re-fetch when rank changes
   const [modRankInput, setModRankInput] = useState(prefillModRank ?? 0);
@@ -430,8 +433,23 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
               {median48h && <div className={IMP_MEDIAN}>48 saatlik medyan <span className={IMP_MEDIAN_VALUE}>{fmt(median48h)}p</span></div>}
             </div>
           </div>
-          <button className={IMP_CLOSE} onClick={onClose} aria-label="Kapat" title="Kapat (Esc)">×</button>
+          <div className="flex items-center gap-3">
+            {watchNote && <span className={IMP_CREATE_SUCCESS} role="status">{watchNote}</span>}
+            {/* Waits for the item info: it decides which rank and subtype are watched. */}
+            <button type="button" className={IMP_LIST_BTN + " text-11! py-1!"} disabled={!infoLoaded} aria-expanded={showWatch}
+              title="Hedef fiyata ulaşılınca haber ver" onClick={() => { setShowWatch(v => !v); setWatchNote(null); }}>
+              🔔 Alarm Kur
+            </button>
+            <button className={IMP_CLOSE} onClick={onClose} aria-label="Kapat" title="Kapat (Esc)">×</button>
+          </div>
         </div>
+
+        {showWatch && (
+          <WatchForm slug={urlName} name={displayName} subtype={subtype ?? prefillSubtype ?? null}
+            rank={modMaxRank !== null ? modRankInput : prefillModRank ?? null}
+            bestSell={lowestSell} bestBuy={highestBuy}
+            onDone={note => { setShowWatch(false); setWatchNote(note); }} />
+        )}
 
         {/* ── Price chart ── */}
         {!loadingS && shownStats.length > 0 && <Sparkline data={shownStats} />}

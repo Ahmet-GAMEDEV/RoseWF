@@ -44,6 +44,11 @@ export function playOfferSound(accept: boolean) {
   else play([[330, 0, 0.16], [277, 0.2, 0.24]], "triangle");
 }
 
+/** Three quick high bells for a price that reached its target. */
+export function playWatchlistSound() {
+  play([[1047, 0, 0.22], [1319, 0.13, 0.22], [1568, 0.26, 0.6]], "triangle");
+}
+
 /** A short bright chord for a finished trade. */
 export function playSaleSound() {
   play([[659, 0, 0.3], [831, 0.05, 0.3], [988, 0.1, 0.45]], "sine");

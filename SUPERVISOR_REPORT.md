@@ -479,5 +479,30 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`66` modül, `365.25 kB` JS / `110.92 kB` gzip)
 
+---
+
+### [Product Director P3] Hedef Fiyat İzleme Listesi & Canlı Alarm (`Watchlist & Price Alerts`)
+- **Durum:** Tamamlandı
+- **Commit:** `feat(watchlist): add target price watchlist, background alerts, and popup quick-watch` (bu raporla birlikte push'landı)
+- **Kaynak / İlham:** `product-director` subagent araştırması — `eduair94/warframe`, `FireZenk/WFMTacker`, `r/Warframe` & `r/wartrade`.
+- **Ne yapıldı:**
+  1. **Rust İzleyici Motoru (`src-tauri/src/watchlist.rs`, `wfm.rs`, `lib.rs`):**
+     - `Watchlist` tek hafif thread + `Condvar` ile çalışır: 0 etkin alarmda süresiz uyur (0 ağ/CPU), aktifken 90 sn'de bir benzersiz `(slug, rank, subtype)` anahtarlarını tek `wfm.item_orders_uncapped()` çağrısıyla paylaşarak sorgular (`350 ms` nezaket aralığı + paylaşımlı 3 req/s rate-limit).
+     - `match_best_order()`: `offline` ve kullanıcının kendi emirlerini eler; paket emirlerde (`perTrade > 1`) alışta yukarı (`div_ceil`), satışta aşağı yuvarlanan birim fiyat kullanır; eşit fiyatta `ingame` oyuncuyu öne alır.
+     - `should_trigger()`: 30 dk spam cooldown + hedef yönünde fiyat iyileşmesinde erken tetikleme + saat geri alma koruması; `same_question()` ile istek yoldayken hedef değiştiyse bayat yanıt atılır; bozuk `watchlist.json` üzerine yazılmadan `watchlist.json.bad` olarak saklanır.
+     - `lib.rs`: 5 komut (`watchlist_list`, `watchlist_add`, `watchlist_update`, `watchlist_remove`, `watchlist_check_now`), `watchlist-alert` / `watchlist-updated` olayları, OS masaüstü bildirimi, görev çubuğu parlatma ve temiz kapanış.
+  2. **Frontend (`WatchlistPanel.tsx`, `WatchForm.tsx`, `watchlistLogic.ts`, `ItemMarketPopup.tsx`, `ToastStack.tsx`, `OpportunitiesView.tsx`, `sound.ts`, `App.tsx`):**
+     - `ItemMarketPopup` içine akıllı varsayılan fiyatlı (`%10` altı/üstü) **"🔔 Alarm Kur"** satır içi formu eklendi.
+     - `OpportunitiesView` içine plan olmasa bile erişilen **"Fiyat Alarmları"** paneli (`aktif / 20`, satır içi hedef fiyat düzenleme, etkin/duraklat, tek tık fısıltı kopyala, şimdi kontrol et, tembel eşya araması) eklendi.
+     - `ToastStack` 3. kart türü ("Hedef fiyat yakalandı" + `Fısıltı kopyala` + `Piyasayı gör` popup açma) ve yeni Web Audio `playWatchlistSound()` çanı eklendi.
+- **Supervisor Denetimi:** `watchlist.rs`, `lib.rs`, `wfm.rs` ve `WatchlistPanel.tsx` satır satır incelendi; Linux + Windows (`x86_64-pc-windows-gnu`) clippy (0 uyarı) ve 310 birim testi uyarısız geçti.
+- **Değişen dosyalar:** `src-tauri/src/watchlist.rs` (yeni), `src-tauri/src/lib.rs`, `src-tauri/src/wfm.rs`, `src/constants/tauri.ts`, `src/seller/WatchlistPanel.tsx` (yeni), `src/market/WatchForm.tsx` (yeni), `src/seller/watchlistLogic.ts` (yeni), `src/seller/watchlistLogic.test.ts` (yeni), `src/seller/sound.ts`, `src/seller/sound.test.ts`, `src/seller/ToastStack.tsx`, `src/seller/OpportunitiesView.tsx`, `src/market/ItemMarketPopup.tsx`, `src/App.tsx`
+- **Doğrulama çıktıları:**
+  - `npm test` → **66 passed, 0 failed** (+7 yeni frontend testi)
+  - `cargo test` → **244 passed, 0 failed** (+13 yeni Rust testi; **toplam 310 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`69` modül, `374.36 kB` JS / `113.46 kB` gzip)
+
+
 
 

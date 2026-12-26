@@ -91,16 +91,17 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
   - *Tamamlandı & Product Director Onaylı:* Kesin `E[max(X1..X4)]` CDF formülüyle Solo Intact/Radiant + 4'lü Intshare/Radshare EV, Arıtma ROI (`+p/100 trace`), kapalı Intact/Radiant piyasa fiyatı, 5 kararlı şeffaf karar motoru, FrameForge envanterinden salt-okunur relic sayımı, 6. şablon **"🔮 Relic Danışmanı"** (KPI kartları, 7 sıralama, 50'şerli ARIA grid + açılır 6 ödül kırılımı + tek tık canlı WFM) eklendi; 284 test (228 Rust + 56 frontend), Linux & Windows clippy 0 uyarı.
 - [x] **P2. Prime Set Bozdurma vs Birleştirme & Likidite Analizi (`Set vs. Parts`):**
   - *Tamamlandı:* Ortak `planner::prime_recipes` kesin tarif yürüyücüsü (2× parça çarpımı dahil) + `Catalog` önek fallback'i (`Yaklaşık` rozeti), eksik fiyatlı set elemesi, darboğaz günlük likidite sınıfı (`bottleneck_part`), Vaulted + envanter tamamlama (`owned_copies`/`missing_cost`) ve 7. şablon **"⚖️ Set vs Parça"** (4 KPI, 7 sıralama, 50'şerli ARIA grid + parça kırılımı + tek tık canlı WFM) eklendi; 290 test (231 Rust + 59 frontend), Linux & Windows clippy 0 uyarı.
-- [ ] **P3. Hedef Fiyat İzleme Listesi & Canlı Alarm (`Watchlist & Price Alerts`):**
-  - WFM 3 istek/sn limitine saygılı hedef alış/satış fiyat takibi, 0 alarmda 0 ağ yükü, spam cooldown koruması ve A7 ses/toast/bildirim altyapısıyla tek tık fısıltı uyarısı.
-- [ ] **P4. Mod Yükseltme (R0→R10 Endo ROI) & Loid Vosfor/Arcane Paket EV Hesaplayıcısı:**
-  - `relics.run` `mod_rank=0` vs `max_rank` farkından 1000 Endo başına en yüksek platin getiren modlar ve 200 Vosfor paketleri (geometrik geri dönüşüm dahil) EV analizi.
-- [ ] **P5. Sendika Standing → Platin Dönüştürücü (`Syndicate Standing Optimizer`):**
-  - 6 ana sendikanın 25k Standing Augment modları için `Plat / 25k Standing` ve satış hızı sıralaması.
-- [ ] **P6. Canlı Baro Ki'Teer Kâr Panosu & Ducanator (`Baro Live Valuator & Ducat/Plat Efficiency`):**
-  - Resmi `voidTrader` canlı envanteri için `Plat / 100 Ducat` kârı + acil Dukat kasmak için en verimli `Ducat / Plat` Prime parçaları.
-- [ ] **P7. Akıllı Takas Defteri, FIFO Net Kâr & Portföy Likidite Analitiği (`Flip Ledger & Session P&L`):**
-  - `EE.log` alım/satım FIFO net kâr eşleştirmesi, oturum `p/saat` performansı ve portföy likidite kırılımı.
+- [x] **P3. Hedef Fiyat İzleme Listesi & Canlı Alarm (`Watchlist & Price Alerts`):**
+  - *Tamamlandı:* `watchlist.rs` (Condvar uyku/uyanma ile 0 alarmda 0 CPU/ağ, 90 sn tur, tekil `(slug, rank, subtype)` istek paylaşımı, `item_orders_uncapped`, paket birim fiyat yuvarlaması, kendi emrini/offline'ı eleme, 30 dk cooldown + daha iyi fiyatta erken tetikleme, yarış durumu koruması, bozuk dosya yedeği), `lib.rs` 5 komut + masaüstü/görev çubuğu bildirimi, `ToastStack` 3. kart + `playWatchlistSound()`, `ItemMarketPopup` "🔔 Alarm Kur" ve `OpportunitiesView` içinde plan olmasa bile erişilen `WatchlistPanel` eklendi; 310 test (244 Rust + 66 frontend), Linux & Windows clippy 0 uyarı.
+- [ ] **P5. [Öncelik #1] Sıfır Alt-Tab Tam Ticaret Otomasyonu (`Zero-Alt-Tab Autopilot`):**
+  - 10 sn oyun/envanter/kota gözcüsü, `EE.log` Görev/Dojo durum otomasyonu (15 sn debounce), kabul edilen teklifte otomatik yerel pano (`/invite`/cevap/görevdeyken `2 dk`), takas sonrası teklif kuyruğu temizleme ve alım (`purchase`) sonrası WFM alım emrini (WTB) otomatik kapatma.
+- [ ] **P6. [Öncelik #2] "Gelecek İçin Stok Yap" Yatırım Danışmanı & İnteraktif Al-Sat Fiyat/Hacim Grafikleri:**
+  - 30 günlük `relics.run` tarihçesinden dip/zirve Z-score & SMA stoklama sinyalleri ve her eşya için interaktif 7g/30g fiyat/hacim/MA SVG grafikleri.
+- [ ] **P7. [Öncelik #3] Aşırı Rust & Arka Plan Sıfıra Yakın RAM Optimizasyonu:**
+  - Windows working set budama (`SetProcessWorkingSetSizeEx` / `EmptyWorkingSet`), gizli/sekme-dışı ağır rapor tahliyesi, derin Rust bellek sıkılaştırma ve canlı RAM göstergesi + tek tık bellek temizleme.
+- [ ] **P4. Mod Yükseltme (R0→R10 Endo ROI), Arcane R0↔Max Arbitrajı & 10 Loid Vosfor Paket EV:**
+  - `relics.run` `mod_rank=0` vs `max_rank` farkından 1000 Endo başına en yüksek platin getiren modlar, Arcane R0×21 vs R5 arbitrajı ve 10 Loid 200 Vosfor paketi (geometrik geri dönüşüm dahil) EV analizi.
+
 
 
 
