@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Empty, Kpi, Panel } from "./cards";
 import { opportunities } from "./insights";
@@ -17,7 +17,9 @@ function Name({ line, note, onInspect }: { line: SellLine; note?: string; onInsp
   );
 }
 
-function NoPlan({ state, onChanged }: { state: SellerState; onChanged: () => void }) {
+type Status = Pick<SellerState, "mode" | "busy" | "error">;
+
+function NoPlan({ state, onChanged }: { state: Status; onChanged: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const start = () => {
     setError(null);
@@ -44,14 +46,14 @@ function NoPlan({ state, onChanged }: { state: SellerState; onChanged: () => voi
   );
 }
 
-export default function OpportunitiesView({ state, onChanged, onInspect }: {
-  state: SellerState; onChanged: () => void; onInspect?: (item: InspectedItem) => void;
-}) {
-  const { plan, managed } = state;
+/** Takes only the parts of the state it shows, so that a new log line or offer
+ *  does not render it again. */
+function OpportunitiesView({ plan, managed, mode, busy, error, onChanged, onInspect }: Status &
+  Pick<SellerState, "plan" | "managed"> & { onChanged: () => void; onInspect?: (item: InspectedItem) => void }) {
   const found = useMemo(() => opportunities(plan), [plan]);
   const listed = useMemo(() => new Map(managed.map(m => [m.key, m.price])), [managed]);
 
-  if (!plan) return <NoPlan state={state} onChanged={onChanged} />;
+  if (!plan) return <NoPlan state={{ mode, busy, error }} onChanged={onChanged} />;
 
   const { buyers, rising, falling, valuable, cash } = found;
   const best = valuable[0];
@@ -171,3 +173,5 @@ export default function OpportunitiesView({ state, onChanged, onInspect }: {
     </div>
   );
 }
+
+export default memo(OpportunitiesView);

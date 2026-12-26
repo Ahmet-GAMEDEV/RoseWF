@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "./constants/tauri";
 import ItemMarketPopup from "./market/ItemMarketPopup";
 import WfmTrading from "./market/WfmTrading";
+import { keepSame } from "./shared/keepSame";
+import { createPollSchedule } from "./shared/pollSchedule";
 import { useWindowActive } from "./shared/useWindowActive";
 import type { InspectedItem } from "./seller/lines";
 import AnalyticsView from "./seller/AnalyticsView";
@@ -28,10 +30,6 @@ const STATUS: Record<Mode, { label: string; color: string }> = {
   trial: { label: "Deneme", color: "text-orokin" },
   stopped: { label: "Durduruldu", color: "text-muted" },
 };
-
-const POLL_MS = 2000;
-/** While nobody can see the window. Sounds and toasts arrive as events, not by polling. */
-const HIDDEN_POLL_MS = 15000;
 
 function Emblem() {
   return (
@@ -64,28 +62,26 @@ export default function App() {
       .then(next => {
         if (!next) return;
         seen.current = { version: next.version, planVersion: next.planVersion, username: next.username };
-        setState(prev => (next.planUnchanged ? { ...next, plan: prev?.plan ?? null } : next));
+        setState(prev => ({
+          ...next,
+          plan: next.planUnchanged ? prev?.plan ?? null : next.plan,
+          managed: keepSame(prev?.managed, next.managed),
+          salesSummary: keepSame(prev?.salesSummary, next.salesSummary),
+        }));
       })
       .catch(() => {});
   }, []);
-  useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | undefined;
-    const schedule = () => {
-      clearInterval(timer);
-      timer = setInterval(refresh, document.hidden ? HIDDEN_POLL_MS : POLL_MS);
-    };
-    const onVisibility = () => {
-      if (!document.hidden) refresh();
-      schedule();
-    };
-    refresh();
-    schedule();
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [refresh]);
+  useEffect(() => createPollSchedule({
+    refresh,
+    isHidden: () => document.hidden,
+    // Wrapped: the browser's timers must not be called as methods of this object.
+    setInterval: (run, ms) => window.setInterval(run, ms),
+    clearInterval: timer => window.clearInterval(timer),
+    onVisibilityChange: changed => {
+      document.addEventListener("visibilitychange", changed);
+      return () => document.removeEventListener("visibilitychange", changed);
+    },
+  }), [refresh]);
 
   // Thousands of items, only needed by the trading tab and the market popup, so
   // they are fetched when either is first opened. A failed fetch is retried the
@@ -173,8 +169,11 @@ export default function App() {
         <div className={page === "seller" ? "h-full" : "hidden"}>
           {state && <SellerView state={state} onChanged={refresh} onInspect={setInspected} />}
         </div>
-        {page === "opportunities" && state && <OpportunitiesView state={state} onChanged={refresh} onInspect={setInspected} />}
-        {page === "analytics" && state && <AnalyticsView state={state} />}
+        {page === "opportunities" && state && (
+          <OpportunitiesView plan={state.plan} managed={state.managed} mode={state.mode} busy={state.busy} error={state.error}
+            onChanged={refresh} onInspect={setInspected} />
+        )}
+        {page === "analytics" && state && <AnalyticsView plan={state.plan} salesSummary={state.salesSummary} />}
         {/* Stays mounted: it restores the session and collects whispers. */}
         <div className={page === "trading" ? "h-full overflow-y-auto" : "hidden"}>
           <WfmTrading wfmItems={items} imageMap={imageMap} onNewWhisper={onNewWhisper} onLoginChange={onLoginChange}

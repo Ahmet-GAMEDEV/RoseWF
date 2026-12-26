@@ -1,11 +1,11 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Empty, Kpi, Panel } from "./cards";
 import { downloadCsv, planToCsv, salesToCsv } from "./exportCsv";
 import { BTN } from "./tableTools";
 import { planLines } from "./insights";
 import { KINDS, lineValue, signed, totalValue } from "./lines";
-import type { DailyStat, Plan, Sale, SalesSummary, SellerState, TopSoldItem } from "./types";
+import type { DailyStat, Plan, Sale, SalesSummary, SellLine, TopSoldItem } from "./types";
 
 const tone = (platinum: number) => (platinum >= 0 ? "text-price-platinum" : "text-danger");
 
@@ -77,17 +77,17 @@ function DailyChart({ series }: { series: DailyStat[] }) {
   );
 }
 
-function Categories({ plan }: { plan: Plan | null }) {
+function Categories({ lines, planned }: { lines: SellLine[]; planned: boolean }) {
   const rows = useMemo(() => {
     const sums = new Map<keyof typeof KINDS, number>();
-    for (const line of planLines(plan)) sums.set(line.kind, (sums.get(line.kind) ?? 0) + lineValue(line));
+    for (const line of lines) sums.set(line.kind, (sums.get(line.kind) ?? 0) + lineValue(line));
     const all = [...sums.values()].reduce((a, b) => a + b, 0);
     return [...sums]
       .sort((a, b) => b[1] - a[1])
       .map(([kind, platinum]) => ({ kind, platinum, share: all ? (platinum / all) * 100 : 0 }));
-  }, [plan]);
+  }, [lines]);
 
-  if (rows.length === 0) return <Empty>{plan ? "Planda satılacak eşya yok." : "Plan hazır olunca dağılım burada görünür."}</Empty>;
+  if (rows.length === 0) return <Empty>{planned ? "Planda satılacak eşya yok." : "Plan hazır olunca dağılım burada görünür."}</Empty>;
   return (
     <ul className="flex flex-col gap-2">
       {rows.map(r => (
@@ -146,8 +146,8 @@ function TradeSummary({ summary: s }: { summary: SalesSummary }) {
   );
 }
 
-export default function AnalyticsView({ state }: { state: SellerState }) {
-  const { plan, salesSummary: s } = state;
+function AnalyticsView({ plan, salesSummary: s }: { plan: Plan | null; salesSummary: SalesSummary }) {
+  const lines = useMemo(() => planLines(plan), [plan]);
   const [exportError, setExportError] = useState<string | null>(null);
   const exportSales = () => {
     setExportError(null);
@@ -156,9 +156,9 @@ export default function AnalyticsView({ state }: { state: SellerState }) {
       .catch(e => setExportError(String(e)));
   };
   const portfolio = useMemo(() => ({
-    platinum: totalValue(planLines(plan)),
+    platinum: totalValue(lines),
     ducats: plan?.ducats.reduce((sum, d) => sum + d.ducats * d.quantity, 0) ?? 0,
-  }), [plan]);
+  }), [plan, lines]);
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
@@ -166,7 +166,7 @@ export default function AnalyticsView({ state }: { state: SellerState }) {
         <TradeSummary summary={s} />
         <div className="flex flex-wrap gap-2">
           <button type="button" className={BTN} disabled={s.totalCount === 0} onClick={exportSales}>Takasları CSV indir</button>
-          <button type="button" className={BTN} disabled={!plan || planLines(plan).length === 0}
+          <button type="button" className={BTN} disabled={lines.length === 0}
             onClick={() => plan && downloadCsv(`frameforge-plan-${today()}.csv`, planToCsv(plan))}>
             Planı CSV indir
           </button>
@@ -200,9 +200,11 @@ export default function AnalyticsView({ state }: { state: SellerState }) {
       </Panel>
 
       <div className="grid shrink-0 gap-3 md:grid-cols-2">
-        <Panel title="Portföy Dağılımı" hint="Satılacak + sırada, platine göre"><Categories plan={plan} /></Panel>
+        <Panel title="Portföy Dağılımı" hint="Satılacak + sırada, platine göre"><Categories lines={lines} planned={plan !== null} /></Panel>
         <Panel title="En Çok Kazandıran 5 Eşya" hint="Kayıtlı takaslar"><Leaders items={s.topItems} /></Panel>
       </div>
     </div>
   );
 }
+
+export default memo(AnalyticsView);

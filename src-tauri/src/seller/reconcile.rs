@@ -147,13 +147,27 @@ pub fn reconcile(
             .take(limits.max_creates);
         out.actions.extend(fresh.map(|l| Action::Create { key: l.key.clone() }));
     }
+    // ensures: only our own orders are changed, and growth stays within limits.
+    debug_assert!(
+        out.actions.iter().all(|a| match a {
+            Action::Update { order_id, .. } | Action::Delete { order_id, .. } => managed.contains_key(order_id),
+            Action::Create { .. } => true,
+        }),
+        "reconcile: touches a listing it did not open"
+    );
+    debug_assert!(
+        out.actions.iter().filter(|a| matches!(a, Action::Create { .. })).count()
+            <= if limits.may_grow { limits.max_creates } else { 0 },
+        "reconcile: creates beyond the limits"
+    );
     out
 }
 
 /// Which listings a finished in-game trade completes. The game names a set by
 /// its parts, so sets are matched first and use up their parts.
 ///
-/// `sets` maps a set's listing key to the parts it consists of.
+/// `sets` maps a set's listing key to the parts it consists of, each named once
+/// with a count above 0, as `planner::prime_sets` builds them.
 pub fn match_sale(
     offered: &[(String, i64)],
     orders: &[LiveOrder],
@@ -176,12 +190,19 @@ pub fn match_sale(
         }
     }
     for order in orders {
-        let n = left.get(order.key.as_str()).copied().unwrap_or(0).min(i64::from(order.quantity));
+        // A set may already be partly closed through its parts.
+        let done: u32 = closed.iter().filter(|c| c.0 == order.id).map(|c| c.1).sum();
+        let n = left.get(order.key.as_str()).copied().unwrap_or(0).min(i64::from(order.quantity - done));
         if n > 0 {
             *left.entry(&order.key).or_insert(0) -= n;
             closed.push((order.id.clone(), n as u32));
         }
     }
+    // ensures: no order is closed beyond what it lists.
+    debug_assert!(
+        orders.iter().all(|o| closed.iter().filter(|c| c.0 == o.id).map(|c| c.1).sum::<u32>() <= o.quantity),
+        "match_sale: closes more than is listed"
+    );
     closed
 }
 

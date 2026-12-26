@@ -343,3 +343,32 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda tüm Linux ve Windows çapraz derleme kontrolleri uyarısız geçti. Tüm diff'ler incelendi; `near_sets` çift-sayım ve kilitli parça korumaları, `FastCash` taban korumaları ve CSV formül koruması doğrulandı.
 - **Değişen dosyalar:** `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/lib.rs`, `src/seller/types.ts`, `src/seller/format.ts`, `src/seller/format.test.ts`, `src/seller/lines.tsx`, `src/seller/insights.ts`, `src/seller/OpportunitiesView.tsx`, `src/seller/AnalyticsView.tsx`, `src/seller/SellerSettings.tsx`, `src/seller/SellerView.tsx`, `src/seller/ToastStack.tsx`, `src/seller/exportCsv.ts` (yeni), `src/seller/exportCsv.test.ts` (yeni)
 - **Doğrulama çıktıları:** `npm test` → **36 passed, 0 failed** (+9 yeni frontend testi); `cargo test` → **196 passed, 0 failed** (+10 yeni Rust testi); `cargo clippy --all-targets` (Linux) → **0 uyarı**; `cargo check` & `cargo clippy --target x86_64-pc-windows-gnu --all-targets` (Windows) → **0 hata, 0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Otonom Denetim A13] Rattle Değerlendirmesi, Rattle-Tarzı Sözleşme/İnvaryant Doğrulama Paketi, Poll Testleri & Tam Çapraz Doğrulama
+- **Durum:** Tamamlandı
+- **Commit:** `perf(verify): add Rattle-style contracts, invariant suite, pollSchedule tests, and memoization` (bu raporla birlikte push'landı)
+- **Rattle (`anthropics/rattle`) Teknik Değerlendirmesi:**
+  - Anthropic'in 17 Aralık 2026'da yayımladığı `anthropics/rattle` dili ve AnTT kanıt yardımcısı bağımsız olarak incelendi.
+  - **Üretim kararı: Uygulama Rust'ta kalır, Rattle'a taşınmaz.** Nedenleri:
+    1. Resmi README'de **"Research preview. Not maintained and not accepting contributions"** ve **"güvenlik denetiminden geçmedi, üretimde kullanmayın"** uyarısı yer alıyor.
+    2. Yalnızca glibc-siz **x86-64 Linux** çalıştırılabilirleri üretiyor — **Windows hedefi yok**, bu nedenle Windows 10/11 Tauri masaüstü uygulamamızda derlenemez.
+    3. C FFI çağrıları bulunsa da sözleşmeleri kanıtlanmadan aksiyom olarak kabul ediliyor; kendi O3 backend'i mevcut ama Windows/Tauri ekosisteminde Rust'ın (`opt-level = "s"`, `lto = true`, `strip = true`) yerini alacak olgunlukta değil.
+  - **Alınan fikir:** Rattle'ın `requires`/`ensures` sözleşme yaklaşımı, sıfır release maliyetli `debug_assert!` son-koşulları ve binlerce deterministik senaryolu invaryant test paketi olarak saf Rust çekirdeğimize taşındı.
+- **Ne yapıldı:**
+  1. **Sözleşmeler & Yakalanan 2 Gerçek Hata (`planner.rs`, `reconcile.rs`, `contracts_tests.rs`, `wfm.rs`):**
+     - `floored_list_price`, `fast_cash_price`, `rising_price`, `reconcile` ve `match_sale` fonksiyonlarına release'te 0 maliyetli `debug_assert!` son-koşulları eklendi.
+     - Sabit tohumlu xorshift64 üreteciyle 6 ana değişmez (20.000 fiyatlama, 1.800 çok-stratejili plan + `near_sets`, `reconcile`, `match_sale`, `RateLimiter::try_acquire_at`, `Config::sanitized` idempotency) doğrulandı.
+     - Bu testler 2 gerçek köşe hatasını ortaya çıkarıp düzeltti: (1) `prime_sets()` artık aynı parçayı iki kez listeleyen reçeteleri kaynakta birleştiriyor (eksik kopyayla set ilanı riskini kapattı ve `near_sets()` içindeki geçici `needs` vektör tahsisini tamamen kaldırdı); (2) `match_sale()` bir takasta hem set hem parçaları geldiğinde ilan adedinden fazla kapatma yapamıyor.
+  2. **Otomatik Poll/Görünürlük Doğrulaması (`pollSchedule.ts`, `pollSchedule.test.ts`, `App.tsx`):** `App.tsx`'teki görünürken 2 sn / gizliyken 15 sn + görünürde anında yenileme akışı bağımlılık enjeksiyonlu `createPollSchedule()` modülüne çıkarılıp 5 birim testiyle doğrulandı.
+  3. **Gerçek `React.memo` Optimizasyonu (`keepSame.ts`, `keepSame.test.ts`, `OpportunitiesView.tsx`, `AnalyticsView.tsx`):** Her poll'da yeni nesne referansları oluştuğu için `keepSame()` ile değişmeyen `salesSummary`/`managed` referansları korunuyor; iki görünüm yalnızca gösterdiği prop'ları alıp `React.memo` ile sarıldı ve `AnalyticsView` `planLines` hesabını tek `useMemo`'da paylaşıyor.
+- **Supervisor Denetimi:** Tüm diff'ler satır satır incelendi, 3 ufak boşluk düzeltmesi yapıldı; Linux, Windows çapraz derleme (`x86_64-pc-windows-gnu` + `mingw-w64`) ve `[profile.release]` tam derlemesi bağımsız çalıştırılıp geçti.
+- **Değişen dosyalar:** `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/reconcile.rs`, `src-tauri/src/seller/mod.rs`, `src-tauri/src/seller/contracts_tests.rs` (yeni), `src-tauri/src/wfm.rs`, `src/App.tsx`, `src/shared/pollSchedule.ts` (yeni), `src/shared/pollSchedule.test.ts` (yeni), `src/shared/keepSame.ts` (yeni), `src/shared/keepSame.test.ts` (yeni), `src/seller/OpportunitiesView.tsx`, `src/seller/AnalyticsView.tsx`
+- **Doğrulama çıktıları:**
+  - `npm test` → **42 passed, 0 failed** (+6 yeni frontend testi)
+  - `cargo test` → **203 passed, 0 failed** (+7 yeni Rust sözleşme/invaryant testi; **toplam 245 test**)
+  - `cargo clippy --all-targets` (Linux) → **0 uyarı**
+  - `cargo check` & `cargo clippy --target x86_64-pc-windows-gnu --all-targets` (Windows) → **0 hata, 0 uyarı**
+  - `npm run build` → başarılı
+  - `cargo build --release` (`lto = true`, `strip = true`, `opt-level = "s"`) → başarılı (`frameforge-trader`: **8.1 MB**, `plan`: **1.1 MB**)

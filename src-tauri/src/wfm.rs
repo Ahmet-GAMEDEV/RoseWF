@@ -80,21 +80,25 @@ pub struct WfmRivenAttribute {
 // sleep; the caller sleeps *after* the lock is released so no request blocks
 // another while merely waiting its turn.
 
-struct RateLimiter {
+pub(crate) struct RateLimiter {
     times: VecDeque<Instant>,
     limit: usize,
     window: Duration,
 }
 
 impl RateLimiter {
-    fn new(limit: usize, window: Duration) -> Self {
+    pub(crate) fn new(limit: usize, window: Duration) -> Self {
         Self { times: VecDeque::new(), limit, window }
     }
 
     /// Returns None if a slot is available (and records the timestamp),
     /// or Some(duration) if the caller should sleep before retrying.
     fn try_acquire(&mut self) -> Option<Duration> {
-        let now = Instant::now();
+        self.try_acquire_at(Instant::now())
+    }
+
+    /// `try_acquire` at a given moment, so tests can choose the timing.
+    pub(crate) fn try_acquire_at(&mut self, now: Instant) -> Option<Duration> {
         let wait = self.blocked_for(now);
         if wait.is_none() {
             self.times.push_back(now);

@@ -9,6 +9,8 @@
 //! * `engine`    the loop that ties them together and is the only writer
 
 pub mod catalog;
+#[cfg(test)]
+mod contracts_tests;
 pub mod engine;
 pub mod market;
 pub mod planner;

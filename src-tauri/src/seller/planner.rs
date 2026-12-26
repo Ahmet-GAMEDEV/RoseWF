@@ -317,7 +317,7 @@ pub struct SetRecipe {
     pub product: String,
     pub name: String,
     pub built: bool,
-    /// (unique name, copies needed)
+    /// (unique name, copies needed); each name once, copies above 0.
     pub parts: Vec<(String, i64)>,
 }
 
@@ -332,7 +332,14 @@ fn is_built(product: &str, inv: &Inventory, game: &GameData) -> bool {
 pub fn prime_sets(inv: &Inventory, game: &GameData, catalog: &Catalog) -> Vec<SetRecipe> {
     fn walk(c: &Component, times: i64, catalog: &Catalog, out: &mut Vec<(String, i64)>) {
         if catalog.by_ref(&c.unique_name).is_some() {
-            out.push((c.unique_name.clone(), c.count * times));
+            // A recipe may name one part twice: each part is listed once, with
+            // the total it needs.
+            let need = c.count * times;
+            match out.iter_mut().find(|p| p.0 == c.unique_name) {
+                Some(part) => part.1 += need,
+                None if need > 0 => out.push((c.unique_name.clone(), need)),
+                None => {}
+            }
             return;
         }
         for child in c.components.iter().filter(|d| d.name.contains("Prime")) {
@@ -497,7 +504,10 @@ pub fn rising_price(base: u32, sales: Sales, book: &Book, listed: Option<Listed>
     let raised = typical_ask(book).map_or(target, |ask| ask.max(target)).min(ceiling);
     // Rounding must not step over the ceiling; the nudge absorbs float noise.
     let price = raised.round().min((ceiling + 1e-9).floor()) as u32;
-    (price > base).then_some(price)
+    let out = (price > base).then_some(price);
+    // ensures: a raise is above `base` and never above the ceiling.
+    debug_assert!(out.is_none_or(|p| p > base && f64::from(p) <= ceiling + 1e-9), "rising_price: {out:?}");
+    out
 }
 
 /// The price to list at: next to the cheapest serious sellers, never far above
@@ -543,18 +553,21 @@ pub fn list_price(sales: Sales, book: &Book, listed: Option<Listed>) -> u32 {
 /// this item is listed for. Otherwise a discount would remove the listing, and
 /// the next round would open it afresh at the full price, again and again. A
 /// market that is below the floor without any discount still drops the item.
-fn floored_list_price(sales: Sales, book: &Book, listed: Option<Listed>, floor: u32) -> u32 {
+pub(super) fn floored_list_price(sales: Sales, book: &Book, listed: Option<Listed>, floor: u32) -> u32 {
     let price = list_price(sales, book, listed);
-    if price < floor && list_price(sales, book, None) >= floor {
+    let out = if price < floor && list_price(sales, book, None) >= floor {
         floor
     } else {
         price
-    }
+    };
+    // ensures: an age discount alone never takes a listing under the floor.
+    debug_assert!(list_price(sales, book, None) < floor || out >= floor, "floored_list_price: {out} < {floor}");
+    out
 }
 
 /// The fast-cash price: down to the cheapest seller, or up to a buyer who bids
 /// more, but never under `floor` or 60 % of the sale value and never above `base`.
-fn fast_cash_price(base: u32, sales: Sales, book: &Book, floor: u32) -> u32 {
+pub(super) fn fast_cash_price(base: u32, sales: Sales, book: &Book, floor: u32) -> u32 {
     let Some(&cheapest) = book.asks.first() else { return base };
     // The nudge absorbs float noise, so that 0.6 * 20 stays 12.
     let least = floor.max((0.6 * sales.value - 1e-9).ceil() as u32);
@@ -563,7 +576,10 @@ fn fast_cash_price(base: u32, sales: Sales, book: &Book, floor: u32) -> u32 {
         .first()
         .filter(|b| sales.weekly >= 10.0 && b.price <= 1.5 * sales.value)
         .map_or(0, |b| b.price.round() as u32);
-    base.min((cheapest.round() as u32).max(bid).max(least))
+    let out = base.min((cheapest.round() as u32).max(bid).max(least));
+    // ensures: never above `base`; never under the floor or 60 % unless `base` is.
+    debug_assert!(out <= base && out >= floor.min(base) && out >= least.min(base), "fast_cash_price: {out}");
+    out
 }
 
 struct Candidate<'a> {
@@ -915,17 +931,10 @@ fn near_sets(
             if locked.contains(item.slug.as_str()) {
                 return None;
             }
-            // A recipe may name one part twice.
-            let mut needs: Vec<(&str, i64)> = Vec::with_capacity(set.parts.len());
-            for (part, count) in &set.parts {
-                match needs.iter_mut().find(|n| n.0 == part.as_str()) {
-                    Some(need) => need.1 += count,
-                    None => needs.push((part, *count)),
-                }
-            }
             let (mut owned_parts, mut total_parts, mut owned_value) = (0, 0, 0.0);
             let mut missing = None;
-            for (part, need) in needs {
+            for (part, need) in &set.parts {
+                let (part, need) = (part.as_str(), *need);
                 let holding = held.get(part);
                 let free = holding.map_or(0, |h| h.free) - used.get(part).copied().unwrap_or(0);
                 let have = free.clamp(0, need);
