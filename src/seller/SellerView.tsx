@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
 import type { DucatLine, KeepLine, Mode, Sale, SalesSummary, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
-import { buyerWhisper, detail, KINDS, signed, totalValue, TrendBadge } from "./lines";
+import { buyerWhisper, detail, ItemName, KINDS, signed, totalValue, TrendBadge, type InspectedItem } from "./lines";
 import SellerSettings from "./SellerSettings";
 import { BTN, CopyButton, NUM, PLAIN_VIEW, SortHeader, TH, Toolbar, useRows, type Columns, type View } from "./tableTools";
 
@@ -116,7 +116,9 @@ function Table({ head, children, empty }: { head: ReactNode; children: ReactNode
   );
 }
 
-export default function SellerView({ state, onChanged }: { state: SellerState; onChanged: () => void }) {
+export default function SellerView({ state, onChanged, onInspect }: {
+  state: SellerState; onChanged: () => void; onInspect?: (item: InspectedItem) => void;
+}) {
   const [tab, setTab] = useState<Tab>("sell");
   const [confirming, setConfirming] = useState<"live" | "clear" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -205,7 +207,7 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
         <tr key={l.key} className={ROW}>
           <td className={TD}>
             <div className="flex flex-wrap items-center gap-1.5 font-semibold">
-              {l.name}
+              <ItemName item={l} onInspect={onInspect} />
               {listed.has(l.key) && <span className="orokin-badge text-void-teal">ilanda</span>}
               <TrendBadge line={l} />
             </div>
@@ -379,7 +381,7 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
             </>}>
               {ducatRows.map(d => (
                 <tr key={d.slug} className={ROW}>
-                  <td className={`${TD} font-semibold`}>{d.name}</td>
+                  <td className={`${TD} font-semibold`}><ItemName item={d} onInspect={onInspect} /></td>
                   <td className={`${TD} ${NUM}`}>{d.quantity}</td>
                   <td className={`${TD} ${NUM} text-ducat`}>{d.ducats * d.quantity}</td>
                   <td className={`${TD} ${NUM} text-muted`}>{platPer100(d) == null ? "–" : `${platPer100(d)!.toFixed(1)}p`}</td>
@@ -395,7 +397,7 @@ export default function SellerView({ state, onChanged }: { state: SellerState; o
             </>}>
               {keptRows.map(k => (
                 <tr key={`${k.slug}${k.reason}`} className={ROW}>
-                  <td className={`${TD} font-semibold`}>{k.name}</td>
+                  <td className={`${TD} font-semibold`}><ItemName item={k} onInspect={onInspect} /></td>
                   <td className={`${TD} ${NUM}`}>{k.quantity}</td>
                   <td className={`${TD} text-muted`}>{k.reason}</td>
                   <td className={`${TD} text-right`}>{config.locked.includes(k.slug) && lockButton(k.slug, k.name)}</td>

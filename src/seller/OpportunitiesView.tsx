@@ -2,16 +2,16 @@ import { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Empty, Kpi, Panel } from "./cards";
 import { opportunities } from "./insights";
-import { buyerWhisper, detail, lineValue, TrendBadge } from "./lines";
+import { buyerWhisper, detail, ItemName, lineValue, TrendBadge, type InspectedItem } from "./lines";
 import { BTN, CopyButton } from "./tableTools";
 import type { SellerState, SellLine } from "./types";
 
 const ROW = "flex flex-wrap items-center gap-x-3 gap-y-1 rounded-6 px-2 py-1.5 hover:bg-white/5";
 
-function Name({ line, note }: { line: SellLine; note?: string }) {
+function Name({ line, note, onInspect }: { line: SellLine; note?: string; onInspect?: (item: InspectedItem) => void }) {
   return (
     <div className="min-w-44 flex-1">
-      <div className="truncate font-semibold" title={line.name}>{line.name}</div>
+      <div className="truncate font-semibold"><ItemName item={line} onInspect={onInspect} className="max-w-full truncate align-bottom" /></div>
       <div className="text-11 text-muted">{note ?? detail(line)}</div>
     </div>
   );
@@ -44,7 +44,9 @@ function NoPlan({ state, onChanged }: { state: SellerState; onChanged: () => voi
   );
 }
 
-export default function OpportunitiesView({ state, onChanged }: { state: SellerState; onChanged: () => void }) {
+export default function OpportunitiesView({ state, onChanged, onInspect }: {
+  state: SellerState; onChanged: () => void; onInspect?: (item: InspectedItem) => void;
+}) {
   const { plan, managed } = state;
   const found = useMemo(() => opportunities(plan), [plan]);
   const listed = useMemo(() => new Map(managed.map(m => [m.key, m.price])), [managed]);
@@ -75,7 +77,7 @@ export default function OpportunitiesView({ state, onChanged }: { state: SellerS
             const gap = l.buyer.price - asked;
             return (
               <li key={l.key} className={ROW}>
-                <Name line={l} />
+                <Name line={l} onInspect={onInspect} />
                 <span className="text-12 text-muted tabular-nums">{posted == null ? "Plan fiyatın" : "İlanın"} {asked}p</span>
                 <span className="min-w-40 text-12 tabular-nums">
                   <strong className="text-price-platinum">{l.buyer.price}p</strong> <span className="text-muted">{l.buyer.user}</span>
@@ -97,7 +99,7 @@ export default function OpportunitiesView({ state, onChanged }: { state: SellerS
             const gap = l.price - l.value;
             return (
               <li key={l.key} className={ROW}>
-                <Name line={l} />
+                <Name line={l} onInspect={onInspect} />
                 <TrendBadge line={l} />
                 <span className="text-12 text-muted tabular-nums">
                   Gerçek satış {l.value.toFixed(1)}p → hedef <strong className="text-price-platinum">{l.price}p</strong>
@@ -117,7 +119,7 @@ export default function OpportunitiesView({ state, onChanged }: { state: SellerS
           <ol>
             {valuable.map(l => (
               <li key={l.key} className={ROW}>
-                <Name line={l} note={`${detail(l)} · ${l.quantity} × ${l.price}p`} />
+                <Name line={l} onInspect={onInspect} note={`${detail(l)} · ${l.quantity} × ${l.price}p`} />
                 <strong className="text-12 text-price-platinum tabular-nums">{lineValue(l)}p</strong>
               </li>
             ))}
@@ -128,7 +130,7 @@ export default function OpportunitiesView({ state, onChanged }: { state: SellerS
           <ul>
             {falling.map(l => (
               <li key={l.key} className={ROW}>
-                <Name line={l} note={l.marginNote ?? undefined} />
+                <Name line={l} onInspect={onInspect} note={l.marginNote ?? undefined} />
                 <TrendBadge line={l} />
                 <strong className="text-12 text-price-platinum tabular-nums">{l.price}p</strong>
               </li>

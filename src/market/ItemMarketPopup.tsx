@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useId, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import ItemImg from "../ItemImg";
 import { TAURI_COMMANDS } from "../constants/tauri";
@@ -11,16 +11,16 @@ import { invokeWfm } from "../lib/wfm";
 const IMP_OVERLAY =
   "fixed inset-0 bg-black/65 flex items-center justify-center z-200 p-4";
 const IMP_MODAL =
-  "bg-surface border border-border/80 rounded-10 w-full max-w-170 max-h-[calc(85vh_/_var(--ff-scale,1))] flex flex-col overflow-hidden";
+  "orokin-card border-orokin/40 w-full max-w-170 max-h-[calc(85vh_/_var(--ff-scale,1))] flex flex-col overflow-hidden";
 
 const IMP_HEADER =
-  "flex items-center justify-between pt-3.5 px-4 pb-3 border-b border-b-border/50 shrink-0";
+  "flex items-center justify-between pt-3.5 px-4 pb-3 border-b border-b-orokin/25 bg-linear-to-r from-orokin/10 via-transparent to-void-teal/8 shrink-0";
 const IMP_ITEM_IDENTITY = "flex items-center gap-3";
 const IMP_THUMB =
   "w-13 h-13 object-contain rounded-6 bg-white/5";
 const IMP_THUMB_PLACEHOLDER =
   "w-13 h-13 rounded-6 bg-white/7 flex items-center justify-center text-20 font-bold text-muted";
-const IMP_ITEM_NAME = "text-17 font-bold text-foreground";
+const IMP_ITEM_NAME = "text-17 font-bold text-orokin-bright";
 const IMP_MEDIAN = "text-12 text-muted mt-0.5";
 const IMP_MEDIAN_VALUE = "text-ducat font-semibold";
 const IMP_CLOSE =
@@ -29,7 +29,7 @@ const IMP_CLOSE =
 const IMP_CHART_WRAP = "px-4 pt-2 pb-1 shrink-0";
 const IMP_CHART = "w-full h-14 block";
 const IMP_CHART_LABELS = "flex justify-between text-10 text-muted mt-0.5";
-const IMP_CHART_LAST = "text-accent font-semibold";
+const IMP_CHART_LAST = "text-orokin-bright font-semibold";
 
 const IMP_RANK_ROW =
   "flex items-center gap-1.5 px-4 py-1.5 border-b border-b-[var(--color-border)] shrink-0";
@@ -46,7 +46,7 @@ const IMP_COL_SUB = "text-10 font-normal text-muted ml-1";
 const IMP_MSG = "px-2.5 py-3 text-11 text-muted text-center";
 
 const IMP_ORDER_ROW =
-  "flex items-center gap-1.5 px-2.5 py-1.25 border-b border-b-border/20 text-12 transition-[background] duration-100 last:border-b-0 hover:bg-white/4";
+  "flex items-center gap-1.5 px-2.5 py-1.25 border-b border-b-border/20 text-12 transition-[background] duration-100 last:border-b-0 hover:bg-orokin/6";
 const IMP_STATUS_DOT = "w-1.5 h-1.5 rounded-full shrink-0";
 const STATUS_DOT: Record<string, string> = {
   ingame: IMP_STATUS_DOT + " bg-success",
@@ -55,14 +55,14 @@ const STATUS_DOT: Record<string, string> = {
 };
 const IMP_ORDER_PRICE = "font-bold tabular-nums min-w-13";
 const IMP_ORDER_PRICE_SELL = IMP_ORDER_PRICE + " text-success";
-const IMP_ORDER_PRICE_BUY = IMP_ORDER_PRICE + " text-accent";
+const IMP_ORDER_PRICE_BUY = IMP_ORDER_PRICE + " text-void-teal";
 const IMP_ORDER_QTY = "text-11 text-muted min-w-6";
 const IMP_ORDER_USER =
   "flex-1 whitespace-nowrap overflow-hidden text-ellipsis min-w-0 text-foreground text-11";
 const IMP_ORDER_RANK =
   "text-10 text-muted bg-white/8 px-1.25 py-0.25 rounded-3 shrink-0";
 const IMP_LIST_BTN =
-  "bg-transparent border border-border/60 text-muted text-10 px-1.5 py-0.25 rounded-3 cursor-pointer shrink-0 whitespace-nowrap transition-[background,color,border-color] duration-100 hover:bg-accent/15 hover:border-accent hover:text-accent";
+  "bg-transparent border border-border/60 text-muted text-10 px-1.5 py-0.25 rounded-3 cursor-pointer shrink-0 whitespace-nowrap transition-[background,color,border-color] duration-100 hover:bg-orokin/15 hover:border-orokin hover:text-orokin-bright";
 const IMP_COPY_BTN =
   "bg-transparent border border-border/60 text-muted text-11 px-1.25 py-0.25 rounded-3 cursor-pointer shrink-0 leading-1.4 transition-[background,border-color,color] duration-100 hover:bg-white/6 hover:border-copy-hover/60 hover:text-foreground";
 const IMP_COPY_BTN_DONE =
@@ -74,12 +74,12 @@ const IMP_EDIT_BAR = "flex items-center gap-1.5";
 const IMP_ACTION_SELL =
   "text-12 font-semibold px-4 py-1.5 rounded-5 cursor-pointer border mr-2 transition-[background] duration-100 bg-success/15 border-[var(--color-success)] text-success hover:bg-success/28";
 const IMP_ACTION_BUY =
-  "text-12 font-semibold px-4 py-1.5 rounded-5 cursor-pointer border mr-2 transition-[background] duration-100 bg-accent/15 border-accent text-accent hover:bg-accent/28";
+  "text-12 font-semibold px-4 py-1.5 rounded-5 cursor-pointer border mr-2 transition-[background] duration-100 bg-void-teal/15 border-void-teal text-void-teal hover:bg-void-teal/28";
 const IMP_EDIT_LABEL = "text-12 text-muted";
 const IMP_EDIT_INPUT =
-  "bg-[var(--color-background)] border border-[var(--color-border)] rounded-5 text-foreground text-13 px-1.75 py-1 w-17.5 outline-none focus:border-accent";
+  "bg-[var(--color-background)] border border-[var(--color-border)] rounded-5 text-foreground text-13 px-1.75 py-1 w-17.5 outline-none focus:border-orokin";
 const IMP_EDIT_INPUT_SM =
-  "bg-[var(--color-background)] border border-[var(--color-border)] rounded-5 text-foreground text-13 px-1.75 py-1 w-12 outline-none focus:border-accent";
+  "bg-[var(--color-background)] border border-[var(--color-border)] rounded-5 text-foreground text-13 px-1.75 py-1 w-12 outline-none focus:border-orokin";
 
 const IMP_CREATE_FORM = "flex flex-col gap-1.5";
 const IMP_CREATE_ROW = "flex items-center gap-2 flex-wrap";
@@ -88,14 +88,14 @@ const IMP_TYPE_BTNS = "flex gap-0.75";
 const IMP_TYPE_BTN =
   "bg-white/5 border border-border/60 text-muted text-11 px-2.5 py-0.75 rounded-4 cursor-pointer";
 const IMP_TYPE_BTN_ACTIVE =
-  "bg-accent/20 border border-accent text-accent text-11 px-2.5 py-0.75 rounded-4 cursor-pointer";
+  "bg-orokin/20 border border-orokin text-orokin-bright text-11 px-2.5 py-0.75 rounded-4 cursor-pointer";
 const IMP_NUM_INPUT =
-  "bg-black/25 border border-border/80 rounded-4 text-foreground text-12 px-2 py-1 outline-none w-18 focus:border-accent";
+  "bg-black/25 border border-border/80 rounded-4 text-foreground text-12 px-2 py-1 outline-none w-18 focus:border-orokin";
 const IMP_NUM_INPUT_SM =
-  "bg-black/25 border border-border/80 rounded-4 text-foreground text-12 px-2 py-1 outline-none w-12 focus:border-accent";
+  "bg-black/25 border border-border/80 rounded-4 text-foreground text-12 px-2 py-1 outline-none w-12 focus:border-orokin";
 const IMP_PLAT_LABEL = "text-12 text-ducat";
 const IMP_POST_BTN =
-  "bg-accent border-0 rounded-5 text-white text-12 font-semibold px-4 py-1.25 cursor-pointer transition-[opacity] duration-100 hover:opacity-85 disabled:opacity-40 disabled:cursor-default";
+  "bg-orokin border-0 rounded-5 text-background text-12 font-semibold px-4 py-1.25 cursor-pointer transition-[opacity] duration-100 hover:opacity-85 disabled:opacity-40 disabled:cursor-default";
 const IMP_CREATE_ERROR = "text-11 text-danger";
 const IMP_CREATE_SUCCESS = "text-12 font-semibold text-success";
 const IMP_LOGIN_HINT =
@@ -123,13 +123,16 @@ interface Props {
   editMode?: EditMode;
   /** Pre-selected mod rank when opening from a rank-specific inventory chip. */
   prefillModRank?: number;
+  /** Called after a new order reached warframe.market. */
+  onOrderPosted?: () => void;
 }
 
-function fmt(n: number) { return Math.round(n).toLocaleString(); }
+function fmt(n: number) { return Math.round(n).toLocaleString("tr-TR"); }
 
 // ── Sparkline ─────────────────────────────────────────────────────────────────
 
 function Sparkline({ data }: { data: WfmStatPoint[] }) {
+  const gradient = useId().replace(/\W/g, "");
   const pts = data.slice(-21); // last 3 weeks
   if (pts.length < 2) return null;
   const prices = pts.map(d => d.median);
@@ -149,17 +152,17 @@ function Sparkline({ data }: { data: WfmStatPoint[] }) {
     <div className={IMP_CHART_WRAP}>
       <svg viewBox={`0 0 ${W} ${H}`} className={IMP_CHART} preserveAspectRatio="none">
         <defs>
-          <linearGradient id="cg" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.3" />
-            <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0" />
+          <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--color-orokin)" stopOpacity="0.35" />
+            <stop offset="100%" stopColor="var(--color-void-teal)" stopOpacity="0" />
           </linearGradient>
         </defs>
-        <polygon points={area} fill="url(#cg)" />
-        <polyline points={polyline} fill="none" stroke="var(--color-accent)" strokeWidth="1.8" strokeLinejoin="round" />
+        <polygon points={area} fill={`url(#${gradient})`} />
+        <polyline points={polyline} fill="none" stroke="var(--color-orokin)" strokeWidth="1.8" strokeLinejoin="round" />
       </svg>
       <div className={IMP_CHART_LABELS}>
         <span>{lo}p</span>
-        <span className={IMP_CHART_LAST}>{last}p now</span>
+        <span className={IMP_CHART_LAST}>{last}p güncel</span>
         <span>{hi}p</span>
       </div>
     </div>
@@ -169,7 +172,7 @@ function Sparkline({ data }: { data: WfmStatPoint[] }) {
 // ── Order row ─────────────────────────────────────────────────────────────────
 
 function StatusDot({ status }: { status: string }) {
-  const label = status === "ingame" ? "In Game" : status === "online" ? "Online" : "Offline";
+  const label = status === "ingame" ? "Oyunda" : status === "online" ? "Çevrimiçi" : "Çevrimdışı";
   return <span className={STATUS_DOT[status] ?? STATUS_DOT.offline} title={label} />;
 }
 
@@ -177,15 +180,25 @@ function OrderRow({ o, type, displayName, onList }: {
   o: WfmPublicOrder; type: "sell" | "buy"; displayName?: string; onList?: (price: number) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const mounted = useRef(true);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; clearTimeout(timer.current); };
+  }, []);
 
   const action = type === "sell" ? "buy" : "sell";
+  // Stays English: this is what the other player reads.
   const whisper = `/w ${o.user.ingameName} Hi! I want to ${action}: "${displayName}" for ${o.platinum} platinum. (warframe.market)`;
 
   const copyWhisper = () => {
     navigator.clipboard.writeText(whisper).then(() => {
+      // The popup may have closed while the clipboard was busy.
+      if (!mounted.current) return;
+      clearTimeout(timer.current);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
+      timer.current = setTimeout(() => setCopied(false), 1500);
+    }).catch(() => {});
   };
 
   return (
@@ -205,8 +218,8 @@ function OrderRow({ o, type, displayName, onList }: {
         </button>
       )}
       {onList && (
-        <button className={IMP_LIST_BTN} onClick={() => onList(o.platinum)} title="List at this price">
-          {type === "sell" ? "↓ Match" : "↑ Match"}
+        <button className={IMP_LIST_BTN} onClick={() => onList(o.platinum)} title="Bu fiyattan ilan aç">
+          {type === "sell" ? "↓ Eşitle" : "↑ Eşitle"}
         </button>
       )}
     </div>
@@ -215,7 +228,7 @@ function OrderRow({ o, type, displayName, onList }: {
 
 // ── Create order form ─────────────────────────────────────────────────────────
 
-function CreateOrderForm({ urlName, itemId, prefillPrice, prefillType, modRank, modMaxRank, onModRankChange, onDone }: {
+function CreateOrderForm({ urlName, itemId, prefillPrice, prefillType, modRank, modMaxRank, onModRankChange, onPosted, onDone }: {
   urlName: string;
   itemId: string | null;
   prefillPrice: number;
@@ -223,6 +236,7 @@ function CreateOrderForm({ urlName, itemId, prefillPrice, prefillType, modRank, 
   modRank: number;
   modMaxRank: number | null;
   onModRankChange: (r: number) => void;
+  onPosted?: () => void;
   onDone: () => void;
 }) {
   const [orderType, setOrderType] = useState<"sell" | "buy">(prefillType);
@@ -232,19 +246,22 @@ function CreateOrderForm({ urlName, itemId, prefillPrice, prefillType, modRank, 
   const [loading, setLoading]     = useState(false);
   const [error, setError]         = useState("");
   const [success, setSuccess]     = useState(false);
+  const doneTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(doneTimer.current), []);
 
   const submit = async () => {
     setLoading(true); setError("");
     try {
       const id = itemId ?? (await invokeWfm<WfmItemInfo | null>(TAURI_COMMANDS.WFM_GET_ITEM_INFO, { urlName }).catch(() => null))?.id;
-      if (!id) throw new Error("This item isn't individually listed on warframe.market. Try listing the full set instead.");
+      if (!id) throw new Error("Bu eşya warframe.market'te tek başına satılmıyor. Bunun yerine tam seti listelemeyi dene.");
       const args: WfmCreateOrderArgs = {
         itemId: id, orderType, platinum: price, quantity: qty, visible,
         modRank: modMaxRank !== null ? modRank : null,
       };
       await invokeWfm(TAURI_COMMANDS.WFM_CREATE_ORDER, args);
+      onPosted?.();
       setSuccess(true);
-      setTimeout(onDone, 1500);
+      doneTimer.current = setTimeout(onDone, 1500);
     } catch (e) { setError(String(e)); }
     setLoading(false);
   };
@@ -253,31 +270,31 @@ function CreateOrderForm({ urlName, itemId, prefillPrice, prefillType, modRank, 
     <div className={IMP_CREATE_FORM}>
       <div className={IMP_CREATE_ROW}>
         <div className={IMP_TYPE_BTNS}>
-          <button className={orderType === "sell" ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setOrderType("sell")}>Sell</button>
-          <button className={orderType === "buy" ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setOrderType("buy")}>Buy</button>
+          <button className={orderType === "sell" ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setOrderType("sell")}>Satış</button>
+          <button className={orderType === "buy" ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setOrderType("buy")}>Alış</button>
         </div>
-        <label className={IMP_CREATE_LABEL}>Price</label>
+        <label className={IMP_CREATE_LABEL}>Fiyat</label>
         <input type="number" value={price} min={1} step={1} onChange={e => setPrice(Math.round(+e.target.value))} className={IMP_NUM_INPUT} />
         <span className={IMP_PLAT_LABEL}>p</span>
-        <label className={IMP_CREATE_LABEL}>Qty</label>
+        <label className={IMP_CREATE_LABEL}>Adet</label>
         <input type="number" value={qty} min={1} max={99} onChange={e => setQty(+e.target.value)} className={IMP_NUM_INPUT_SM} />
         {modMaxRank !== null && (
           <>
-            <label className={IMP_CREATE_LABEL}>Rank</label>
+            <label className={IMP_CREATE_LABEL}>Seviye</label>
             <input type="number" value={modRank} min={0} max={modMaxRank}
               onChange={e => onModRankChange(Math.max(0, Math.min(modMaxRank, +e.target.value)))}
-              className={IMP_NUM_INPUT_SM} title={`Mod rank (0–${modMaxRank})`} />
+              className={IMP_NUM_INPUT_SM} title={`Mod seviyesi (0–${modMaxRank})`} />
           </>
         )}
         <div className={IMP_TYPE_BTNS + " ml-auto"}>
-          <button className={visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setVisible(true)} title="Order appears on warframe.market">Visible</button>
-          <button className={!visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setVisible(false)} title="Order is saved but hidden from other players">Hidden</button>
+          <button className={visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setVisible(true)} title="İlan warframe.market'te görünür">Görünür</button>
+          <button className={!visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setVisible(false)} title="İlan kaydedilir ama diğer oyunculardan gizlenir">Gizli</button>
         </div>
         <button className={IMP_POST_BTN} onClick={submit} disabled={loading || !price}>
-          {loading ? "…" : "Post"}
+          {loading ? "…" : "Yayınla"}
         </button>
       </div>
-      {success && <div className={IMP_CREATE_SUCCESS}>✓ Order posted {visible ? "visibly" : "as hidden"}!</div>}
+      {success && <div className={IMP_CREATE_SUCCESS}>✓ İlan {visible ? "görünür" : "gizli"} olarak yayınlandı!</div>}
       {!success && error && <div className={IMP_CREATE_ERROR}>{error}</div>}
     </div>
   );
@@ -285,7 +302,7 @@ function CreateOrderForm({ urlName, itemId, prefillPrice, prefillType, modRank, 
 
 // ── Main popup ────────────────────────────────────────────────────────────────
 
-export default function ItemMarketPopup({ urlName, displayName, imageName, onClose, isLoggedIn, editMode, prefillModRank }: Props) {
+export default function ItemMarketPopup({ urlName, displayName, imageName, onClose, isLoggedIn, editMode, prefillModRank, onOrderPosted }: Props) {
   const [orders, setOrders]     = useState<{ sell: WfmPublicOrder[]; buy: WfmPublicOrder[] } | null>(null);
   const [stats, setStats]       = useState<WfmStatPoint[]>([]);
   const [loadingO, setLoadingO] = useState(true);
@@ -307,6 +324,15 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => setModRank(r), 350);
   };
+
+  // Don't let a pending rank change fire after the popup closed.
+  useEffect(() => () => { if (debounceRef.current) clearTimeout(debounceRef.current); }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   // Fetch item info once to determine modMaxRank and itemId
   useEffect(() => {
@@ -350,7 +376,7 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
 
   return (
     <div className={IMP_OVERLAY} onClick={onClose}>
-      <div className={IMP_MODAL} onClick={e => e.stopPropagation()}>
+      <div className={IMP_MODAL} role="dialog" aria-modal="true" aria-label={displayName} onClick={e => e.stopPropagation()}>
 
         {/* ── Header ── */}
         <div className={IMP_HEADER}>
@@ -359,10 +385,10 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
               className={IMP_THUMB} fallbackClassName={IMP_THUMB_PLACEHOLDER} fallbackText="P" />
             <div>
               <div className={IMP_ITEM_NAME}>{displayName}</div>
-              {median48h && <div className={IMP_MEDIAN}>48h median <span className={IMP_MEDIAN_VALUE}>{fmt(median48h)}p</span></div>}
+              {median48h && <div className={IMP_MEDIAN}>48 saatlik medyan <span className={IMP_MEDIAN_VALUE}>{fmt(median48h)}p</span></div>}
             </div>
           </div>
-          <button className={IMP_CLOSE} onClick={onClose}>×</button>
+          <button className={IMP_CLOSE} onClick={onClose} aria-label="Kapat" title="Kapat (Esc)">×</button>
         </div>
 
         {/* ── Price chart ── */}
@@ -371,7 +397,7 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
         {/* ── Rank selector (mods/arcanes only) ── */}
         {modMaxRank !== null && (
           <div className={IMP_RANK_ROW}>
-            <span className={IMP_RANK_LABEL}>Showing rank</span>
+            <span className={IMP_RANK_LABEL}>Gösterilen seviye</span>
             <input
               type="number" value={modRankInput} min={0} max={modMaxRank}
               onChange={e => handleModRankChange(Math.max(0, Math.min(modMaxRank, +e.target.value)))}
@@ -386,14 +412,14 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
           {/* Sell column */}
           <div className={IMP_COL}>
             <div className={IMP_COL_HEADER}>
-              <span>Sellers <span className={IMP_COL_SUB}>you buy from</span></span>
-              {lowestSell && <span className={IMP_COL_BEST}>Cheapest: {fmt(lowestSell)}p</span>}
+              <span>Satıcılar <span className={IMP_COL_SUB}>senin aldığın</span></span>
+              {lowestSell && <span className={IMP_COL_BEST}>En ucuz: {fmt(lowestSell)}p</span>}
             </div>
-            {loadingO ? <div className={IMP_MSG}>Loading…</div> :
+            {loadingO ? <div className={IMP_MSG}>Yükleniyor…</div> :
              ordersError ? <div className={IMP_MSG + " px-2.5! py-2! text-11! text-danger!"}>{ordersError}</div> :
-             !orders?.sell.length ? <div className={IMP_MSG}>No sellers found</div> :
+             !orders?.sell.length ? <div className={IMP_MSG}>Satıcı bulunamadı</div> :
              orders.sell.map((o, i) => (
-               <OrderRow key={i} o={o} type="sell" displayName={displayName}
+               <OrderRow key={o.id ?? i} o={o} type="sell" displayName={displayName}
                  onList={isLoggedIn ? (p) => openForm("sell", p) : undefined} />
              ))
             }
@@ -402,14 +428,14 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
           {/* Buy column */}
           <div className={IMP_COL}>
             <div className={IMP_COL_HEADER}>
-              <span>Buyers <span className={IMP_COL_SUB}>you sell to</span></span>
-              {highestBuy && <span className={IMP_COL_BEST}>Best offer: {fmt(highestBuy)}p</span>}
+              <span>Alıcılar <span className={IMP_COL_SUB}>senin sattığın</span></span>
+              {highestBuy && <span className={IMP_COL_BEST}>En iyi teklif: {fmt(highestBuy)}p</span>}
             </div>
-            {loadingO ? <div className={IMP_MSG}>Loading…</div> :
+            {loadingO ? <div className={IMP_MSG}>Yükleniyor…</div> :
              ordersError ? <div className={IMP_MSG}>—</div> :
-             !orders?.buy.length ? <div className={IMP_MSG}>No buyers found</div> :
+             !orders?.buy.length ? <div className={IMP_MSG}>Alıcı bulunamadı</div> :
              orders.buy.map((o, i) => (
-               <OrderRow key={i} o={o} type="buy" displayName={displayName}
+               <OrderRow key={o.id ?? i} o={o} type="buy" displayName={displayName}
                  onList={isLoggedIn ? (p) => openForm("buy", p) : undefined} />
              ))
             }
@@ -419,39 +445,39 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
         {/* ── Action bar ── */}
         {editMode ? (
           <div className={IMP_ACTION_BAR + " " + IMP_EDIT_BAR}>
-            <span className={IMP_EDIT_LABEL}>Price</span>
+            <span className={IMP_EDIT_LABEL}>Fiyat</span>
             <input className={IMP_EDIT_INPUT} type="number" min={1} value={editMode.pt}
               onChange={e => editMode.onPtChange(+e.target.value)} />
             <span className={IMP_EDIT_LABEL}>p</span>
-            <span className={IMP_EDIT_LABEL + " ml-2"}>Qty</span>
+            <span className={IMP_EDIT_LABEL + " ml-2"}>Adet</span>
             <input className={IMP_EDIT_INPUT_SM} type="number" min={1} value={editMode.qty}
               onChange={e => editMode.onQtyChange(+e.target.value)} />
             <div className={IMP_TYPE_BTNS + " ml-2"}>
-              <button className={editMode.visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => editMode.onVisibleChange(true)}>Visible</button>
-              <button className={!editMode.visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => editMode.onVisibleChange(false)}>Hidden</button>
+              <button className={editMode.visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => editMode.onVisibleChange(true)}>Görünür</button>
+              <button className={!editMode.visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => editMode.onVisibleChange(false)}>Gizli</button>
             </div>
-            <button className={IMP_ACTION_SELL + " ml-auto"} onClick={editMode.onSave}>Save</button>
-            <button className={IMP_ACTION_BUY} onClick={onClose}>Cancel</button>
+            <button className={IMP_ACTION_SELL + " ml-auto"} onClick={editMode.onSave}>Kaydet</button>
+            <button className={IMP_ACTION_BUY} onClick={onClose}>Vazgeç</button>
           </div>
         ) : isLoggedIn ? (
           <div className={IMP_ACTION_BAR + " " + IMP_EDIT_BAR}>
             {!showForm ? (
               <>
                 <button className={IMP_ACTION_SELL} onClick={() => openForm("sell")}>
-                  + Sell {lowestSell ? `at ${fmt(lowestSell)}p` : ""}
+                  + Satış ilanı {lowestSell ? `(${fmt(lowestSell)}p)` : ""}
                 </button>
                 <button className={IMP_ACTION_BUY} onClick={() => openForm("buy")}>
-                  + Buy {highestBuy ? `at ${fmt(highestBuy)}p` : ""}
+                  + Alış ilanı {highestBuy ? `(${fmt(highestBuy)}p)` : ""}
                 </button>
               </>
             ) : (
               <CreateOrderForm urlName={urlName} itemId={itemId} prefillPrice={prefillPrice} prefillType={prefillType}
                 modRank={modRankInput} modMaxRank={modMaxRank} onModRankChange={handleModRankChange}
-                onDone={() => { setShowForm(false); }} />
+                onPosted={onOrderPosted} onDone={() => { setShowForm(false); }} />
             )}
           </div>
         ) : (
-          <div className={IMP_LOGIN_HINT}>Log in to warframe.market in the Trading tab to place orders.</div>
+          <div className={IMP_LOGIN_HINT}>İlan açmak için "İlanlar ve mesajlar" sekmesinden warframe.market'e giriş yap.</div>
         )}
       </div>
     </div>

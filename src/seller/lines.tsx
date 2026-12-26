@@ -1,27 +1,23 @@
 // What every screen needs to show a sell line the same way.
 import type { SellLine } from "./types";
 
-export const KINDS: Record<SellLine["kind"], string> = {
-  set: "Set", primePart: "Prime parça", mod: "Mod", arcane: "Arcane", relic: "Relic", riven: "Riven", other: "Diğer",
-};
+export * from "./format";
 
-export const lineValue = (l: SellLine) => l.price * l.quantity;
-export const totalValue = (lines: SellLine[]) => lines.reduce((sum, l) => sum + lineValue(l), 0);
+/** What a screen hands over to open an item's live order book. */
+export type InspectedItem = { slug: string; name: string; rank?: number | null };
 
-export const signed = (platinum: number) => `${platinum > 0 ? "+" : ""}${platinum}p`;
-
-export function detail(l: SellLine) {
-  const parts = [KINDS[l.kind]];
-  if (l.rank != null) parts.push(`seviye ${l.rank}`);
-  if (l.subtype) parts.push(l.subtype);
-  return parts.join(" · ");
-}
-
-/** The message a buyer expects, as warframe.market itself writes it. */
-export function buyerWhisper(l: SellLine, buyer: { user: string; price: number }) {
-  const variant = [l.rank != null ? `rank ${l.rank}` : null, l.subtype].filter(Boolean).join(", ");
-  const name = variant ? `${l.name} (${variant})` : l.name;
-  return `/w ${buyer.user} Hi! I want to sell: "${name}" for ${buyer.price} platinum. (warframe.market)`;
+/** An item name that opens the live market popup, or plain text without a handler. */
+export function ItemName({ item, onInspect, className = "" }: {
+  item: InspectedItem; onInspect?: (item: InspectedItem) => void; className?: string;
+}) {
+  if (!onInspect) return <span className={className}>{item.name}</span>;
+  return (
+    <button type="button" title="Canlı warframe.market emir defterini aç"
+      className={`cursor-pointer border-0 bg-transparent p-0 text-left font-semibold decoration-orokin underline-offset-2 hover:text-orokin-bright hover:underline ${className}`}
+      onClick={() => onInspect({ slug: item.slug, name: item.name, rank: item.rank })}>
+      {item.name}
+    </button>
+  );
 }
 
 export function TrendBadge({ line }: { line: SellLine }) {

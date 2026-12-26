@@ -1,5 +1,5 @@
 // Everything the opportunities screen and its tab badge read out of a plan.
-import { lineValue } from "./lines";
+import { lineValue } from "./format.ts";
 import type { Plan, SellLine } from "./types";
 
 export type BuyerLine = SellLine & { buyer: NonNullable<SellLine["buyer"]> };

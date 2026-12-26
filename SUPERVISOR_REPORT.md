@@ -194,3 +194,18 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
 - **Supervisor Denetimi:** İlk turda tüm testler, clippy ve build sıfır uyarı/hata ile geçti. Kilit sırası (`auction_limiter` → `limiter`) deadlock güvenliği açısından doğrulandı.
 - **Değişen dosyalar:** `src-tauri/src/wfm_commands.rs`, `src-tauri/src/wfm.rs`, `src/market/ItemMarketPopup.tsx`
 - **Doğrulama çıktıları:** `cargo test` → **145 passed, 0 failed** (+6 yeni test); `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.
+
+---
+
+### [Otonom Denetim A4] `WfmTrading` & `ItemMarketPopup` Orokin Bütünleşmesi, Tek Tık Canlı Piyasa & Frontend Testleri
+- **Durum:** Tamamlandı
+- **Commit:** `audit-a4-market-ui-polish-and-frontend-tests` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. `ItemMarketPopup.tsx` / `WfmTrading.tsx`: Modal ve ticaret panelleri `.orokin-card`, `.orokin-badge`, Orokin altın/teal sparkline ile tüm uygulamayla görsel olarak bütünleştirildi; `OrderRow` `setTimeout` sızıntısı giderildi, Esc ile kapatma ve `ItemMarketPopup` Türkçe metinleri eklendi (`lib/wfm.ts` 401 mesajı dahil).
+  2. `App.tsx` / `SellerView.tsx` / `OpportunitiesView.tsx` / `lines.tsx`: Satılacak, Sırada, Dukat, Tutulan ve Fırsatlar satırlarındaki eşya adlarına tıklayınca tek tıkla canlı `ItemMarketPopup` açılması ve yeni ilan açıldığında İlanlar listesinin yenilenmesi (`onOrderPosted`) sağlandı.
+  3. `package.json` / `src/seller/format.ts` / `tableLogic.ts` / `*.test.ts`: Yeni npm paketi eklemeden Node 22 `--experimental-strip-types --test` ile çalışan `npm test` paketi (15 birim testi) eklendi.
+- **Nasıl yapıldı:**
+  - Node 22 `.tsx` dosyalarını doğrudan çalıştırmadığı için saf iş mantığı `format.ts` ve `tableLogic.ts` modüllerine ayrıştırıldı; `lines.tsx` ve `tableTools.tsx` bunları yeniden dışa aktarıyor.
+- **Supervisor Denetimi:** İlk turda `npm test` (15/15), `npm run build`, `cargo test` (145/145) ve `cargo clippy --all-targets` (0 uyarı) geçti. Claude'un tespit ettiği Relic `subtype` eksikliği, "Eşitle" fiyat güncelleme hatası ve `WfmTrading` kalan İngilizce etiketler `A5` görevi olarak havuza alındı.
+- **Değişen dosyalar:** `package.json`, `src/App.tsx`, `src/lib/wfm.ts`, `src/market/ItemMarketPopup.tsx`, `src/market/WfmTrading.tsx`, `src/seller/OpportunitiesView.tsx`, `src/seller/SellerView.tsx`, `src/seller/insights.ts`, `src/seller/lines.tsx`, `src/seller/tableTools.tsx`, `src/seller/format.ts` (yeni), `src/seller/tableLogic.ts` (yeni), `src/seller/format.test.ts` (yeni), `src/seller/insights.test.ts` (yeni), `src/seller/tableLogic.test.ts` (yeni)
+- **Doğrulama çıktıları:** `npm test` → **15 passed, 0 failed**; `cargo test` → **145 passed, 0 failed**; `cargo clippy --all-targets` → **0 uyarı**; `npm run build` → başarılı.

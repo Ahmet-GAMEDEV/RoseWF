@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "./constants/tauri";
+import ItemMarketPopup from "./market/ItemMarketPopup";
 import WfmTrading from "./market/WfmTrading";
+import type { InspectedItem } from "./seller/lines";
 import AnalyticsView from "./seller/AnalyticsView";
 import { opportunityCount } from "./seller/insights";
 import OpportunitiesView from "./seller/OpportunitiesView";
@@ -45,6 +47,7 @@ export default function App() {
   const [username, setUsername] = useState<string | null>(null);
   const [unread, setUnread] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [inspected, setInspected] = useState<InspectedItem | null>(null);
 
   // What is on screen. The backend answers null while that is still current,
   // so an idle poll renders nothing.
@@ -82,6 +85,9 @@ export default function App() {
     else invoke("seller_set_mode", { mode: "stopped" }).catch(() => {});
   }, []);
   const onNewWhisper = useCallback(() => setUnread(true), []);
+
+  const closeInspected = useCallback(() => setInspected(null), []);
+  const reloadListings = useCallback(() => setRefreshKey(k => k + 1), []);
 
   const open = (next: Page) => {
     setPage(next);
@@ -134,9 +140,9 @@ export default function App() {
       </header>
       <main className="min-h-0 flex-1">
         <div className={page === "seller" ? "h-full" : "hidden"}>
-          {state && <SellerView state={state} onChanged={refresh} />}
+          {state && <SellerView state={state} onChanged={refresh} onInspect={setInspected} />}
         </div>
-        {page === "opportunities" && state && <OpportunitiesView state={state} onChanged={refresh} />}
+        {page === "opportunities" && state && <OpportunitiesView state={state} onChanged={refresh} onInspect={setInspected} />}
         {page === "analytics" && state && <AnalyticsView state={state} />}
         {/* Stays mounted: it restores the session and collects whispers. */}
         <div className={page === "trading" ? "h-full overflow-y-auto" : "hidden"}>
@@ -144,6 +150,19 @@ export default function App() {
             refreshKey={refreshKey} autoStatus={state?.mode === "live" && state.config.autoStatus} />
         </div>
       </main>
+      {inspected && (
+        <ItemMarketPopup
+          key={`${inspected.slug}:${inspected.rank ?? ""}`}
+          urlName={inspected.slug}
+          displayName={inspected.name}
+          imageName={imageMap.get(inspected.name.toLowerCase())}
+          isLoggedIn={!!username}
+          myUsername={username ?? undefined}
+          prefillModRank={inspected.rank ?? undefined}
+          onClose={closeInspected}
+          onOrderPosted={reloadListings}
+        />
+      )}
     </div>
   );
 }
