@@ -1,8 +1,11 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { Empty, Kpi, Panel } from "./cards";
+import { downloadCsv, planToCsv, salesToCsv } from "./exportCsv";
+import { BTN } from "./tableTools";
 import { planLines } from "./insights";
 import { KINDS, lineValue, signed, totalValue } from "./lines";
-import type { DailyStat, Plan, SellerState, TopSoldItem } from "./types";
+import type { DailyStat, Plan, Sale, SalesSummary, SellerState, TopSoldItem } from "./types";
 
 const tone = (platinum: number) => (platinum >= 0 ? "text-price-platinum" : "text-danger");
 
@@ -129,8 +132,29 @@ function Leaders({ items }: { items: TopSoldItem[] }) {
   );
 }
 
+/** `YYYY-MM-DD`, for file names. */
+const today = () => new Date().toISOString().slice(0, 10);
+
+function TradeSummary({ summary: s }: { summary: SalesSummary }) {
+  const average = (platinum: number, count: number) => (count ? `${Math.round((platinum / count) * 10) / 10}p` : "–");
+  return (
+    <p className="text-12 text-muted tabular-nums">
+      Satış başı ortalama <strong className="text-price-platinum">{average(s.soldPlat, s.soldCount)}</strong>
+      {" "}· Brüt satış <strong className="text-price-platinum">{s.soldPlat}p</strong> ({s.soldCount} takas)
+      {" "}· Alış <strong className="text-danger">{s.boughtPlat}p</strong> ({s.boughtCount} takas)
+    </p>
+  );
+}
+
 export default function AnalyticsView({ state }: { state: SellerState }) {
   const { plan, salesSummary: s } = state;
+  const [exportError, setExportError] = useState<string | null>(null);
+  const exportSales = () => {
+    setExportError(null);
+    invoke<Sale[]>("seller_all_sales")
+      .then(sales => downloadCsv(`frameforge-takaslar-${today()}.csv`, salesToCsv(sales)))
+      .catch(e => setExportError(String(e)));
+  };
   const portfolio = useMemo(() => ({
     platinum: totalValue(planLines(plan)),
     ducats: plan?.ducats.reduce((sum, d) => sum + d.ducats * d.quantity, 0) ?? 0,
@@ -138,6 +162,18 @@ export default function AnalyticsView({ state }: { state: SellerState }) {
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <TradeSummary summary={s} />
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={BTN} disabled={s.totalCount === 0} onClick={exportSales}>Takasları CSV indir</button>
+          <button type="button" className={BTN} disabled={!plan || planLines(plan).length === 0}
+            onClick={() => plan && downloadCsv(`frameforge-plan-${today()}.csv`, planToCsv(plan))}>
+            Planı CSV indir
+          </button>
+        </div>
+        {exportError && <p className="w-full text-12 text-danger" role="alert">{exportError}</p>}
+      </div>
+
       <div className="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi label="Bugün" value={signed(s.todayPlat)} tone={tone(s.todayPlat)} note={`${s.todayCount} takas`} title="UTC gününe göre" />
         <Kpi label="Son 7 gün" value={signed(s.weekPlat)} tone={tone(s.weekPlat)} note={`${s.weekCount} takas`} title="Bugün ve önceki 6 gün (UTC)" />

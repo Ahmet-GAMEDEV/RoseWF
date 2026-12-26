@@ -573,3 +573,193 @@ fn an_age_discount_does_not_turn_a_part_into_ducats() {
     assert!(p.sell.is_empty());
     assert_eq!(p.ducats.len(), 1);
 }
+
+// ── Near-complete sets ───────────────────────────────────────────────────────
+
+/// A prime made of the given (part, copies, price); the set sells for `set_price`.
+fn prime_of(w: &mut World, name: &str, set_price: f64, parts: &[(&str, i64, f64)]) {
+    w.add(&format!("{name}_Set"), &["set", "prime"], set_price, 100.0).game_ref = format!("/L/{name}");
+    w.game.items.insert(format!("/L/{name}"), GameItem {
+        name: format!("{name} Prime"), category: "Primary".into(), ..Default::default()
+    });
+    let components = parts
+        .iter()
+        .map(|&(part, count, price)| {
+            let slug = format!("{name}_{part}");
+            w.add(&slug, &["prime"], price, 100.0).ducats = Some(45);
+            Component { unique_name: format!("/L/{slug}"), name: format!("{name} Prime {part}"), count, components: vec![] }
+        })
+        .collect();
+    w.game.recipes.insert(format!("/L/{name}"), components);
+}
+
+/// Holds A and two B; C is missing.
+fn near_world() -> World {
+    let mut w = World::new();
+    prime_of(&mut w, "Bar", 80.0, &[("A", 1, 10.0), ("B", 2, 10.0), ("C", 1, 20.04)]);
+    w.own("Bar_A", 1, None);
+    w.own("Bar_B", 2, None);
+    w
+}
+
+#[test]
+fn a_set_one_part_short_is_suggested_with_its_sums() {
+    let p = near_world().plan();
+    assert_eq!(p.near_sets.len(), 1);
+    let n = &p.near_sets[0];
+    assert_eq!((n.set_slug.as_str(), n.missing_slug.as_str(), n.missing_qty), ("Bar_Set", "Bar_C", 1));
+    assert_eq!((n.owned_parts, n.total_parts, n.built), (3, 4, false));
+    assert_eq!((n.set_value, n.owned_value, n.missing_cost, n.net_profit), (80.0, 30.0, 20.0, 30.0));
+    let json = serde_json::to_value(&p).unwrap();
+    assert_eq!(json["nearSets"][0]["missingName"], "Bar C");
+
+    let mut w = near_world();
+    w.game.mastered.insert("/L/Bar".into());
+    assert!(w.plan().near_sets[0].built);
+}
+
+#[test]
+fn two_copies_of_one_part_may_be_missing_but_not_three_or_two_kinds() {
+    let near = |need_c, own_b| {
+        let mut w = World::new();
+        prime_of(&mut w, "Bar", 200.0, &[("A", 2, 10.0), ("B", 1, 10.0), ("C", need_c, 10.0)]);
+        w.own("Bar_A", 2, None);
+        w.own("Bar_B", own_b, None);
+        w.plan().near_sets.iter().map(|n| n.missing_qty).collect::<Vec<_>>()
+    };
+    assert_eq!(near(2, 1), vec![2]);
+    assert!(near(3, 1).is_empty(), "three copies short");
+    assert!(near(1, 0).is_empty(), "two kinds short");
+}
+
+#[test]
+fn a_single_held_part_a_small_gain_or_a_missing_price_is_not_enough() {
+    let mut w = World::new();
+    prime_of(&mut w, "Bar", 80.0, &[("A", 1, 10.0), ("B", 1, 10.0)]);
+    w.own("Bar_A", 1, None);
+    assert!(w.plan().near_sets.is_empty());
+
+    // Parts held are worth 30p and the missing one 20p.
+    for (set_price, found) in [(55.0, 1), (54.0, 0)] {
+        let mut w = near_world();
+        w.market.prices.insert("Bar_Set".into(), (set_price, 100.0));
+        assert_eq!(w.plan().near_sets.len(), found, "set at {set_price}p");
+    }
+    let mut w = World::new();
+    prime_of(&mut w, "Bar", 14.0, &[("A", 2, 1.0), ("B", 1, 1.0)]);
+    w.own("Bar_A", 2, None);
+    assert!(w.plan().near_sets.is_empty(), "set under 15p");
+
+    for unpriced in ["Bar_Set", "Bar_C", "Bar_A"] {
+        let mut w = near_world();
+        w.market.prices.remove(unpriced);
+        assert!(w.plan().near_sets.is_empty(), "{unpriced} has no price");
+    }
+}
+
+#[test]
+fn locked_sets_and_parts_and_sold_copies_give_no_suggestion() {
+    for slug in ["Bar_Set", "Bar_A"] {
+        let mut w = near_world();
+        w.cfg.locked = vec![slug.into()];
+        assert!(w.plan().near_sets.is_empty(), "{slug} locked");
+    }
+    let mut w = near_world();
+    w.sold.insert(listing_key("Bar_B", None, None), 2);
+    assert!(w.plan().near_sets.is_empty());
+}
+
+#[test]
+fn parts_promised_to_a_set_listing_are_not_counted_again() {
+    let mut w = near_world();
+    w.game.mastered.insert("/L/Bar".into());
+    // One whole set to sell, and one A with two B left over: again one C short.
+    w.own("Bar_A", 2, None);
+    w.own("Bar_B", 4, None);
+    w.own("Bar_C", 1, None);
+    let p = w.plan();
+    assert!(sold(&p).contains(&("Bar_Set", 1)));
+    assert_eq!(p.near_sets[0].owned_parts, 3);
+}
+
+#[test]
+fn only_the_fifteen_most_profitable_suggestions_are_kept() {
+    let mut w = World::new();
+    for i in 0..20 {
+        let name = format!("P{i:02}");
+        prime_of(&mut w, &name, 50.0 + f64::from(i), &[("A", 2, 5.0), ("B", 1, 5.0)]);
+        w.own(&format!("{name}_A"), 2, None);
+    }
+    let near = w.plan().near_sets;
+    assert_eq!(near.len(), 15);
+    assert_eq!((near[0].set_slug.as_str(), near[14].set_slug.as_str()), ("P19_Set", "P05_Set"));
+}
+
+// ── Strategy ─────────────────────────────────────────────────────────────────
+
+/// The order mods (slug, price, spare copies, sold per week) are listed in.
+fn ranked(strategy: Strategy, mods: &[(&str, f64, i64, f64)]) -> Vec<String> {
+    let mut w = World::new();
+    for &(slug, price, copies, weekly) in mods {
+        w.add(slug, &["mod"], price, weekly).max_rank = Some(5);
+        w.own(slug, copies + 1, Some(&[("0", copies + 1)]));
+    }
+    w.cfg.strategy = strategy;
+    w.plan().sell.into_iter().map(|l| l.slug).collect()
+}
+
+#[test]
+fn each_strategy_ranks_its_own_favourite_first() {
+    // Scores of fast, stack, dear. Balanced: 100, 200, 100.
+    // FastCash: 210, 750, 120. MaxPlat: 354, 32, 1000.
+    let mods = [("fast", 50.0, 2, 40.0), ("stack", 10.0, 30, 400.0), ("dear", 100.0, 1, 20.0)];
+    assert_eq!(ranked(Strategy::Balanced, &mods), ["stack", "dear", "fast"]);
+    assert_eq!(ranked(Strategy::FastCash, &mods), ["stack", "fast", "dear"]);
+    assert_eq!(ranked(Strategy::MaxPlatPerTrade, &mods), ["dear", "fast", "stack"]);
+}
+
+/// The price a mod worth 20p (60 % of it: 12p) is listed at.
+fn priced(strategy: Strategy, asks: &[f64], min_price: u32, trend_pct: f64) -> u32 {
+    let mut w = World::new();
+    w.add("m", &["mod"], 20.0, 100.0).max_rank = Some(5);
+    w.own("m", 2, Some(&[("0", 2)]));
+    w.market.asks.insert("m".into(), asks.to_vec());
+    w.market.trends.insert("m".into(), trend_pct);
+    w.cfg.strategy = strategy;
+    w.cfg.min_price = min_price;
+    w.plan().sell[0].price
+}
+
+#[test]
+fn fast_cash_matches_the_cheapest_seller_within_its_limits() {
+    let asks = [15.0, 19.0, 20.0];
+    assert_eq!(priced(Strategy::Balanced, &asks, 5, 0.0), 19);
+    assert_eq!(priced(Strategy::MaxPlatPerTrade, &asks, 5, 0.0), 19);
+    assert_eq!(priced(Strategy::FastCash, &asks, 5, 0.0), 15);
+    assert_eq!(priced(Strategy::FastCash, &[2.0, 19.0, 20.0], 5, 0.0), 12, "60 % of the value");
+    assert_eq!(priced(Strategy::FastCash, &[2.0, 19.0, 20.0], 14, 0.0), 14, "the minimum price");
+    assert_eq!(priced(Strategy::FastCash, &[], 5, 0.0), 20, "nobody to match");
+    // A rising item keeps its margin.
+    assert_eq!(priced(Strategy::FastCash, &asks, 5, 30.0), priced(Strategy::Balanced, &asks, 5, 30.0));
+}
+
+#[test]
+fn fast_cash_limits_round_up_and_follow_a_higher_bid() {
+    // 60 % of 10.5 is 6.3: 6 would be under it.
+    assert_eq!(fast_cash_price(10, sales(10.5, 100.0), &book(&[2.0], None), 5), 7);
+    assert_eq!(fast_cash_price(14, sales(10.0, 100.0), &book(&[9.0], Some(14.0)), 5), 14);
+    // Never above the ordinary price.
+    assert_eq!(fast_cash_price(8, sales(20.0, 100.0), &book(&[30.0], None), 5), 8);
+}
+
+#[test]
+fn the_strategy_is_balanced_for_old_settings_and_survives_saving() {
+    let old: Config = serde_json::from_str(r#"{ "minPrice": 7 }"#).unwrap();
+    assert_eq!(old.strategy, Strategy::Balanced);
+    let all = [("balanced", Strategy::Balanced), ("fastCash", Strategy::FastCash), ("maxPlatPerTrade", Strategy::MaxPlatPerTrade)];
+    for (name, strategy) in all {
+        let c: Config = serde_json::from_str(&format!(r#"{{ "strategy": "{name}" }}"#)).unwrap();
+        assert_eq!(c.clone().sanitized().strategy, strategy);
+        assert_eq!(serde_json::to_value(&c).unwrap()["strategy"], name);
+    }
+}

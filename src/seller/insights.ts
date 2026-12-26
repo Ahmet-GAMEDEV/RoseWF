@@ -24,6 +24,6 @@ export function opportunities(plan: Plan | null) {
   };
 }
 
-/** How many lines have a buyer right now or a rising price; one line counts once. */
+/** Lines with a buyer right now or a rising price (one line counts once), and sets worth completing. */
 export const opportunityCount = (plan: Plan | null) =>
-  planLines(plan).filter(l => l.buyer != null || l.trend === "rising").length;
+  planLines(plan).filter(l => l.buyer != null || l.trend === "rising").length + (plan?.nearSets?.length ?? 0);

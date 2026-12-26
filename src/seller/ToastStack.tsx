@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
 import { useWindowActive } from "../shared/useWindowActive";
-import { inviteWhisper, signed, TrendBadge } from "./lines";
+import { busyWhisper, inviteWhisper, signed, TrendBadge } from "./lines";
 import { playOfferSound, playSaleSound } from "./sound";
 import { BTN, CopyButton } from "./tableTools";
 import type { Offer, TradeCompleted } from "./types";
@@ -59,6 +59,7 @@ function OfferBody({ offer }: { offer: Offer }) {
       <div className="flex flex-wrap gap-2">
         <CopyButton label="Davet kopyala" text={inviteWhisper(offer.from)} />
         <CopyButton label="Cevabı kopyala" text={offer.reply} />
+        <CopyButton label="2 dk" title="Görevdeyim mesajını kopyala" text={busyWhisper(offer.from)} />
       </div>
     </>
   );

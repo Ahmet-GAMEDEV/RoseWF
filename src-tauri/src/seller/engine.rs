@@ -84,6 +84,11 @@ pub struct SalesSummary {
     pub week_count: u32,
     pub total_plat: i64,
     pub total_count: u32,
+    /// Gross over every stored trade: what sales brought in and purchases cost.
+    pub sold_plat: i64,
+    pub sold_count: u32,
+    pub bought_plat: i64,
+    pub bought_count: u32,
     pub top_items: Vec<TopSoldItem>,
     /// The last [`SERIES_DAYS`] days, oldest first, days without a trade included.
     pub daily_series: Vec<DailyStat>,
@@ -108,6 +113,13 @@ pub fn summarize_sales(sales: &[Sale], now: DateTime<Utc>) -> SalesSummary {
         let day = sale.at.date_naive();
         summary.total_plat += sale.platinum;
         summary.total_count += 1;
+        if sale.platinum > 0 {
+            summary.sold_plat += sale.platinum;
+            summary.sold_count += 1;
+        } else if sale.platinum < 0 {
+            summary.bought_plat -= sale.platinum;
+            summary.bought_count += 1;
+        }
         // Counted back from today, the last entry. Older and future days have none.
         let back = usize::try_from((today - day).num_days()).ok();
         let index = back.and_then(|back| summary.daily_series.len().checked_sub(back + 1));
@@ -590,6 +602,11 @@ impl Engine {
         self.lock().events.push_back(Event::Clear);
         self.wake.notify_all();
         Ok(())
+    }
+
+    /// Every stored trade, newest first. A snapshot carries only the latest 50.
+    pub fn all_sales(&self) -> Vec<Sale> {
+        self.lock().store.sales.iter().rev().cloned().collect()
     }
 
     pub fn dismiss_offer(&self, id: u64) {

@@ -2,8 +2,9 @@ import { memo, useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
+import { STRATEGIES } from "./format";
 import { BTN } from "./tableTools";
-import type { Offer, SellerConfig } from "./types";
+import type { Offer, SellerConfig, Strategy } from "./types";
 
 type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes" | "risingMarginPct";
 type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart" | "autoCopyThankYou" | "minimizeToTray" | "soundAlerts" | "flashTaskbar";
@@ -123,6 +124,20 @@ function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: 
           {(["keepUnbuiltSets", "sellSingles"] as const).map(switchRow)}
         </Group>
         <Group title="Fiyat & Dukat Stratejisi">
+          <div className="flex flex-col gap-1">
+            <span className="font-semibold">Satış stratejisi</span>
+            <div className="flex flex-wrap gap-0.5 rounded-8 border border-border bg-background p-0.5" role="group" aria-label="Satış stratejisi">
+              {(Object.keys(STRATEGIES) as Strategy[]).map(id => (
+                <button key={id} type="button" aria-pressed={config.strategy === id} title={STRATEGIES[id].hint}
+                  onClick={() => config.strategy !== id && onSave({ ...config, strategy: id })}
+                  className={`flex-1 cursor-pointer rounded-6 px-2 py-1 font-bold transition-colors ${config.strategy === id
+                    ? "bg-orokin text-background" : "text-muted hover:bg-white/6"}`}>
+                  {STRATEGIES[id].label}
+                </button>
+              ))}
+            </div>
+            <span className="text-muted">{STRATEGIES[config.strategy].hint}</span>
+          </div>
           {["minPrice", "risingMarginPct", "ducat-low", "ducat-mid", "ducat-high"].map(numberRow)}
         </Group>
         <Group title="Otomasyon & Konfor">

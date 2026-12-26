@@ -20,7 +20,10 @@ export interface SellerConfig {
   minimizeToTray: boolean;
   soundAlerts: boolean;
   flashTaskbar: boolean;
+  strategy: Strategy;
 }
+
+export type Strategy = "balanced" | "fastCash" | "maxPlatPerTrade";
 
 /** Least platinum to list a prime part worth up to 25, up to 65 and more ducats. */
 export interface DucatThresholds { low: number; mid: number; high: number }
@@ -55,6 +58,23 @@ export interface Plan {
   kept: KeepLine[];
   unknown: string[];
   notes: string[];
+  nearSets: NearSetLine[];
+}
+
+/** A prime set that is one kind of part short of being worth more than its pieces. */
+export interface NearSetLine {
+  setSlug: string;
+  setName: string;
+  missingSlug: string;
+  missingName: string;
+  missingQty: number;
+  ownedParts: number;
+  totalParts: number;
+  setValue: number;
+  missingCost: number;
+  ownedValue: number;
+  netProfit: number;
+  built: boolean;
 }
 
 export interface Offer {
@@ -84,6 +104,11 @@ export interface SalesSummary {
   weekCount: number;
   totalPlat: number;
   totalCount: number;
+  /** Gross: what sales brought in and purchases cost, both positive. */
+  soldPlat: number;
+  soldCount: number;
+  boughtPlat: number;
+  boughtCount: number;
   topItems: TopSoldItem[];
   /** The last 14 days, oldest first. */
   dailySeries: DailyStat[];

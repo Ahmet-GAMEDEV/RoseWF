@@ -90,6 +90,12 @@ fn seller_clear_listings(state: State<AppState>) -> Result<(), String> {
     state.engine.clear_listings()
 }
 
+/// The whole sales history, for the CSV export.
+#[tauri::command]
+fn seller_all_sales(state: State<AppState>) -> Vec<Sale> {
+    state.engine.all_sales()
+}
+
 #[tauri::command]
 fn seller_dismiss_offer(state: State<AppState>, id: u64) {
     state.engine.dismiss_offer(id);
@@ -363,6 +369,7 @@ pub fn run() {
             seller_set_config,
             seller_clear_listings,
             seller_dismiss_offer,
+            seller_all_sales,
             seller_test_notification,
             credentials::wfm_save_credentials,
             credentials::wfm_load_credentials,

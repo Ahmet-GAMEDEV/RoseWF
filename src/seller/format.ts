@@ -1,5 +1,24 @@
 // Pure text and sum helpers for sell lines: no JSX, so `node --test` can load them.
-import type { SellLine } from "./types";
+import type { SellLine, Strategy } from "./types";
+
+export const STRATEGIES: Record<Strategy, { label: string; hint: string }> = {
+  balanced: { label: "Dengeli", hint: "Fiyat ve satış hızını birlikte gözetir." },
+  fastCash: {
+    label: "Hızlı Nakit",
+    hint: "Çok satan eşyalar öne geçer, fiyat en ucuz satıcıya eşitlenir. En düşük fiyatın ve gerçek değerin %60'ının altına inmez.",
+  },
+  maxPlatPerTrade: { label: "Takas Başına Maks. Platin", hint: "Pahalı eşyalar öne geçer, günlük takas hakkın en verimli kullanılır." },
+};
+
+/** Text from outside as one chat line: a pasted line break would send what follows. */
+export const cleanSingleLine = (text: string) =>
+  text.split(/[\p{Cc}\u2028\u2029]/u).map(part => part.trim()).filter(Boolean).join(" ");
+
+/** Asks a buyer to wait. Only ever copied; the player pastes it. */
+export function busyWhisper(player: string): string {
+  const name = cleanSingleLine(player);
+  return name ? `/w ${name} Hi! In a mission right now, 2 min please!` : "";
+}
 
 export const KINDS: Record<SellLine["kind"], string> = {
   set: "Set", primePart: "Prime parça", mod: "Mod", arcane: "Arcane", relic: "Relic", riven: "Riven", other: "Diğer",

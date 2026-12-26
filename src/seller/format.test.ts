@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buyerWhisper, detail, inviteWhisper, lineValue, signed, totalValue } from "./format.ts";
+import { busyWhisper, buyerWhisper, detail, inviteWhisper, lineValue, signed, totalValue } from "./format.ts";
 import type { SellLine } from "./types.ts";
 
 const line = (over: Partial<SellLine> = {}): SellLine => ({
@@ -31,6 +31,15 @@ test("whisper adds rank before subtype", () => {
 test("the invite command names the player without stray spaces", () => {
   assert.equal(inviteWhisper("Tenno"), "/invite Tenno");
   assert.equal(inviteWhisper("  Winter.Mine \n"), "/invite Winter.Mine");
+});
+
+test("the busy reply names the player on a single line", () => {
+  assert.equal(busyWhisper("  Tenno "), "/w Tenno Hi! In a mission right now, 2 min please!");
+  assert.equal(busyWhisper("Ten\r\n/quit\u2028x"), "/w Ten /quit x Hi! In a mission right now, 2 min please!");
+});
+
+test("there is no busy reply without a name", () => {
+  for (const name of ["", "   ", "\n\t\u0000"]) assert.equal(busyWhisper(name), "");
 });
 
 test("values and signs", () => {

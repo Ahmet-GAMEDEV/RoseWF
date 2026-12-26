@@ -92,6 +92,36 @@ export default function OpportunitiesView({ state, onChanged, onInspect }: {
         </ul>
       </Panel>
 
+      <Panel title="Set Tamamlama Fırsatları" hint="Tek parça türü eksik; fiyatlar son satışlara göre tahmindir" className="shrink-0">
+        {!plan.nearSets?.length && <Empty>Şu an tamamlamaya değer set yok.</Empty>}
+        <ul>
+          {plan.nearSets?.map(n => (
+            <li key={n.setSlug} className={ROW}>
+              <div className="min-w-44 flex-1">
+                <div className="truncate font-semibold">
+                  <ItemName item={{ slug: n.setSlug, name: n.setName }} onInspect={onInspect} className="max-w-full truncate align-bottom" />
+                </div>
+                <div className="text-11 text-muted">
+                  {n.ownedParts}/{n.totalParts} parça · elindekiler tek tek ~{n.ownedValue}p ·{" "}
+                  {n.built ? "zaten yaptın, satmak için tamamla" : "henüz yapmadın"}
+                </div>
+              </div>
+              <span className="min-w-40 text-12 text-muted tabular-nums">
+                Eksik: <span className="text-foreground">{n.missingName}{n.missingQty > 1 && ` ×${n.missingQty}`}</span> ~{n.missingCost}p
+              </span>
+              <span className="text-12 text-muted tabular-nums">Set <strong className="text-price-platinum">{n.setValue}p</strong></span>
+              <span className="orokin-badge text-success tabular-nums" title="Set değeri − elindeki parçalar − eksik parçanın maliyeti">
+                +{n.netProfit}p kâr
+              </span>
+              <button type="button" className={BTN} disabled={!onInspect}
+                onClick={() => onInspect?.({ slug: n.missingSlug, name: n.missingName })}>
+                Eksik parçayı incele
+              </button>
+            </li>
+          ))}
+        </ul>
+      </Panel>
+
       <Panel title="Yükseliş Trendindeki Eşyalar (Yüksek Marj)" hint="Son 7 gün, 15–90 gün öncesine göre" className="shrink-0">
         {rising.length === 0 && <Empty>Fiyatı yükselen eşya yok.</Empty>}
         <ul>

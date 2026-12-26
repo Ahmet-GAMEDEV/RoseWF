@@ -179,7 +179,7 @@ fn line(slug: &str, rank: Option<u32>, price: u32, quantity: u32) -> SellLine {
 
 fn plan(sell: Vec<SellLine>) -> Plan {
     Plan {
-        created_at: now(), inventory_at: now(), sell, waiting: vec![], ducats: vec![], kept: vec![], unknown: HashSet::new(), notes: vec![],
+        created_at: now(), inventory_at: now(), sell, waiting: vec![], ducats: vec![], kept: vec![], unknown: HashSet::new(), notes: vec![], near_sets: vec![],
     }
 }
 
@@ -981,6 +981,7 @@ fn sales_are_summed_for_today_the_week_and_all_time() {
     assert_eq!((s.today_plat, s.today_count), (25, 2));
     assert_eq!((s.week_plat, s.week_count), (75, 4));
     assert_eq!((s.total_plat, s.total_count), (176, 6));
+    assert_eq!((s.sold_plat, s.sold_count, s.bought_plat, s.bought_count), (191, 5, 15, 1));
     let none = summarize_sales(&[], now());
     assert_eq!(SalesSummary { daily_series: vec![], ..none }, SalesSummary::default());
 }
@@ -1041,4 +1042,6 @@ fn the_snapshot_summarizes_more_sales_than_it_lists() {
     let snapshot = rig.engine.snapshot();
     assert_eq!(snapshot.sales.len(), 50);
     assert_eq!((snapshot.sales_summary.total_count, snapshot.sales_summary.total_plat), (60, 120));
+    // The export reads them all.
+    assert_eq!(rig.engine.all_sales().len(), 60);
 }

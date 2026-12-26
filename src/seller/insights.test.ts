@@ -8,7 +8,7 @@ const line = (key: string, over: Partial<SellLine> = {}): SellLine => ({
   weekly: 1, trendPct: 0, trend: "stable", marginNote: null, reason: "", buyer: null, ...over,
 });
 const plan = (sell: SellLine[] = [], waiting: SellLine[] = []): Plan =>
-  ({ createdAt: "", inventoryAt: "", sell, waiting, ducats: [], kept: [], unknown: [], notes: [] });
+  ({ createdAt: "", inventoryAt: "", sell, waiting, ducats: [], kept: [], unknown: [], notes: [], nearSets: [] });
 const keys = (lines: SellLine[]) => lines.map(l => l.key);
 const nothing = { buyers: [], rising: [], falling: [], valuable: [], cash: 0 };
 
@@ -48,6 +48,14 @@ test("valuable is the top 8 by price times quantity and leaves the plan unsorted
   const before = keys(input.sell);
   assert.deepEqual(keys(opportunities(input).valuable), ["stack", "l9", "l8", "l7", "l6", "l5", "l4", "l3"]);
   assert.deepEqual(keys(input.sell), before);
+});
+
+test("each set worth completing counts as an opportunity", () => {
+  const near = {
+    setSlug: "s", setName: "S", missingSlug: "m", missingName: "M", missingQty: 1, ownedParts: 3, totalParts: 4,
+    setValue: 80, missingCost: 20, ownedValue: 30, netProfit: 30, built: false,
+  };
+  assert.equal(opportunityCount({ ...plan([line("up", { trend: "rising" })]), nearSets: [near, near] }), 3);
 });
 
 test("a line with a buyer and a rising price counts once", () => {

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
 import type { DucatLine, KeepLine, Mode, Sale, SalesSummary, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
-import { buyerWhisper, detail, inviteWhisper, ItemName, KINDS, signed, totalValue, TrendBadge, type InspectedItem } from "./lines";
+import { busyWhisper, buyerWhisper, detail, inviteWhisper, ItemName, KINDS, signed, STRATEGIES, totalValue, TrendBadge, type InspectedItem } from "./lines";
 import SellerSettings from "./SellerSettings";
 import { BTN, CopyButton, NUM, PLAIN_VIEW, SortHeader, TH, Toolbar, useRows, type Columns, type View } from "./tableTools";
 
@@ -265,6 +265,11 @@ export default function SellerView({ state, onChanged, onInspect }: {
               value={plan ? `${totals.sell + totals.waiting}p` : "–"} />
             <Metric label="Dukat" tone="text-ducat" title="Baro kiosku için ayrılan parçalar" value={plan ? ducats : "–"} />
           </div>
+          {config.strategy !== "balanced" && (
+            <span className="orokin-badge text-orokin-bright" title={STRATEGIES[config.strategy].hint}>
+              ◈ {STRATEGIES[config.strategy].label}
+            </span>
+          )}
           <div className="ml-auto flex flex-wrap gap-2">
             <button className={BTN} disabled={state.mode === "stopped" || state.busy} onClick={() => run("seller_run_now")}>
               {state.busy ? "Hesaplıyor…" : "Şimdi hesapla"}
@@ -336,6 +341,7 @@ export default function SellerView({ state, onChanged, onInspect }: {
                   setCopied(o.id);
                   setTimeout(() => setCopied(null), 1500);
                 })}>{copied === o.id ? "Kopyalandı" : "Cevabı kopyala"}</button>
+                <CopyButton label="2 dk" title="Görevdeyim mesajını kopyala" text={busyWhisper(o.from)} />
                 <button className={BTN} onClick={() => run("seller_dismiss_offer", { id: o.id })}>Kapat</button>
               </li>
             ))}

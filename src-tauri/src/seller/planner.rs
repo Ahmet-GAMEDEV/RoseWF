@@ -40,6 +40,18 @@ impl DucatThresholds {
     }
 }
 
+/// What the seller optimises for when it ranks and prices listings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Strategy {
+    #[default]
+    Balanced,
+    /// Fast movers first, at the cheapest seller's price.
+    FastCash,
+    /// The dearest items first, to make the most of each daily trade.
+    MaxPlatPerTrade,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
@@ -75,6 +87,8 @@ pub struct Config {
     pub sound_alerts: bool,
     /// Flash the taskbar button for a new offer while the window is not focused.
     pub flash_taskbar: bool,
+    #[serde(default)]
+    pub strategy: Strategy,
 }
 
 const THANK_YOU_MAX_CHARS: usize = 200;
@@ -108,6 +122,7 @@ impl Default for Config {
             minimize_to_tray: false,
             sound_alerts: true,
             flash_taskbar: true,
+            strategy: Strategy::Balanced,
         }
     }
 }
@@ -250,6 +265,27 @@ pub struct KeepLine {
     pub reason: String,
 }
 
+/// A prime set that is one kind of part short of being worth more than its pieces.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NearSetLine {
+    pub set_slug: String,
+    pub set_name: String,
+    pub missing_slug: String,
+    pub missing_name: String,
+    pub missing_qty: u32,
+    /// Copies, not kinds: 3 of 4.
+    pub owned_parts: u32,
+    pub total_parts: u32,
+    pub set_value: f64,
+    pub missing_cost: f64,
+    /// What the parts already held would fetch one by one.
+    pub owned_value: f64,
+    pub net_profit: f64,
+    /// Already built or mastered, so completing it is purely for selling.
+    pub built: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
@@ -263,6 +299,8 @@ pub struct Plan {
     /// Listings we could not price this time; existing ones are left alone.
     pub unknown: HashSet<String>,
     pub notes: Vec<String>,
+    #[serde(default)]
+    pub near_sets: Vec<NearSetLine>,
 }
 
 /// What the planner needs to know about the listings already open.
@@ -514,6 +552,20 @@ fn floored_list_price(sales: Sales, book: &Book, listed: Option<Listed>, floor: 
     }
 }
 
+/// The fast-cash price: down to the cheapest seller, or up to a buyer who bids
+/// more, but never under `floor` or 60 % of the sale value and never above `base`.
+fn fast_cash_price(base: u32, sales: Sales, book: &Book, floor: u32) -> u32 {
+    let Some(&cheapest) = book.asks.first() else { return base };
+    // The nudge absorbs float noise, so that 0.6 * 20 stays 12.
+    let least = floor.max((0.6 * sales.value - 1e-9).ceil() as u32);
+    let bid = book
+        .bids
+        .first()
+        .filter(|b| sales.weekly >= 10.0 && b.price <= 1.5 * sales.value)
+        .map_or(0, |b| b.price.round() as u32);
+    base.min((cheapest.round() as u32).max(bid).max(least))
+}
+
 struct Candidate<'a> {
     key: String,
     item: &'a MarketItem,
@@ -529,8 +581,14 @@ struct Candidate<'a> {
 impl Candidate<'_> {
     /// Expected platinum in the near future: a big stack of a slow item is worth
     /// less than its size suggests.
-    fn score(&self, price: f64) -> f64 {
-        price * (self.quantity as f64).min((self.sales.weekly / 20.0).max(1.0))
+    fn score(&self, price: f64, strategy: Strategy) -> f64 {
+        let weekly = self.sales.weekly;
+        let quantity = self.quantity as f64;
+        match strategy {
+            Strategy::Balanced => price * quantity.min((weekly / 20.0).max(1.0)),
+            Strategy::FastCash => price * quantity.min((weekly / 10.0).max(1.0)) * (1.0 + (weekly / 100.0).min(1.5)),
+            Strategy::MaxPlatPerTrade => price * price.sqrt(),
+        }
     }
 }
 
@@ -702,7 +760,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
     //    get a bonus so two similar items do not keep swapping places.
     let bonus = |key: &str| if input.listed.contains_key(key) { 1.25 } else { 1.0 };
     candidates.sort_by(|a, b| {
-        let score = |c: &Candidate| c.score(c.sales.value) * bonus(&c.key);
+        let score = |c: &Candidate| c.score(c.sales.value, cfg.strategy) * bonus(&c.key);
         score(b).total_cmp(&score(a)).then_with(|| a.item.slug.cmp(&b.item.slug))
     });
     let mut lines: Vec<SellLine> = Vec::new();
@@ -739,7 +797,11 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
             continue;
         }
         let raised = book.as_ref().and_then(|b| rising_price(base, c.sales, b, listed, cfg.rising_margin_pct));
-        let price = raised.unwrap_or(base);
+        let price = match (&book, raised) {
+            (_, Some(raised)) => raised,
+            (Some(b), None) if cfg.strategy == Strategy::FastCash => fast_cash_price(base, c.sales, b, floor),
+            _ => base,
+        };
         let trend = Trend::of(c.sales.trend_pct);
         let margin_note = match trend {
             Trend::Rising if raised.is_some() => Some(format!("Yükseliş (+{:.0}%) · yüksek marj", c.sales.trend_pct)),
@@ -752,7 +814,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
             .filter(|b| b.price >= 0.9 * f64::from(price))
             .map(|b| Buyer { user: b.user.clone(), price: b.price.round() as u32 });
         lines.push(SellLine {
-            score: c.score(f64::from(price)) * bonus(key),
+            score: c.score(f64::from(price), cfg.strategy) * bonus(key),
             key: key.clone(),
             item_id: c.item.id.clone(),
             slug: c.item.slug.clone(),
@@ -818,11 +880,100 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         .collect();
     kept.sort_by(|a, b| a.reason.cmp(&b.reason).then_with(|| a.name.cmp(&b.name)));
 
+    let near_sets = near_sets(&sets, input.catalog, &held, &used, &locked, &part_sales, market);
+
     let mut notes = Vec::new();
     if let Some(first) = failures.first() {
         notes.push(format!("{} eşyanın fiyatı alınamadı, bu turda onlara dokunulmadı. İlk hata: {first}", failures.len()));
     }
-    Plan { created_at: now, inventory_at: input.inventory.saved_at, sell: lines, waiting, ducats, kept, unknown, notes }
+    Plan { created_at: now, inventory_at: input.inventory.saved_at, sell: lines, waiting, ducats, kept, unknown, notes, near_sets }
+}
+
+const MAX_NEAR_SETS: usize = 15;
+
+fn round1(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
+/// Sets short of one kind of part (one or two copies of it) that would pay to
+/// complete. Judged from `part_sales` and the price mirror only, so it costs no
+/// request. Copies promised to a set listing do not count as held.
+fn near_sets(
+    sets: &[SetRecipe],
+    catalog: &Catalog,
+    held: &HashMap<String, Holding>,
+    used: &HashMap<&str, i64>,
+    locked: &HashSet<&str>,
+    part_sales: &HashMap<&str, Sales>,
+    market: &dyn MarketData,
+) -> Vec<NearSetLine> {
+    let quick = |item: &MarketItem| market.quick(item, None, None).map(|q| q.median);
+    let mut out: Vec<NearSetLine> = sets
+        .iter()
+        .filter_map(|set| {
+            let item = catalog.by_ref(&set.product).filter(|i| i.has_tag("set"))?;
+            if locked.contains(item.slug.as_str()) {
+                return None;
+            }
+            // A recipe may name one part twice.
+            let mut needs: Vec<(&str, i64)> = Vec::with_capacity(set.parts.len());
+            for (part, count) in &set.parts {
+                match needs.iter_mut().find(|n| n.0 == part.as_str()) {
+                    Some(need) => need.1 += count,
+                    None => needs.push((part, *count)),
+                }
+            }
+            let (mut owned_parts, mut total_parts, mut owned_value) = (0, 0, 0.0);
+            let mut missing = None;
+            for (part, need) in needs {
+                let holding = held.get(part);
+                let free = holding.map_or(0, |h| h.free) - used.get(part).copied().unwrap_or(0);
+                let have = free.clamp(0, need);
+                owned_parts += have;
+                total_parts += need;
+                if have > 0 {
+                    // `have > 0` means there is a holding. A locked part is not
+                    // for selling, inside a set or out of it.
+                    let h = holding?;
+                    if locked.contains(h.item.slug.as_str()) {
+                        return None;
+                    }
+                    let value = part_sales.get(part).map(|s| s.value).or_else(|| quick(h.item))?;
+                    owned_value += value * have as f64;
+                }
+                if have < need && missing.replace((part, need - have)).is_some() {
+                    return None;
+                }
+            }
+            let (part, missing_qty) = missing?;
+            if missing_qty > 2 || owned_parts < 2 {
+                return None;
+            }
+            // A built weapon that another set consumes is not a part to buy.
+            let part = catalog.by_ref(part).filter(|p| !p.has_tag("set"))?;
+            let set_value = quick(item)?;
+            let missing_cost = quick(part)? * missing_qty as f64;
+            let net_profit = round1(set_value - owned_value - missing_cost);
+            (set_value >= 15.0 && net_profit >= 5.0).then(|| NearSetLine {
+                set_slug: item.slug.clone(),
+                set_name: item.name.clone(),
+                missing_slug: part.slug.clone(),
+                missing_name: part.name.clone(),
+                missing_qty: missing_qty as u32,
+                owned_parts: owned_parts as u32,
+                total_parts: total_parts as u32,
+                set_value: round1(set_value),
+                missing_cost: round1(missing_cost),
+                owned_value: round1(owned_value),
+                net_profit,
+                built: set.built,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.net_profit.total_cmp(&a.net_profit).then_with(|| a.set_slug.cmp(&b.set_slug)));
+    out.truncate(MAX_NEAR_SETS);
+    out.shrink_to_fit();
+    out
 }
 
 #[cfg(test)]

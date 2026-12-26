@@ -146,7 +146,7 @@ export default function App() {
                 : "border-transparent text-muted hover:text-foreground"}`}>
               {label}
               {id === "opportunities" && chances > 0 && (
-                <span className="orokin-badge text-void-teal" title="Alıcısı olan veya yükselişteki eşya">{chances}</span>
+                <span className="orokin-badge text-void-teal" title="Alıcısı olan veya yükselişteki eşya ve tamamlanabilecek set">{chances}</span>
               )}
               {id === "trading" && unread && page !== "trading" && (
                 <span className={`size-2 rounded-full bg-void-teal text-void-teal ${pulse}`} role="img" aria-label="yeni mesaj" />
