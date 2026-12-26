@@ -182,12 +182,6 @@
     100% { background-position: -200% 0; }
   }
 
-  --animate-live-pulse: live-pulse 2s ease-out infinite;
-  @keyframes live-pulse {
-    0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent); }
-    70%, 100% { box-shadow: 0 0 0 6px transparent; }
-  }
-
   --animate-report-spin: rpt-spin 0.8s linear infinite;
   @keyframes rpt-spin {
     to { transform: rotate(360deg); }
@@ -263,6 +257,29 @@
     font-size: var(--text-10);
     font-weight: 600;
     line-height: 16px;
+  }
+
+  /* A ring that swells out of a status dot. Only transform and opacity move,
+     so the compositor does it without repainting. */
+  .live-dot {
+    position: relative;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .live-dot::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: currentColor;
+      pointer-events: none;
+      animation: live-pulse 2s ease-out infinite;
+    }
+  }
+
+  @keyframes live-pulse {
+    0% { transform: scale(1); opacity: 0.55; }
+    70%, 100% { transform: scale(2.5); opacity: 0; }
   }
 }
 

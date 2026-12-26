@@ -16,7 +16,7 @@ use serde::{Deserialize, Deserializer};
 use super::catalog::{lenient, Catalog, MarketItem};
 use super::listing_key;
 use crate::paths;
-use crate::wfm::{read_body, Wfm};
+use crate::wfm::Wfm;
 
 /// FrameForge's twice-daily price mirror (public, relics.run data).
 const MIRROR_URL: &str = "https://raw.githubusercontent.com/WyrmStudios/FrameForgePricing/main/price_history_latest.json";
@@ -105,12 +105,10 @@ impl LiveMarket {
         if self.mirror_at.is_some_and(|t| t.elapsed() < MIRROR_TTL) {
             return Ok(());
         }
-        let fetch = || {
-            let response = ureq::get(MIRROR_URL)
-                .timeout(Duration::from_secs(30))
-                .call()
-                .map_err(|e| format!("Fiyat aynası indirilemedi: {e}"))?;
-            read_body(response).map_err(|e| format!("Fiyat aynası okunamadı: {e}"))
+        let wfm = self.wfm.clone();
+        let fetch = move || {
+            wfm.get_bytes(MIRROR_URL, Duration::from_secs(30))
+                .map_err(|e| format!("Fiyat aynası indirilemedi: {e}"))
         };
         // Free the old copy first, so two are never held at once. A failed
         // reload ends the cycle before anything reads the empty map.

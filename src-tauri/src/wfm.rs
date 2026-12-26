@@ -14,7 +14,7 @@
 // only WFM.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const API_BASE: &str = "https://api.warframe.market";
@@ -156,12 +156,18 @@ pub struct Wfm {
 
 impl Default for Wfm {
     fn default() -> Self {
+        // ureq is built without its default rustls backend, so HTTPS only works
+        // through the connector given here (the same TLS stack tungstenite uses).
+        let tls = native_tls::TlsConnector::new().expect("the system TLS library initialises");
         Self {
             base: API_BASE.into(),
             session: Mutex::new(None),
             limiter: Mutex::new(RateLimiter::new(3, Duration::from_secs(1))),
             auction_limiter: Mutex::new(RateLimiter::new(10, Duration::from_secs(60))),
-            agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build(),
+            agent: ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(20))
+                .tls_connector(Arc::new(tls))
+                .build(),
         }
     }
 }
@@ -587,7 +593,7 @@ impl Wfm {
         if let Some(ref h) = auth {
             req = req.set("Authorization", h);
         }
-        let json: serde_json::Value = req
+        let mut json: serde_json::Value = req
             .call()
             .map_err(|e| format!("orders: {}", e))?
             .into_json()
@@ -608,14 +614,19 @@ impl Wfm {
             let bundle = o["perTrade"].as_f64().unwrap_or(1.0).max(1.0);
             o["platinum"].as_f64().map_or(fallback, |p| p / bundle)
         }
-        let all_orders = json["data"].as_array().cloned().unwrap_or_default();
+        // Moved out of the response rather than copied: a popular item has
+        // thousands of orders.
+        let all_orders = match json["data"].take() {
+            serde_json::Value::Array(orders) => orders,
+            _ => Vec::new(),
+        };
         // Filtered before the cap, so a rare variant still fills its own list.
-        let orders: Vec<serde_json::Value> = all_orders
+        let (mut sell, mut buy): (Vec<serde_json::Value>, Vec<serde_json::Value>) = all_orders
             .into_iter()
             .filter(|o| mod_rank.is_none_or(|rank| o["rank"].as_u64() == Some(rank.into())))
             .filter(|o| subtype.is_none_or(|s| o["subtype"].as_str() == Some(s)))
-            .collect();
-        let mut sell: Vec<serde_json::Value> = orders.iter().filter(|o| o["type"] == "sell").cloned().collect();
+            .filter(|o| o["type"] == "sell" || o["type"] == "buy")
+            .partition(|o| o["type"] == "sell");
         sell.sort_by(|a, b| {
             status_rank(a)
                 .cmp(&status_rank(b))
@@ -624,17 +635,17 @@ impl Wfm {
                     a["platinum"].as_i64().unwrap_or(999_999).cmp(&b["platinum"].as_i64().unwrap_or(999_999))
                 })
         });
-        let mut buy: Vec<serde_json::Value> = orders.iter().filter(|o| o["type"] == "buy").cloned().collect();
         buy.sort_by(|a, b| {
             status_rank(a)
                 .cmp(&status_rank(b))
                 .then_with(|| unit_price(b, 0.0).total_cmp(&unit_price(a, 0.0)))
                 .then_with(|| b["platinum"].as_i64().unwrap_or(0).cmp(&a["platinum"].as_i64().unwrap_or(0)))
         });
-        Ok(serde_json::json!({
-            "sell": sell.into_iter().take(15).collect::<Vec<_>>(),
-            "buy": buy.into_iter().take(15).collect::<Vec<_>>(),
-        }))
+        sell.truncate(15);
+        buy.truncate(15);
+        // Built by hand: `json!` would serialise, and so copy, both lists again.
+        let book = [("sell".to_string(), sell.into()), ("buy".to_string(), buy.into())];
+        Ok(serde_json::Value::Object(book.into_iter().collect()))
     }
 
     /// 90-day daily price statistics for an item (for the chart).
@@ -937,7 +948,11 @@ impl Wfm {
     /// The current user's riven auctions. Phase 1 hits the profile endpoint
     /// (visible auctions); phase 2 fetches each stored id not already returned
     /// (hidden auctions FrameForge created), skipping closed ones.
-    pub fn my_riven_auctions(&self, stored_ids: &[String]) -> Result<serde_json::Value, String> {
+    ///
+    /// The second value lists the stored ids that are gone for good — closed, or
+    /// unknown to WFM (HTTP 404) — so the caller can forget them. Any other
+    /// failure keeps the id: it is the only way back to a hidden auction.
+    pub fn my_riven_auctions(&self, stored_ids: &[String]) -> Result<(serde_json::Value, Vec<String>), String> {
         let (v1_auth, username) = {
             let lock = self.session.lock().unwrap_or_else(|e| e.into_inner());
             let s = lock.as_ref().ok_or("Not logged in to warframe.market")?;
@@ -945,40 +960,63 @@ impl Wfm {
         };
 
         self.auction_wait();
-        let profile_resp: serde_json::Value = self
+        let mut profile_resp: serde_json::Value = self
             .call("GET", &format!("/v1/profile/{}/auctions", username), &v1_auth)
             .map_err(|e| format!("Fetch auctions: {}", e))?
             .into_json()
             .map_err(|e| format!("Parse auctions: {}", e))?;
 
-        let mut auctions: Vec<serde_json::Value> =
-            profile_resp["payload"]["auctions"].as_array().cloned().unwrap_or_default();
-        let seen_ids: std::collections::HashSet<String> =
-            auctions.iter().filter_map(|a| a["id"].as_str().map(|s| s.to_string())).collect();
+        let mut auctions = match profile_resp["payload"]["auctions"].take() {
+            serde_json::Value::Array(auctions) => auctions,
+            _ => Vec::new(),
+        };
+        let is_closed = |auction: &serde_json::Value| auction["closed"].as_bool().unwrap_or(false);
+        let mut gone = Vec::new();
 
         for id in stored_ids {
-            if seen_ids.contains(id) {
+            if let Some(listed) = auctions.iter().find(|a| a["id"].as_str() == Some(id)) {
+                if is_closed(listed) {
+                    gone.push(id.clone());
+                }
                 continue;
             }
             self.auction_wait();
-            let entry: serde_json::Value = match self.call("GET", &format!("/v1/auctions/entry/{}", id), &v1_auth) {
+            let mut entry: serde_json::Value = match self.call("GET", &format!("/v1/auctions/entry/{}", id), &v1_auth) {
                 Ok(r) => match r.into_json() {
                     Ok(j) => j,
                     Err(_) => continue,
                 },
-                Err(_) => continue,
-            };
-            if let Some(auction) = entry["payload"]["auction"].as_object() {
-                if auction.get("closed").and_then(|v| v.as_bool()).unwrap_or(false) {
+                Err(e) => {
+                    if e.starts_with("HTTP 404") {
+                        gone.push(id.clone());
+                    }
                     continue;
                 }
-                auctions.push(serde_json::Value::Object(auction.clone()));
+            };
+            let auction = entry["payload"]["auction"].take();
+            if is_closed(&auction) {
+                gone.push(id.clone());
+            } else if auction.is_object() {
+                auctions.push(auction);
             }
         }
-        Ok(serde_json::json!({ "payload": { "auctions": auctions } }))
+        Ok((serde_json::json!({ "payload": { "auctions": auctions } }), gone))
     }
 
     // ── Catalogue and market data (public, no session) ────────────────────────
+
+    /// Download a file over the shared agent. For other hosts only: it takes no
+    /// rate-limit slot, so warframe.market endpoints must not go through here.
+    pub fn get_bytes(&self, url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
+        let response = self
+            .agent
+            .get(url)
+            .timeout(timeout)
+            .set("User-Agent", USER_AGENT)
+            .call()
+            .map_err(http_error)?;
+        read_body(response)
+    }
 
     fn get_public(&self, path: &str) -> Result<serde_json::Value, String> {
         self.public_response(path)?.into_json().map_err(|e| format!("Parse: {}", e))
@@ -1027,7 +1065,7 @@ impl Wfm {
 const MAX_BODY_BYTES: u64 = 32 * 1024 * 1024;
 
 /// The whole body of a response.
-pub fn read_body(response: ureq::Response) -> Result<Vec<u8>, String> {
+fn read_body(response: ureq::Response) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     std::io::Read::read_to_end(&mut std::io::Read::take(response.into_reader(), MAX_BODY_BYTES + 1), &mut body)
         .map_err(|e| format!("Parse: {}", e))?;
@@ -1107,7 +1145,7 @@ fn original_riven_listing_params(
 // ==============================================================================
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1239,37 +1277,101 @@ mod tests {
         assert_eq!(used(), (1, 1));
     }
 
-    /// A local server that answers one request; hands back what it received.
-    fn answer_once(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+    /// A local server that answers one request per response, in order; hands
+    /// back what it received.
+    pub(crate) fn answer_in_order(
+        responses: Vec<(u16, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
-            let mut reader = BufReader::new(listener.accept().unwrap().0);
-            let (mut request, mut length) = (String::new(), 0);
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = n.trim().parse().unwrap();
-                }
-                request.push_str(&line);
-                if line.trim().is_empty() {
-                    break;
-                }
-            }
-            let mut sent = vec![0; length];
-            reader.read_exact(&mut sent).unwrap();
-            request.push_str(&String::from_utf8_lossy(&sent));
-            write!(
-                reader.get_mut(),
-                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-            request
+            responses
+                .into_iter()
+                .map(|(status, body)| {
+                    let mut reader = BufReader::new(listener.accept().unwrap().0);
+                    let (mut request, mut length) = (String::new(), 0);
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = n.trim().parse().unwrap();
+                        }
+                        request.push_str(&line);
+                        if line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let mut sent = vec![0; length];
+                    reader.read_exact(&mut sent).unwrap();
+                    request.push_str(&String::from_utf8_lossy(&sent));
+                    write!(
+                        reader.get_mut(),
+                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                    request
+                })
+                .collect()
         });
         (address, server)
+    }
+
+    fn answer_once(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        let (address, server) = answer_in_order(vec![(status, body)]);
+        (address, std::thread::spawn(move || server.join().unwrap().remove(0)))
+    }
+
+    #[test]
+    fn closed_and_unknown_stored_auctions_are_reported_as_gone() {
+        let (base, server) = answer_in_order(vec![
+            (200, r#"{"payload":{"auctions":[{"id":"shown","closed":false},{"id":"sold","closed":true}]}}"#),
+            (200, r#"{"payload":{"auction":{"id":"hidden","closed":false}}}"#),
+            (200, r#"{"payload":{"auction":{"id":"closed","closed":true}}}"#),
+            (404, r#"{"error":"app.errors.not_found"}"#),
+            (500, "oops"),
+            (200, "not json"),
+        ]);
+        let stored: Vec<String> =
+            ["shown", "sold", "hidden", "closed", "missing", "broken", "garbled"].map(String::from).into();
+        let (json, gone) = Wfm::for_test(base).my_riven_auctions(&stored).unwrap();
+
+        assert_eq!(gone, ["sold", "closed", "missing"]);
+        let listed: Vec<&str> =
+            json["payload"]["auctions"].as_array().unwrap().iter().filter_map(|a| a["id"].as_str()).collect();
+        assert_eq!(listed, ["shown", "sold", "hidden"]);
+        // Ids the profile already returned are not fetched a second time.
+        let requests = server.join().unwrap();
+        assert!(requests[1].starts_with("GET /v1/auctions/entry/hidden "), "{}", requests[1]);
+    }
+
+    #[test]
+    fn get_bytes_returns_the_body_and_reports_http_errors() {
+        let (base, server) = answer_in_order(vec![(200, "mirror"), (404, "gone")]);
+        let wfm = Wfm::new();
+        let timeout = Duration::from_secs(5);
+        assert_eq!(wfm.get_bytes(&format!("{base}/prices.json"), timeout).unwrap(), b"mirror");
+        assert_eq!(wfm.get_bytes(&base, timeout), Err("HTTP 404: gone".into()));
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with("GET /prices.json "));
+        assert!(requests[0].contains("FrameForgeTrader/"));
+    }
+
+    #[test]
+    fn the_shared_agent_speaks_tls() {
+        // Without a connector ureq fails every https:// URL before the handshake.
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut first = [0; 1];
+            listener.accept().unwrap().0.read_exact(&mut first).unwrap();
+            first[0]
+        });
+        assert!(Wfm::new().get_bytes(&url, Duration::from_secs(5)).is_err());
+        // 0x16 opens a TLS handshake record.
+        assert_eq!(server.join().unwrap(), 0x16);
     }
 
     /// Platinum of the sell orders `item_orders` keeps from a fixed response.

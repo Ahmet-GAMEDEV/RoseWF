@@ -212,33 +212,50 @@ pub(crate) async fn wfm_create_riven_auction(
 #[tauri::command]
 pub(crate) async fn wfm_get_my_riven_auctions(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let stored_ids = state.auction_ids.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    blocking(state.wfm.clone(), move |wfm| wfm.my_riven_auctions(&stored_ids)).await
+    let (json, gone) = blocking(state.wfm.clone(), move |wfm| wfm.my_riven_auctions(&stored_ids)).await?;
+    remove_auction_ids(&state.auction_ids, &crate::auction_ids_path(), &gone);
+    Ok(json)
 }
 
 fn new_auction_id(json: &serde_json::Value) -> Option<&str> {
     json["payload"]["auction"]["id"].as_str()
 }
 
-/// Drop and/or record an auction id, then save the list to `path`.
+/// Change the stored auction ids, then save the list to `path` if it differs.
 /// FrameForge-created auctions can be hidden, and the WFM profile endpoint only
 /// lists visible ones, so their ids are the only way to fetch them back.
 ///
 /// The lock is held across the write: commands run concurrently, and two writers
 /// would share one temporary file and could save an older list over a newer one.
 /// Never call this around a network request.
-fn update_auction_ids(ids: &Mutex<Vec<String>>, path: &Path, remove: Option<&str>, add: Option<&str>) {
+fn edit_auction_ids(ids: &Mutex<Vec<String>>, path: &Path, edit: impl FnOnce(&mut Vec<String>)) {
     let mut ids = ids.lock().unwrap_or_else(|e| e.into_inner());
     let before = ids.clone();
-    ids.retain(|id| Some(id.as_str()) != remove);
-    if let Some(add) = add {
-        if !ids.iter().any(|id| id == add) {
-            ids.push(add.to_string());
-        }
-    }
+    edit(&mut ids);
     if *ids != before {
         if let Ok(json) = serde_json::to_string(&*ids) {
             let _ = crate::paths::atomic_write(path, json.as_bytes());
         }
+    }
+}
+
+/// Drop and/or record one auction id.
+fn update_auction_ids(ids: &Mutex<Vec<String>>, path: &Path, remove: Option<&str>, add: Option<&str>) {
+    edit_auction_ids(ids, path, |ids| {
+        ids.retain(|id| Some(id.as_str()) != remove);
+        if let Some(add) = add {
+            if !ids.iter().any(|id| id == add) {
+                ids.push(add.to_string());
+            }
+        }
+    });
+}
+
+/// Forget auctions that no longer exist. Ids recorded since they were looked up
+/// stay.
+fn remove_auction_ids(ids: &Mutex<Vec<String>>, path: &Path, gone: &[String]) {
+    if !gone.is_empty() {
+        edit_auction_ids(ids, path, |ids| ids.retain(|id| !gone.contains(id)));
     }
 }
 
@@ -405,6 +422,28 @@ mod tests {
         });
         assert_eq!(saved(&path), *ids.lock().unwrap());
         assert_eq!(saved(&path).len(), 16);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_closed_or_unknown_hidden_auction_is_pruned_from_the_file() {
+        let (base, server) = crate::wfm::tests::answer_in_order(vec![
+            (200, r#"{"payload":{"auctions":[]}}"#),
+            (200, r#"{"payload":{"auction":{"id":"closed","closed":true}}}"#),
+            (404, "{}"),
+            (200, r#"{"payload":{"auction":{"id":"hidden","closed":false}}}"#),
+        ]);
+        let path = temp_file("auction-ids-pruned");
+        let ids = Mutex::new(["closed", "missing", "hidden"].map(String::from).to_vec());
+        let stored = ids.lock().unwrap().clone();
+        let (_, gone) = Wfm::for_test(base).my_riven_auctions(&stored).unwrap();
+        server.join().unwrap();
+        // Recorded while the lookup was running: must survive the pruning.
+        ids.lock().unwrap().push("new".into());
+
+        remove_auction_ids(&ids, &path, &gone);
+        assert_eq!(*ids.lock().unwrap(), ["hidden", "new"]);
+        assert_eq!(saved(&path), ["hidden", "new"]);
         std::fs::remove_file(path).unwrap();
     }
 

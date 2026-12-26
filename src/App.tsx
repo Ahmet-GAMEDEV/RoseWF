@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "./constants/tauri";
 import ItemMarketPopup from "./market/ItemMarketPopup";
 import WfmTrading from "./market/WfmTrading";
+import { useWindowActive } from "./shared/useWindowActive";
 import type { InspectedItem } from "./seller/lines";
 import AnalyticsView from "./seller/AnalyticsView";
 import { opportunityCount } from "./seller/insights";
@@ -108,6 +109,8 @@ export default function App() {
   const plan = state?.plan ?? null;
   const chances = useMemo(() => opportunityCount(plan), [plan]);
   const status = state ? STATUS[state.mode] : null;
+  // No pulsing while the player is in the game: an idle window repaints nothing.
+  const pulse = useWindowActive() ? "live-dot" : "";
 
   return (
     <div className="flex h-full flex-col">
@@ -129,14 +132,14 @@ export default function App() {
                 <span className="orokin-badge text-void-teal" title="Alıcısı olan veya yükselişteki eşya">{chances}</span>
               )}
               {id === "trading" && unread && page !== "trading" && (
-                <span className="size-2 rounded-full bg-void-teal text-void-teal motion-safe:animate-live-pulse" role="img" aria-label="yeni mesaj" />
+                <span className={`size-2 rounded-full bg-void-teal text-void-teal ${pulse}`} role="img" aria-label="yeni mesaj" />
               )}
             </button>
           ))}
         </nav>
         <div className="ml-auto flex shrink-0 items-center gap-2 rounded-full border border-border bg-background/70 px-3 py-1 text-11">
           <span className={`flex items-center gap-1.5 font-bold ${status?.color ?? "text-muted"}`}>
-            <span className={`size-2 rounded-full bg-current ${state && state.mode !== "stopped" ? "motion-safe:animate-live-pulse" : ""}`} />
+            <span className={`size-2 rounded-full bg-current ${state && state.mode !== "stopped" ? pulse : ""}`} />
             {status?.label ?? "Bağlanıyor…"}
           </span>
           {state && (

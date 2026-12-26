@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, memo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import ItemMarketPopup from "./ItemMarketPopup";
@@ -8,6 +8,7 @@ import type { WfmAuction, WfmItem, WfmManagedOrder, WfmWhisper } from "../types/
 import type { WfmCredentials, WfmSaveCredentialsArgs, WfmSession, WfmSetAuctionVisibleArgs, WfmUpdateOrderArgs } from "../types/tauri";
 import { invokeWfm } from "../lib/wfm";
 import { appendWhisper } from "./whispers";
+import { coalesce } from "./coalesce";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -16,7 +17,8 @@ interface Props {
   imageMap: Map<string, string>;
   onNewWhisper: () => void;
   onLoginChange: (username: string | null) => void;
-  /** Bumped whenever the seller changed a listing, so the list reloads. */
+  /** Bumped whenever a buy or sell order changed, so the orders reload. The
+   *  seller never touches riven auctions, so those are left alone. */
   refreshKey: number;
   /** The seller sets the online status itself; do not fight over it. */
   autoStatus: boolean;
@@ -180,10 +182,12 @@ function orderName(o: WfmManagedOrder, itemIdMap: Map<string, string>): string {
   );
 }
 
-function isRivenOrder(o: WfmManagedOrder, itemIdMap: Map<string, string>): boolean {
-  const url = (o.item?.urlName ?? o.item?.url_name ?? o.item?.slug ?? "").toLowerCase();
-  const name = orderName(o, itemIdMap).toLowerCase();
-  return url.includes("riven") || name.includes("riven");
+/** An order with its display name, worked out once per render. */
+type OrderRow = { order: WfmManagedOrder; name: string };
+
+function isRivenOrder({ order, name }: OrderRow): boolean {
+  const url = (order.item?.urlName ?? order.item?.url_name ?? order.item?.slug ?? "").toLowerCase();
+  return url.includes("riven") || name.toLowerCase().includes("riven");
 }
 
 function AuctionEditPopup({ auction, onSave, onClose }: {
@@ -300,11 +304,9 @@ function AuctionEditPopup({ auction, onSave, onClose }: {
   );
 }
 
-function RivensSection({ rivenOrders, itemIdMap, auctionRefreshKey, onEditOrder, onDeleteOrder, onToggleOrderVisible, onBulkOrdersVisible }: {
-  rivenOrders: WfmManagedOrder[];
-  itemIdMap: Map<string, string>;
-  auctionRefreshKey?: number;
-  onEditOrder: (o: WfmManagedOrder) => void;
+function RivensSection({ rivenOrders, onEditOrder, onDeleteOrder, onToggleOrderVisible, onBulkOrdersVisible }: {
+  rivenOrders: OrderRow[];
+  onEditOrder: (row: OrderRow) => void;
   onDeleteOrder: (id: string) => void;
   onToggleOrderVisible: (o: WfmManagedOrder) => void;
   onBulkOrdersVisible: (vis: boolean) => Promise<void>;
@@ -313,7 +315,9 @@ function RivensSection({ rivenOrders, itemIdMap, auctionRefreshKey, onEditOrder,
   const [busy, setBusy] = useState(false);
   const [editingAuction, setEditingAuction] = useState<WfmAuction | null>(null);
 
-  const load = useCallback(async () => {
+  // Fetched on opening, on ↻ and after our own changes only: the auction
+  // endpoints allow 10 requests a minute.
+  const load = useMemo(() => coalesce(async () => {
     setBusy(true);
     try {
       const res = await invokeWfm<{ payload?: { auctions?: WfmAuction[] } }>("wfm_get_my_riven_auctions");
@@ -321,9 +325,9 @@ function RivensSection({ rivenOrders, itemIdMap, auctionRefreshKey, onEditOrder,
       setAuctions([...list].sort((a, b) => (b.visible ? 1 : 0) - (a.visible ? 1 : 0)));
     } catch {}
     setBusy(false);
-  }, []); // eslint-disable-line
+  }), []);
 
-  useEffect(() => { load(); }, [load, auctionRefreshKey]);
+  useEffect(() => { load(); }, [load]);
 
   const toggleAuctionVisible = (id: string, currentlyVisible: boolean) => {
     invoke("wfm_set_auction_visible", { auctionId: id, visible: !currentlyVisible } satisfies WfmSetAuctionVisibleArgs)
@@ -355,13 +359,19 @@ function RivensSection({ rivenOrders, itemIdMap, auctionRefreshKey, onEditOrder,
       // Server-side: fetch full detail → delete → recreate with new type.
       // This guarantees all riven fields (attributes, polarity, etc.) are complete.
       // 3 rate-limited API calls: may take up to ~20 s if the limit is near.
-      await invokeWfm("wfm_switch_riven_type", {
-        auctionId:        id,
-        newIsDirectSell:  newIsDirect,
-        startingPrice:    start,
-        buyoutPrice:      newIsDirect ? start : (buyout ?? null),
-        visible,
-      });
+      try {
+        await invokeWfm("wfm_switch_riven_type", {
+          auctionId:        id,
+          newIsDirectSell:  newIsDirect,
+          startingPrice:    start,
+          buyoutPrice:      newIsDirect ? start : (buyout ?? null),
+          visible,
+        });
+      } catch (e) {
+        // A rejected switch still replaces the listing, under a new id.
+        load();
+        throw e;
+      }
     } else {
       await invokeWfm("wfm_update_auction", {
         auctionId: id, startingPrice: start, buyoutPrice: buyout ?? null, visible,
@@ -393,7 +403,7 @@ function RivensSection({ rivenOrders, itemIdMap, auctionRefreshKey, onEditOrder,
         <div className={WFM_EMPTY}>Aktif riven ilanı yok.</div>
       ) : (
         <div className={WFM_ORDERS}>
-          {rivenOrders.map(o => (
+          {rivenOrders.map(({ order: o, name }) => (
             <div key={o.id} className={`${WFM_ORDER_ROW}${o.visible ? "" : " opacity-50"}`}>
               <button
                 className={WFM_VIS_BTN}
@@ -402,10 +412,10 @@ function RivensSection({ rivenOrders, itemIdMap, auctionRefreshKey, onEditOrder,
                 {o.visible ? "👁" : "🚫"}
               </button>
               <span className={WFM_TYPES[o.type]}>{o.type === "sell" ? "Satış" : "Alış"}</span>
-              <span className={WFM_ORDER_NAME}>{orderName(o, itemIdMap)}</span>
+              <span className={WFM_ORDER_NAME}>{name}</span>
               <span className={WFM_ORDER_PRICE}>{fmt(o.platinum)}p</span>
               <span className={WFM_ORDER_QTY}>×{o.quantity}</span>
-              <button className={WFM_SM_OFF} onClick={() => onEditOrder(o)}>Düzenle</button>
+              <button className={WFM_SM_OFF} onClick={() => onEditOrder({ order: o, name })}>Düzenle</button>
               <button className={WFM_SM_DEL} onClick={() => onDeleteOrder(o.id)} title="Sil" aria-label="Sil">✕</button>
             </div>
           ))}
@@ -471,7 +481,7 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
     [wfmItems]
   );
 
-  const loadOrders = useCallback(async () => {
+  const loadOrders = useMemo(() => coalesce(async () => {
     setLoading(true);
     try {
       const all = await invokeWfm<WfmManagedOrder[]>("wfm_get_orders");
@@ -481,7 +491,7 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
       });
     } catch {}
     setLoading(false);
-  }, []);
+  }), []);
 
   // The seller changed something on WFM; stale rows would be written back by the buttons below.
   useEffect(() => { loadOrders(); }, [loadOrders, refreshKey]);
@@ -513,22 +523,22 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
     loadOrders();
   };
 
-  const startEdit = (o: WfmManagedOrder) => {
-    const name = orderName(o, itemIdMap);
+  const startEdit = ({ order: o, name }: OrderRow) => {
     const urlName = nameToUrl.get(name.toLowerCase())
       ?? o.item?.slug ?? o.item?.urlName ?? o.item?.url_name ?? "";
     const imageName = imageMap.get(name.toLowerCase());
     setEditing({ id: o.id, urlName, name, imageName, rank: o.rank, subtype: o.subtype, perTrade: o.perTrade,pt: o.platinum, qty: o.quantity, visible: o.visible });
   };
 
-  const allOrders = [...orders.sell, ...orders.buy];
-  const rivenOrders = allOrders.filter(o => isRivenOrder(o, itemIdMap));
-  const nonRivenOrders = allOrders.filter(o => !isRivenOrder(o, itemIdMap));
+  const rows: OrderRow[] = [...orders.sell, ...orders.buy].map(order => ({ order, name: orderName(order, itemIdMap) }));
+  const rivenOrders: OrderRow[] = [];
+  const nonRivenOrders: OrderRow[] = [];
+  for (const row of rows) (isRivenOrder(row) ? rivenOrders : nonRivenOrders).push(row);
   const q = search.trim().toLowerCase();
-  const visibleOrders = q ? nonRivenOrders.filter(o => orderName(o, itemIdMap).toLowerCase().includes(q)) : nonRivenOrders;
+  const visibleOrders = q ? nonRivenOrders.filter(row => row.name.toLowerCase().includes(q)) : nonRivenOrders;
 
   const bulkRivenOrdersVisible = async (vis: boolean) => {
-    await Promise.all(rivenOrders.map(o =>
+    await Promise.all(rivenOrders.map(({ order: o }) =>
       invokeWfm("wfm_update_order", { orderId: o.id, platinum: o.platinum, quantity: o.quantity, visible: vis } satisfies WfmUpdateOrderArgs).catch(() => {})
     ));
     loadOrders();
@@ -554,7 +564,7 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
       {loading ? <div className={WFM_EMPTY}>Yükleniyor…</div> :
        visibleOrders.length === 0 ? <div className={WFM_EMPTY}>{q ? "Eşleşen ilan yok." : "Aktif ilan yok."}</div> :
        <div className={WFM_ORDERS}>
-         {visibleOrders.map(o => (
+         {visibleOrders.map(({ order: o, name }) => (
            <div key={o.id} className={`${WFM_ORDER_ROW}${o.visible ? "" : " opacity-50"}`}>
              <button
                className={WFM_VIS_BTN}
@@ -563,10 +573,10 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
                {o.visible ? "👁" : "🚫"}
              </button>
              <span className={WFM_TYPES[o.type]}>{o.type === "sell" ? "Satış" : "Alış"}</span>
-             <span className={WFM_ORDER_NAME}>{orderName(o, itemIdMap)}</span>
+             <span className={WFM_ORDER_NAME}>{name}</span>
              <span className={WFM_ORDER_PRICE}>{fmt(o.platinum)}p</span>
              <span className={WFM_ORDER_QTY}>×{o.quantity}</span>
-             <button className={WFM_SM_OFF} onClick={() => startEdit(o)}>Düzenle</button>
+             <button className={WFM_SM_OFF} onClick={() => startEdit({ order: o, name })}>Düzenle</button>
              <button className={WFM_SM_DEL} onClick={() => deleteOrder(o.id)} title="Sil" aria-label="Sil">✕</button>
            </div>
          ))}
@@ -592,8 +602,6 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
       )}
       <RivensSection
         rivenOrders={rivenOrders}
-        itemIdMap={itemIdMap}
-        auctionRefreshKey={refreshKey}
         onEditOrder={startEdit}
         onDeleteOrder={deleteOrder}
         onToggleOrderVisible={toggleOrderVisible}
@@ -702,7 +710,7 @@ function MessagesPanel() {
 
 // ── Main export ───────────────────────────────────────────────────────────────
 
-export default function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKey, autoStatus }: Props) {
+function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKey, autoStatus }: Props) {
   const [tab, setTab]           = useState<"listings" | "messages">("listings");
   const [username, setUsername]         = useState<string | null>(null);
   const [checking, setChecking]         = useState(true);
@@ -891,3 +899,6 @@ export default function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginCh
     </div>
   );
 }
+
+// Every prop is stable between seller snapshots, which re-render `App`.
+export default memo(WfmTrading);

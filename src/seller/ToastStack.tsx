@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
+import { useWindowActive } from "../shared/useWindowActive";
 import { inviteWhisper, signed, TrendBadge } from "./lines";
 import { playOfferSound, playSaleSound } from "./sound";
 import { BTN, CopyButton } from "./tableTools";
@@ -13,28 +14,14 @@ const MAX_CARDS = 4;
 type Card = { id: number } & ({ offer: Offer } | { trade: TradeCompleted });
 type NewCard = { offer: Offer } | { trade: TradeCompleted };
 
-/** The window's focus, so a card is not gone before the player is back from the game. */
-function useWindowFocus() {
-  const [focused, setFocused] = useState(() => document.hasFocus());
-  useEffect(() => {
-    const update = () => setFocused(document.hasFocus());
-    window.addEventListener("focus", update);
-    window.addEventListener("blur", update);
-    return () => {
-      window.removeEventListener("focus", update);
-      window.removeEventListener("blur", update);
-    };
-  }, []);
-  return focused;
-}
-
 function Toast({ tone, title, onClose, children }: {
   tone: string; title: ReactNode; onClose: () => void; children: ReactNode;
 }) {
-  const windowFocused = useWindowFocus();
+  // A card must not be gone before the player is back from the game.
+  const windowActive = useWindowActive();
   const [hovered, setHovered] = useState(false);
   const [inUse, setInUse] = useState(false);
-  const paused = !windowFocused || hovered || inUse;
+  const paused = !windowActive || hovered || inUse;
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
