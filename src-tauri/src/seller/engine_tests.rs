@@ -727,6 +727,7 @@ fn offline_worker() -> Worker {
         catalog: Some((Instant::now(), Arc::new(Catalog::default()))),
         game: GameData::default(),
         status: None,
+        watch: Watch::default(),
     }
 }
 
@@ -1032,6 +1033,211 @@ fn the_top_items_are_the_five_that_earned_most() {
     let top: Vec<_> = summarize_sales(&sales, now()).top_items.into_iter().map(|t| (t.name, t.count, t.platinum)).collect();
     let row = |name: &str, count, platinum| (name.to_string(), count, platinum);
     assert_eq!(top, vec![row("A + B", 2, 50), row("Flow", 4, 45), row("c", 1, 40), row("d", 1, 30), row("e", 1, 20)]);
+}
+
+// ── Zero alt-tab automation ──────────────────────────────────────────────────
+
+/// Replace the OS clipboard, which only exists on Windows, with a list.
+fn fake_clipboard(rig: &mut Rig) -> Arc<Mutex<Vec<String>>> {
+    let copied = Arc::new(Mutex::new(Vec::new()));
+    let seen = copied.clone();
+    // The engine was never spawned, so this is its only owner.
+    Arc::get_mut(&mut rig.engine).unwrap().clipboard = Box::new(move |text| {
+        seen.lock().unwrap().push(text.to_string());
+        Ok(())
+    });
+    copied
+}
+
+fn offer_from(rig: &Rig, from: &str, price: u32) -> Offer {
+    let line = format!("Net [Info]: IRC in: :{from}!x@y PRIVMSG Me :Hi! I want to buy: \"flow\" for {price} platinum. (warframe.market)");
+    rig.engine.on_whisper(parse_wfm_whisper(&line));
+    rig.engine.snapshot().offers[0].clone()
+}
+
+fn sell_flow(rig: &Rig) {
+    rig.engine.lock().plan = Some(Arc::new(plan(vec![line("flow", Some(0), 20, 1)])));
+}
+
+fn statuses(rig: &Rig) -> Vec<String> {
+    rig.engine.wfm.sent_statuses.lock().unwrap().clone()
+}
+
+#[test]
+fn an_acceptable_offer_puts_the_chosen_text_on_the_clipboard() {
+    let mut rig = Rig::new("auto-copy", "old");
+    let copied = fake_clipboard(&mut rig);
+    sell_flow(&rig);
+
+    assert_eq!(offer_from(&rig, "Ann", 20).auto_copied, None, "off by default");
+    rig.engine.set_config(Config { auto_copy_offer: OfferAutoCopy::Invite, ..Config::default() });
+    assert_eq!(offer_from(&rig, "Bob", 20).auto_copied.as_deref(), Some("invite"));
+    rig.engine.set_config(Config { auto_copy_offer: OfferAutoCopy::Reply, ..Config::default() });
+    let replied = offer_from(&rig, "Cat", 20);
+    assert_eq!(replied.auto_copied.as_deref(), Some("reply"));
+    rig.engine.on_activity(GameActivity::InMission);
+    assert_eq!(offer_from(&rig, "Dee", 20).auto_copied.as_deref(), Some("busy"));
+    assert_eq!(
+        *copied.lock().unwrap(),
+        ["/invite Bob", replied.reply.as_str(), "/w Dee Hi, in a mission right now — 2 min please!"]
+    );
+}
+
+#[test]
+fn a_low_offer_is_never_copied_and_a_refused_clipboard_is_not_claimed() {
+    let mut rig = Rig::new("auto-copy-low", "old");
+    let copied = fake_clipboard(&mut rig);
+    sell_flow(&rig);
+    rig.engine.set_config(Config { auto_copy_offer: OfferAutoCopy::Invite, ..Config::default() });
+    for in_mission in [false, true] {
+        rig.engine.lock().in_mission = in_mission;
+        let low = offer_from(&rig, "Bob", 5);
+        assert!(!low.accept && low.auto_copied.is_none());
+    }
+    assert!(copied.lock().unwrap().is_empty());
+
+    Arc::get_mut(&mut rig.engine).unwrap().clipboard = Box::new(|_| Err("busy".into()));
+    assert_eq!(offer_from(&rig, "Ann", 20).auto_copied, None);
+}
+
+#[test]
+fn a_finished_trade_clears_that_buyer_and_names_the_next() {
+    let mut rig = Rig::new("queue", "old");
+    let copied = fake_clipboard(&mut rig);
+    sell_flow(&rig);
+    offer_from(&rig, "Ann", 20);
+    offer_from(&rig, "BOB", 20);
+    offer_from(&rig, "Low", 1);
+    offer_from(&rig, "Cat", 20);
+    rig.engine.on_trade(&mut offline_worker(), trade("sale", &[], 0, 20), Mode::Trial);
+    let state = rig.engine.snapshot();
+    assert_eq!(state.offers.iter().map(|o| o.from.as_str()).collect::<Vec<_>>(), ["Cat", "Low", "Ann"]);
+    assert!(state.log.iter().any(|l| l.text == "Sıradaki alıcı hazır: Ann (flow, 20p)"), "longest waiting first");
+    assert!(copied.lock().unwrap().is_empty(), "the thank-you keeps the clipboard");
+}
+
+#[test]
+fn the_last_trade_of_the_day_makes_the_seller_invisible_at_once() {
+    let rig = Rig::new("quota", "old");
+    rig.engine.set_config(Config { daily_trades: 2, ..Config::default() });
+    let mut worker = offline_worker();
+    rig.engine.on_trade(&mut worker, trade("trade", &[], 0, 0), Mode::Live);
+    assert!(statuses(&rig).is_empty());
+    rig.engine.on_trade(&mut worker, trade("trade", &[], 0, 0), Mode::Live);
+    assert_eq!(statuses(&rig), ["invisible"]);
+    assert!(rig.engine.snapshot().log.iter().any(|l| l.text.contains("takas hakkın doldu")));
+
+    // Neither a trial nor a user who manages the status themselves.
+    rig.engine.on_trade(&mut worker, trade("trade", &[], 0, 0), Mode::Trial);
+    rig.engine.set_config(Config { daily_trades: 2, auto_status: false, ..Config::default() });
+    rig.engine.on_trade(&mut worker, trade("trade", &[], 0, 0), Mode::Live);
+    assert_eq!(statuses(&rig).len(), 1);
+}
+
+#[test]
+fn the_status_follows_missions_after_a_pause_and_only_when_it_differs() {
+    let rig = Rig::new("mission", "old");
+    rig.engine.set_config(Config { mission_status_mode: MissionStatusMode::Invisible, ..Config::default() });
+    rig.engine.lock().game_running = true;
+    let mut worker = offline_worker();
+    let mut go = |activity| {
+        rig.engine.on_activity(activity);
+        rig.engine.apply_mission_status(&mut worker, Mode::Live);
+    };
+    rig.engine.on_activity(GameActivity::InMission);
+    let due = rig.engine.lock().status_due.expect("debounced");
+    assert!(due > Instant::now() + Duration::from_secs(13));
+    assert!(rig.engine.snapshot().in_mission && statuses(&rig).is_empty());
+
+    go(GameActivity::InMission);
+    go(GameActivity::InMission);
+    go(GameActivity::InHub);
+    assert_eq!(statuses(&rig), ["invisible", "ingame"]);
+
+    rig.engine.set_config(Config::default());
+    go(GameActivity::InMission);
+    assert_eq!(statuses(&rig).len(), 2, "switched off");
+}
+
+#[test]
+fn the_watcher_follows_the_game_and_the_inventory() {
+    let rig = Rig::new("watch", "old");
+    let mut worker = offline_worker();
+    let at = |secs| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+    let ran = || std::mem::take(&mut rig.engine.lock().run_now);
+    ran();
+
+    rig.engine.watch_game(&mut worker, Mode::Live, true, at(100));
+    assert!(!ran() && statuses(&rig).is_empty(), "the first look only takes note");
+    rig.engine.on_activity(GameActivity::InMission);
+    rig.engine.watch_game(&mut worker, Mode::Live, false, at(100));
+    assert_eq!(statuses(&rig), ["invisible"]);
+    assert!(!rig.engine.lock().in_mission && !rig.engine.snapshot().game_running);
+    rig.engine.watch_game(&mut worker, Mode::Live, true, at(100));
+    assert_eq!(statuses(&rig), ["invisible", "ingame"]);
+
+    assert!(!ran(), "the same file");
+    rig.engine.watch_game(&mut worker, Mode::Live, true, at(200));
+    assert!(ran());
+    rig.engine.watch_game(&mut worker, Mode::Live, true, at(300));
+    assert!(!ran(), "too soon after the last one");
+    worker.watch.triggered = None;
+    rig.engine.watch_game(&mut worker, Mode::Live, true, at(300));
+    assert!(ran(), "but not forgotten");
+}
+
+#[test]
+fn only_changes_of_activity_are_read_from_the_log_and_never_from_chat() {
+    let rig = Rig::new("activity-log", "old");
+    let path = rig.dir.join("EE.log");
+    std::fs::write(&path, "").unwrap();
+    let mut reader = GameLogReader::new(LogTail::from_end(path.clone()));
+    rig.engine.read_game_log(&mut reader);
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let mut read = |text: &str| {
+        writeln!(file, "{text}").unwrap();
+        rig.engine.read_game_log(&mut reader);
+        let events: Vec<Event> = rig.engine.lock().events.drain(..).collect();
+        events.into_iter().filter_map(|e| match e {
+            Event::Activity(a) => Some(a),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(read("IRC in: :X!x@y PRIVMSG Me :MissionStarted"), []);
+    assert_eq!(read("MissionStarted\nStartRound"), [GameActivity::InMission]);
+    assert_eq!(read("Loading level: /Lotus/Levels/Dojo/a"), [GameActivity::InHub]);
+}
+
+#[test]
+fn a_purchase_closes_only_matching_buy_orders() {
+    let rig = Rig::new("buy-close", "old");
+    let order = |id: &str, kind: &str, item: &str, quantity: u32| {
+        json!({ "id": id, "type": kind, "itemId": format!("id-{item}"), "platinum": 5, "quantity": quantity, "visible": true })
+    };
+    rig.site.lock().unwrap().orders =
+        vec![order("s1", "sell", "part", 1), order("b1", "buy", "part", 3), order("b2", "buy", "mine", 1)];
+    let got = |n| [(listing_key("part", None, None), n)];
+    let quantities = || {
+        let site = rig.site.lock().unwrap();
+        site.orders.iter().map(|o| (o["id"].as_str().unwrap().to_string(), o["quantity"].as_u64().unwrap())).collect::<Vec<_>>()
+    };
+    let row = |id: &str, n: u64| (id.to_string(), n);
+    rig.engine.close_buy_orders(&got(2), &rig.catalog, &HashMap::new()).unwrap();
+    assert_eq!(quantities(), [row("s1", 1), row("b1", 1), row("b2", 1)]);
+    rig.engine.close_buy_orders(&got(5), &rig.catalog, &HashMap::new()).unwrap();
+    assert_eq!(quantities(), [row("s1", 1), row("b2", 1)]);
+}
+
+#[test]
+fn settings_from_before_automation_load_with_safe_values() {
+    let old: Config = serde_json::from_str(r#"{ "minPrice": 7, "autoStatus": true }"#).unwrap();
+    assert_eq!(old.mission_status_mode, MissionStatusMode::Off);
+    assert_eq!(old.auto_copy_offer, OfferAutoCopy::Off);
+    assert!(old.auto_close_buy_orders);
+    let new: Config =
+        serde_json::from_str(r#"{ "missionStatusMode": "invisible", "autoCopyOffer": "reply", "autoCloseBuyOrders": false }"#).unwrap();
+    assert_eq!((new.mission_status_mode, new.auto_copy_offer), (MissionStatusMode::Invisible, OfferAutoCopy::Reply));
+    assert!(!new.auto_close_buy_orders);
 }
 
 #[test]

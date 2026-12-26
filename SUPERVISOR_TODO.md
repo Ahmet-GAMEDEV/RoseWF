@@ -93,14 +93,19 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
   - *Tamamlandı:* Ortak `planner::prime_recipes` kesin tarif yürüyücüsü (2× parça çarpımı dahil) + `Catalog` önek fallback'i (`Yaklaşık` rozeti), eksik fiyatlı set elemesi, darboğaz günlük likidite sınıfı (`bottleneck_part`), Vaulted + envanter tamamlama (`owned_copies`/`missing_cost`) ve 7. şablon **"⚖️ Set vs Parça"** (4 KPI, 7 sıralama, 50'şerli ARIA grid + parça kırılımı + tek tık canlı WFM) eklendi; 290 test (231 Rust + 59 frontend), Linux & Windows clippy 0 uyarı.
 - [x] **P3. Hedef Fiyat İzleme Listesi & Canlı Alarm (`Watchlist & Price Alerts`):**
   - *Tamamlandı:* `watchlist.rs` (Condvar uyku/uyanma ile 0 alarmda 0 CPU/ağ, 90 sn tur, tekil `(slug, rank, subtype)` istek paylaşımı, `item_orders_uncapped`, paket birim fiyat yuvarlaması, kendi emrini/offline'ı eleme, 30 dk cooldown + daha iyi fiyatta erken tetikleme, yarış durumu koruması, bozuk dosya yedeği), `lib.rs` 5 komut + masaüstü/görev çubuğu bildirimi, `ToastStack` 3. kart + `playWatchlistSound()`, `ItemMarketPopup` "🔔 Alarm Kur" ve `OpportunitiesView` içinde plan olmasa bile erişilen `WatchlistPanel` eklendi; 310 test (244 Rust + 66 frontend), Linux & Windows clippy 0 uyarı.
-- [ ] **P5. [Öncelik #1] Sıfır Alt-Tab Tam Ticaret Otomasyonu (`Zero-Alt-Tab Autopilot`):**
-  - 10 sn oyun/envanter/kota gözcüsü, `EE.log` Görev/Dojo durum otomasyonu (15 sn debounce), kabul edilen teklifte otomatik yerel pano (`/invite`/cevap/görevdeyken `2 dk`), takas sonrası teklif kuyruğu temizleme ve alım (`purchase`) sonrası WFM alım emrini (WTB) otomatik kapatma.
+- [x] **P5. [Öncelik #1] Sıfır Alt-Tab Tam Ticaret Otomasyonu (`Zero-Alt-Tab Autopilot`):**
+  - *Tamamlandı:* 10 sn hafif oyun/envanter gözcüsü (`Stopped` iken 0 yük, 30 sn envanter debounce), sıfır-allocation `game_log::detect_game_activity` (`InMission`/`InHub`) + `mission_status_mode` (15 sn debounce), günlük takas kotası dolunca anında `invisible`, kabul edilen teklifte `auto_copy_offer` (görevdeyken `2 dk`, düşük teklifte asla kopyalamama), takas sonrası teklif kuyruğu temizleme ve `reconcile::parse_my_buy_orders`/`match_purchase` ile alım (`purchase`) sonrası WFM WTB otomatik kapatma eklendi; 325 test (259 Rust + 66 frontend), Linux & Windows clippy 0 uyarı.
 - [ ] **P6. [Öncelik #2] "Gelecek İçin Stok Yap" Yatırım Danışmanı & İnteraktif Al-Sat Fiyat/Hacim Grafikleri:**
-  - 30 günlük `relics.run` tarihçesinden dip/zirve Z-score & SMA stoklama sinyalleri ve her eşya için interaktif 7g/30g fiyat/hacim/MA SVG grafikleri.
+  - 30 günlük `relics.run` tarihçesinden dip/zirve Z-score & SMA stoklama sinyalleri ve her eşya için interaktif 7g/30g/90g fiyat/hacim/MA SVG grafikleri.
 - [ ] **P7. [Öncelik #3] Aşırı Rust & Arka Plan Sıfıra Yakın RAM Optimizasyonu:**
-  - Windows working set budama (`SetProcessWorkingSetSizeEx` / `EmptyWorkingSet`), gizli/sekme-dışı ağır rapor tahliyesi, derin Rust bellek sıkılaştırma ve canlı RAM göstergesi + tek tık bellek temizleme.
+  - Windows working set budama (`SetProcessWorkingSetSizeEx` / `K32EmptyWorkingSet`), Linux `malloc_trim(0)`, gizli/sekme-dışı ağır rapor & liste tahliyesi, derin `Worker` boşta bellek tahliyesi ve Ayarlar'da canlı RAM göstergesi + tek tık bellek temizleme.
 - [ ] **P4. Mod Yükseltme (R0→R10 Endo ROI), Arcane R0↔Max Arbitrajı & 10 Loid Vosfor Paket EV:**
   - `relics.run` `mod_rank=0` vs `max_rank` farkından 1000 Endo başına en yüksek platin getiren modlar, Arcane R0×21 vs R5 arbitrajı ve 10 Loid 200 Vosfor paketi (geometrik geri dönüşüm dahil) EV analizi.
+- [ ] **P8. [Öncelik #1] Otomatik Alım Emri Piyasa Yapıcısı (`Auto-Buyer / Spread Flipper`):**
+  - Çift yönlü tam otomatik Market Maker: sıkı bütçe/slot/düşen-bıçak/tavan korumasıyla likit makaslı eşyalara WTB açma, manuel WTB dokunulmazlığı, Deneme modu ve `P5` ile kapalı döngü alım→satış otomasyonu.
+- [ ] **P9. [Öncelik #2] FIFO Al-Sat Kâr/Zarar (P&L) Defteri, Oturum `p/Saat` & Portföy Likidite Analitiği:**
+  - `engine.rs` alım kayıt düzeltmesi (`received_items`), FIFO lot eşleştirme (gerçekleşen kâr, ROI %, açık maliyet lotları), oturum `p/saat` ve portföy likidite dağılımı.
+
 
 
 

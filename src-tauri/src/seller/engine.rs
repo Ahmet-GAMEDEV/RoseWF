@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -15,10 +15,13 @@ use serde::{Deserialize, Serialize};
 use super::catalog::{Catalog, MarketItem};
 use super::listing_key;
 use super::market::LiveMarket;
-use super::planner::{self, Config, Inputs, Listed, Plan, SellLine, SetRecipe};
+use super::planner::{self, Config, Inputs, Listed, MissionStatusMode, OfferAutoCopy, Plan, SellLine, SetRecipe};
 use super::reconcile::{self, Action, Limits, LiveOrder, Managed};
 use super::source::{self, GameData, Inventory};
-use crate::game_log::{collect_trade_completion, contains_ascii_ci, parse_wfm_whisper, ParsedTrade, ParsedWfmWhisper};
+use crate::game_log::{
+    collect_trade_completion, contains_ascii_ci, detect_game_activity, parse_wfm_whisper, GameActivity, ParsedTrade,
+    ParsedWfmWhisper,
+};
 use crate::log_tail::LogTail;
 use crate::wfm::{NewOrder, Wfm};
 use crate::{paths, platform};
@@ -30,6 +33,12 @@ const INVENTORY_MAX_AGE_HOURS: i64 = 24;
 const STATUS_RENEW: Duration = Duration::from_secs(5 * 3600);
 const STATE_FILE: &str = "trader_state.json";
 const LOG_LINES: usize = 200;
+/// How often the game process and the inventory file are looked at.
+const WATCH_EVERY: Duration = Duration::from_secs(10);
+/// Least time between two cycles started by a changed inventory.
+const INVENTORY_DEBOUNCE: Duration = Duration::from_secs(30);
+/// A mission or hub has to last this long before the status follows.
+const MISSION_DEBOUNCE: Duration = Duration::from_secs(15);
 const SALES_KEPT: usize = 1000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -220,6 +229,9 @@ pub struct Offer {
     /// The item's one-week price change in percent, if the plan has the item.
     pub trend_pct: Option<f64>,
     pub trend: Option<planner::Trend>,
+    /// What was put on the clipboard by itself: "invite", "reply" or "busy".
+    #[serde(default)]
+    pub auto_copied: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -232,6 +244,8 @@ pub struct Snapshot {
     pub error: Option<String>,
     pub username: Option<String>,
     pub game_running: bool,
+    /// On a mission, so no trade is possible; false while the game is closed.
+    pub in_mission: bool,
     pub last_cycle: Option<DateTime<Utc>>,
     #[serde(serialize_with = "shared_plan")]
     pub plan: Option<Arc<Plan>>,
@@ -256,6 +270,8 @@ fn shared_plan<S: serde::Serializer>(plan: &Option<Arc<Plan>>, serializer: S) ->
 enum Event {
     Trade(ParsedTrade),
     Whisper(ParsedWfmWhisper),
+    /// The player went on a mission or came back.
+    Activity(GameActivity),
     /// Delete every listing this app opened.
     Clear,
 }
@@ -276,6 +292,10 @@ struct Inner {
     last_cycle: Option<DateTime<Utc>>,
     next_cycle: Option<Instant>,
     game_running: bool,
+    /// What the game log last said.
+    in_mission: bool,
+    /// When the status should follow a change of `in_mission`.
+    status_due: Option<Instant>,
     events: VecDeque<Event>,
     offers: VecDeque<Offer>,
     next_offer_id: u64,
@@ -291,6 +311,18 @@ impl Inner {
     /// Call after changing anything a `Snapshot` shows.
     fn bump(&mut self) {
         self.version += 1;
+    }
+
+    fn set_game_running(&mut self, running: bool) {
+        if self.game_running == running {
+            return;
+        }
+        self.game_running = running;
+        if !running {
+            self.in_mission = false;
+            self.status_due = None;
+        }
+        self.bump();
     }
 
     fn set_plan(&mut self, plan: Arc<Plan>) {
@@ -330,6 +362,7 @@ impl Inner {
             error: self.error.clone(),
             username,
             game_running: self.game_running,
+            in_mission: self.game_running && self.in_mission,
             last_cycle: self.last_cycle,
             plan: self.plan.clone(),
             plan_version: self.plan_version,
@@ -358,6 +391,8 @@ pub enum Notice {
     Trouble(String),
 }
 
+type Clipboard = dyn Fn(&str) -> Result<(), String> + Send + Sync;
+
 pub struct Engine {
     /// Where the state file lives.
     dir: PathBuf,
@@ -370,6 +405,8 @@ pub struct Engine {
     unsaved: AtomicBool,
     wfm: Arc<Wfm>,
     notify: Box<dyn Fn(Notice) + Send + Sync>,
+    /// The OS clipboard; tests stand in their own.
+    clipboard: Box<Clipboard>,
     /// Held open for as long as the app runs; a second copy cannot open it.
     _lock: Option<std::fs::File>,
 }
@@ -380,6 +417,17 @@ struct Worker {
     catalog: Option<(Instant, Arc<Catalog>)>,
     game: GameData,
     status: Option<(String, Instant)>,
+    watch: Watch,
+}
+
+/// What the light watcher saw last. Forgotten while stopped.
+#[derive(Default)]
+struct Watch {
+    next: Option<Instant>,
+    game_running: Option<bool>,
+    /// Modification time of the inventory file a cycle was last started for.
+    inventory: Option<SystemTime>,
+    triggered: Option<Instant>,
 }
 
 /// The game log, with what is left of an unfinished line and trade.
@@ -387,6 +435,8 @@ struct GameLogReader {
     tail: LogTail,
     carry: String,
     trade: String,
+    /// Last reported, so only changes are passed on.
+    activity: GameActivity,
 }
 
 /// Capacity a log buffer is cut back to once a burst has passed.
@@ -410,7 +460,7 @@ fn log_poll_interval(game_running: bool, since_text: Option<Duration>) -> Durati
 
 impl GameLogReader {
     fn new(tail: LogTail) -> Self {
-        Self { tail, carry: String::new(), trade: String::new() }
+        Self { tail, carry: String::new(), trade: String::new(), activity: GameActivity::InHub }
     }
 }
 
@@ -418,7 +468,7 @@ impl Engine {
     pub fn new(wfm: Arc<Wfm>, dir: PathBuf, notify: Box<dyn Fn(Notice) + Send + Sync>) -> Arc<Self> {
         let store = load_store(&dir);
         let lock = open_lock(&dir);
-        let engine = Self { dir, inner: Mutex::new(Inner { store, version: 1, ..Default::default() }), wake: Condvar::new(), save_lock: Mutex::new(0), unsaved: AtomicBool::new(false), wfm, notify, _lock: lock };
+        let engine = Self { dir, inner: Mutex::new(Inner { store, version: 1, ..Default::default() }), wake: Condvar::new(), save_lock: Mutex::new(0), unsaved: AtomicBool::new(false), wfm, notify, clipboard: Box::new(platform::copy_to_clipboard), _lock: lock };
         if engine._lock.is_none() {
             engine.lock().error = Some("Program zaten açık. Bu pencereyi kapatıp diğerini kullan.".into());
         }
@@ -634,20 +684,35 @@ impl Engine {
     // ── Worker ───────────────────────────────────────────────────────────────
 
     fn work(self: Arc<Self>) {
-        let mut worker =
-            Worker { market: LiveMarket::new(self.wfm.clone()), catalog: None, game: GameData::default(), status: None };
+        let mut worker = Worker {
+            market: LiveMarket::new(self.wfm.clone()),
+            catalog: None,
+            game: GameData::default(),
+            status: None,
+            watch: Watch::default(),
+        };
         let mut was_live = false;
         loop {
-            let (event, mode, due) = {
+            let (event, mode, due, watch, mission) = {
                 let mut inner = self.lock();
                 loop {
-                    let timed = inner.mode != Mode::Stopped && inner.next_cycle.is_none_or(|t| Instant::now() >= t);
-                    let due = inner.mode != Mode::Stopped && (inner.run_now || timed);
-                    let idle = inner.mode == Mode::Stopped && worker.market.holds_idle_memory();
-                    if !inner.events.is_empty() || due || idle || (was_live && inner.mode != Mode::Live) {
-                        break (inner.events.pop_front(), inner.mode, due);
+                    let now = Instant::now();
+                    let active = inner.mode != Mode::Stopped;
+                    let timed = active && inner.next_cycle.is_none_or(|t| now >= t);
+                    let due = active && (inner.run_now || timed);
+                    let watch = active && worker.watch.next.is_none_or(|t| now >= t);
+                    let mission = active && inner.status_due.is_some_and(|t| now >= t);
+                    let idle = !active && worker.market.holds_idle_memory();
+                    if !inner.events.is_empty() || due || watch || mission || idle || (was_live && inner.mode != Mode::Live) {
+                        break (inner.events.pop_front(), inner.mode, due, watch, mission);
                     }
-                    inner = self.wake.wait_timeout(inner, Duration::from_secs(5)).unwrap_or_else(|e| e.into_inner()).0;
+                    let wait = [worker.watch.next, inner.status_due]
+                        .into_iter()
+                        .flatten()
+                        .filter(|_| active)
+                        .map(|t| t.saturating_duration_since(now))
+                        .fold(Duration::from_secs(5), Duration::min);
+                    inner = self.wake.wait_timeout(inner, wait).unwrap_or_else(|e| e.into_inner()).0;
                 }
             };
             if was_live && mode != Mode::Live {
@@ -659,14 +724,25 @@ impl Engine {
             was_live = mode == Mode::Live;
             if mode == Mode::Stopped {
                 worker.market.release_idle_memory();
+                worker.watch = Watch::default();
             }
             if let Some(event) = event {
                 match event {
                     Event::Trade(trade) => self.on_trade(&mut worker, trade, mode),
                     Event::Whisper(w) => self.on_whisper(w),
+                    Event::Activity(activity) => self.on_activity(activity),
                     Event::Clear => self.on_clear(),
                 }
                 continue;
+            }
+            if watch {
+                worker.watch.next = Some(Instant::now() + WATCH_EVERY);
+                let running = platform::find_warframe_pid().is_some();
+                let inventory = inventory_modified(&paths::frameforge_dir());
+                self.watch_game(&mut worker, mode, running, inventory);
+            }
+            if mission {
+                self.apply_mission_status(&mut worker, mode);
             }
             if due {
                 self.run_cycle(&mut worker, mode);
@@ -744,13 +820,9 @@ impl Engine {
 
     fn cycle(&self, worker: &mut Worker, mode: Mode) -> Result<(), String> {
         let game_running = platform::find_warframe_pid().is_some();
-        {
-            let mut inner = self.lock();
-            if inner.game_running != game_running {
-                inner.game_running = game_running;
-                inner.bump();
-            }
-        }
+        self.lock().set_game_running(game_running);
+        // Read before the file is, so a write in between starts another cycle.
+        worker.watch.inventory = inventory_modified(&paths::frameforge_dir());
         let (catalog, inventory) = self.load_account(worker)?;
         worker.market.refresh_mirror()?;
         worker.market.me = self.wfm.identity().map(|(name, _)| name);
@@ -950,24 +1022,114 @@ impl Engine {
 
     /// Be reachable exactly when a trade is possible.
     fn update_status(&self, worker: &mut Worker, game_running: bool, config: &Config) -> Result<(), String> {
-        let today = trades_on(&self.lock().store.sales, Utc::now());
-        let out_of_trades = config.daily_trades > 0 && today >= config.daily_trades;
-        let want = if game_running && !out_of_trades { "ingame" } else { "invisible" };
+        let (today, in_mission) = self.trade_situation();
+        let want = wanted_status(game_running, today, in_mission, config);
         let current = self.authed(|w| w.fetch_status())?;
         let fresh = worker.status.as_ref().is_some_and(|(s, at)| s == want && at.elapsed() < STATUS_RENEW);
         if fresh && current == want {
             return Ok(());
         }
+        self.send_status(worker, want, game_running, today, config)
+    }
+
+    /// Today's trade count and whether the player is on a mission.
+    fn trade_situation(&self) -> (u32, bool) {
+        let inner = self.lock();
+        (trades_on(&inner.store.sales, Utc::now()), inner.in_mission)
+    }
+
+    /// Set the status, and say so when it is not what was set last.
+    fn send_status(
+        &self,
+        worker: &mut Worker,
+        want: &str,
+        game_running: bool,
+        today: u32,
+        config: &Config,
+    ) -> Result<(), String> {
         self.wfm.set_status(want)?;
         if worker.status.as_ref().map(|s| s.0.as_str()) != Some(want) {
-            self.log("info", match (want, out_of_trades) {
-                ("ingame", _) => "Durum: oyunda. Alıcılar sana yazabilir.".to_string(),
-                (_, true) => format!("Bugünkü {today} takas hakkın doldu, görünmez oldun."),
-                _ => "Warframe kapalı, görünmez oldun.".to_string(),
+            self.log("info", match want {
+                _ if out_of_trades(today, config) => format!("Bugünkü {today} takas hakkın doldu, görünmez oldun."),
+                _ if !game_running => "Warframe kapalı, görünmez oldun.".to_string(),
+                "ingame" => "Durum: oyunda. Alıcılar sana yazabilir.".to_string(),
+                "online" => "Görevdesin, durum: çevrimiçi.".to_string(),
+                _ => "Görevdesin, görünmez oldun.".to_string(),
             });
         }
         worker.status = Some((want.to_string(), Instant::now()));
         Ok(())
+    }
+
+    /// Follow a change between cycles: no request when the status already fits.
+    fn sync_status(&self, worker: &mut Worker, config: &Config) {
+        let game_running = self.lock().game_running;
+        let (today, in_mission) = self.trade_situation();
+        let want = wanted_status(game_running, today, in_mission, config);
+        if worker.status.as_ref().is_some_and(|(s, _)| s == want) {
+            return;
+        }
+        if let Err(e) = self.send_status(worker, want, game_running, today, config) {
+            self.log("error", format!("Durum güncellenemedi: {e}"));
+        }
+    }
+
+    /// The debounced change of status for a mission that began or ended.
+    fn apply_mission_status(&self, worker: &mut Worker, mode: Mode) {
+        let (config, game_running) = {
+            let mut inner = self.lock();
+            inner.status_due = None;
+            (inner.store.config.clone(), inner.game_running)
+        };
+        let (today, _) = self.trade_situation();
+        if mode == Mode::Live
+            && config.auto_status
+            && config.mission_status_mode != MissionStatusMode::Off
+            && game_running
+            && !out_of_trades(today, &config)
+        {
+            self.sync_status(worker, &config);
+        }
+    }
+
+    /// The light look between cycles: did the game start or stop, and did
+    /// FrameForge write a new inventory?
+    fn watch_game(&self, worker: &mut Worker, mode: Mode, running: bool, inventory: Option<SystemTime>) {
+        let (config, known) = {
+            let mut inner = self.lock();
+            let known = inner.game_running;
+            inner.set_game_running(running);
+            (inner.store.config.clone(), known)
+        };
+        // A cycle may have noticed first without reaching the status, so what
+        // the watcher saw itself counts too. Its first look leaves the status
+        // to the cycle that follows.
+        let changed = worker.watch.game_running.replace(running).is_some_and(|seen| seen != running || known != running);
+        if changed && mode == Mode::Live && config.auto_status {
+            self.sync_status(worker, &config);
+        }
+        let Some(modified) = inventory else { return };
+        let watch = &mut worker.watch;
+        let Some(seen) = watch.inventory else {
+            watch.inventory = Some(modified);
+            return;
+        };
+        if modified > seen && watch.triggered.is_none_or(|t| t.elapsed() >= INVENTORY_DEBOUNCE) {
+            watch.inventory = Some(modified);
+            watch.triggered = Some(Instant::now());
+            // Cached order books stay: only the inventory changed.
+            self.lock().run_now = true;
+        }
+    }
+
+    fn on_activity(&self, activity: GameActivity) {
+        let mut inner = self.lock();
+        let in_mission = activity == GameActivity::InMission;
+        if inner.in_mission != in_mission {
+            inner.in_mission = in_mission;
+            inner.status_due = Some(Instant::now() + MISSION_DEBOUNCE);
+            inner.bump();
+        }
     }
 
     // ── Events from the game ─────────────────────────────────────────────────
@@ -991,6 +1153,11 @@ impl Engine {
         while let Some(chunk) = reader.tail.read() {
             grew = true;
             if chunk.restarted {
+                // A new log means a fresh game, which starts outside missions.
+                if std::mem::replace(&mut reader.activity, GameActivity::InHub) != GameActivity::InHub {
+                    self.lock().events.push_back(Event::Activity(GameActivity::InHub));
+                    self.wake.notify_all();
+                }
                 reader.trade.clear();
                 reader.carry.clear();
                 reader.trade.shrink_to(IDLE_LOG_BUFFER_BYTES);
@@ -1000,8 +1167,16 @@ impl Engine {
             let Some(end) = reader.carry.rfind('\n') else { continue };
             let lines: String = reader.carry.drain(..=end).collect();
             let mut events = Vec::new();
-            for line in lines.lines().filter(|l| contains_ascii_ci(l, "(warframe.market)")) {
-                events.push(Event::Whisper(parse_wfm_whisper(line)));
+            for line in lines.lines() {
+                if contains_ascii_ci(line, "(warframe.market)") {
+                    events.push(Event::Whisper(parse_wfm_whisper(line)));
+                } else if !line.contains("PRIVMSG ") {
+                    // Chat is other people's text and says nothing about us.
+                    if let Some(activity) = detect_game_activity(line).filter(|a| *a != reader.activity) {
+                        reader.activity = activity;
+                        events.push(Event::Activity(activity));
+                    }
+                }
             }
             match collect_trade_completion(&lines, &mut reader.trade) {
                 (true, Some(trade)) => events.push(Event::Trade(trade)),
@@ -1029,7 +1204,7 @@ impl Engine {
         if trade.trade_type == "sale" {
             self.log("sale", format!("Satıldı: {} → {} ({}p)", sale.items.join(", "), sale.player, sale.platinum));
         }
-        let (auto_copy, prepared);
+        let (auto_copy, prepared, config, today, next_buyer);
         {
             // Purchases use up a daily trade too, so every trade is counted.
             let mut inner = self.lock();
@@ -1038,15 +1213,38 @@ impl Engine {
             inner.store.sales.push(sale.clone());
             let extra = inner.store.sales.len().saturating_sub(SALES_KEPT);
             inner.store.sales.drain(..extra);
+            config = inner.store.config.clone();
+            today = trades_on(&inner.store.sales, Utc::now());
+            // Whoever was just served is no longer waiting.
+            let partner = trade.with_player.trim();
+            inner.offers.retain(|o| partner.is_empty() || !o.from.eq_ignore_ascii_case(partner));
+            // The one who has waited longest is at the back.
+            next_buyer = inner.offers.iter().rev().find(|o| o.accept).cloned();
             inner.bump();
             prepared = self.prepare_save(&mut inner);
         }
         self.flush_save(prepared);
+        // Do not wait for the next cycle: nobody should whisper any more.
+        if mode == Mode::Live && config.auto_status && out_of_trades(today, &config) {
+            let game_running = self.lock().game_running;
+            if let Err(e) = self.send_status(worker, "invisible", game_running, today, &config) {
+                self.log("error", format!("Durum güncellenemedi: {e}"));
+            }
+        }
+        // Only said, never copied: the clipboard may hold the thank-you.
+        if let Some(o) = next_buyer {
+            self.log("info", format!("Sıradaki alıcı hazır: {} ({}, {}p)", o.from, o.item, o.price));
+        }
         if trade.trade_type == "sale" {
             (self.notify)(Notice::Sale(sale.clone()));
         }
         if !sale.player.trim().is_empty() {
             (self.notify)(Notice::TradeCompleted { sale, auto_copy });
+        }
+        if trade.trade_type == "purchase" && mode == Mode::Live && config.auto_close_buy_orders {
+            if let Err(e) = self.close_bought(worker, &trade) {
+                self.log("error", format!("Alım emri kapatılamadı: {e}"));
+            }
         }
         if trade.offered_items.is_empty() {
             return;
@@ -1063,11 +1261,7 @@ impl Engine {
     fn settle_trade(&self, worker: &mut Worker, trade: &ParsedTrade, mode: Mode) -> Result<(), String> {
         let (catalog, inventory) = self.load_account(worker)?;
         let config = self.lock().store.config.clone();
-        let offered: Vec<(String, i64)> = trade
-            .offered_items
-            .iter()
-            .filter_map(|(name, n)| Some((traded_key(name, &catalog)?, *n)))
-            .collect();
+        let offered = traded_keys(&trade.offered_items, &catalog);
         let amounts = stock_by_key(&inventory, &worker.game, &catalog, &config);
         {
             let now = Utc::now();
@@ -1115,6 +1309,40 @@ impl Engine {
         Ok(())
     }
 
+    /// Fill the buy orders a purchase satisfied.
+    fn close_bought(&self, worker: &mut Worker, trade: &ParsedTrade) -> Result<(), String> {
+        if trade.received_items.is_empty() {
+            return Ok(());
+        }
+        let (catalog, inventory) = self.load_account(worker)?;
+        let sets = set_parts_by_key(&planner::prime_sets(&inventory, &worker.game, &catalog), &catalog);
+        self.close_buy_orders(&traded_keys(&trade.received_items, &catalog), &catalog, &sets)
+    }
+
+    fn close_buy_orders(
+        &self,
+        received: &[(String, i64)],
+        catalog: &Catalog,
+        sets: &HashMap<String, Vec<(String, i64)>>,
+    ) -> Result<(), String> {
+        let orders = reconcile::parse_my_buy_orders(&self.authed(|w| w.my_orders())?, catalog);
+        let mut closed = false;
+        let mut result = Ok(());
+        for (id, n) in reconcile::match_purchase(received, &orders, sets) {
+            if let Err(e) = self.authed(|w| w.close_order(&id, n)) {
+                result = Err(e);
+                continue;
+            }
+            closed = true;
+            let name = orders.iter().find(|o| o.id == id).map_or("?", |o| o.name.as_str());
+            self.log("info", format!("Alım emri güncellendi: {name} ×{n} alındı."));
+        }
+        if closed {
+            (self.notify)(Notice::ListingsChanged);
+        }
+        result
+    }
+
     fn on_whisper(&self, w: ParsedWfmWhisper) {
         (self.notify)(Notice::Whisper(w.clone()));
         // Only people who want to buy from us; our own messages are not offers.
@@ -1127,6 +1355,7 @@ impl Engine {
             Offer { trend_pct: line.map(|l| l.trend_pct), trend: line.map(|l| l.trend), ..offer }
         };
         self.log("offer", format!("{} → {} için {}p teklif etti. {}", offer.from, offer.item, offer.price, offer.verdict));
+        offer.auto_copied = self.copy_for_offer(&offer);
         {
             let mut inner = self.lock();
             inner.next_offer_id += 1;
@@ -1136,6 +1365,26 @@ impl Engine {
             inner.bump();
         }
         (self.notify)(Notice::Offer(offer));
+    }
+
+    /// Put the answer to an acceptable offer on the clipboard, if asked to.
+    /// Returns what was copied. Nothing is ever typed into the game.
+    fn copy_for_offer(&self, offer: &Offer) -> Option<String> {
+        let (wanted, in_mission) = {
+            let inner = self.lock();
+            (inner.store.config.auto_copy_offer, inner.in_mission)
+        };
+        let buyer = planner::single_line(&offer.from);
+        // A low offer is never answered by itself, nor is a nameless one.
+        if wanted == OfferAutoCopy::Off || !offer.accept || buyer.is_empty() || buyer == "Unknown" {
+            return None;
+        }
+        let (text, what) = match wanted {
+            _ if in_mission => (format!("/w {buyer} Hi, in a mission right now — 2 min please!"), "busy"),
+            OfferAutoCopy::Invite => (format!("/invite {buyer}"), "invite"),
+            _ => (offer.reply.clone(), "reply"),
+        };
+        (self.clipboard)(&planner::single_line(&text)).ok().map(|()| what.to_string())
     }
 
     fn on_clear(&self) {
@@ -1203,6 +1452,30 @@ fn open_lock(dir: &Path) -> Option<std::fs::File> {
 fn listed_state(m: &Managed, now: DateTime<Utc>) -> Listed {
     let hours = |since: DateTime<Utc>| (now - since).num_minutes() as f64 / 60.0;
     Listed { hours: hours(m.listed_at), hours_since_reprice: m.repriced_at.map(hours), current_price: Some(m.price) }
+}
+
+fn out_of_trades(today: u32, config: &Config) -> bool {
+    config.daily_trades > 0 && today >= config.daily_trades
+}
+
+/// The warframe.market status that fits the moment.
+fn wanted_status(game_running: bool, today: u32, in_mission: bool, config: &Config) -> &'static str {
+    if !game_running || out_of_trades(today, config) {
+        return "invisible";
+    }
+    match config.mission_status_mode {
+        MissionStatusMode::Online if in_mission => "online",
+        MissionStatusMode::Invisible if in_mission => "invisible",
+        _ => "ingame",
+    }
+}
+
+fn inventory_modified(dir: &Path) -> Option<SystemTime> {
+    std::fs::metadata(dir.join("inventory_state_cache.json")).and_then(|m| m.modified()).ok()
+}
+
+fn traded_keys(items: &[(String, i64)], catalog: &Catalog) -> Vec<(String, i64)> {
+    items.iter().filter_map(|(name, n)| Some((traded_key(name, catalog)?, *n))).collect()
 }
 
 /// Warframe's trade allowance resets at midnight UTC.
@@ -1325,7 +1598,7 @@ fn judge_offer(from: &str, item: &str, price: u32, asking: Option<u32>, value: O
     Offer {
         id: 0, at: now, from: from.into(), item: item.into(), price,
         listed_price: asking, market_value: value, diff_pct, accept, verdict, reply,
-        trend_pct: None, trend: None,
+        trend_pct: None, trend: None, auto_copied: None,
     }
 }
 

@@ -166,6 +166,49 @@ pub fn collect_trade_completion(
     (true, trade)
 }
 
+// ── Mission / hub detection ──────────────────────────────────────────────────
+
+/// Whether the player can trade right now, as far as the log tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameActivity {
+    InMission,
+    /// Orbiter, dojo, relay or town.
+    InHub,
+}
+
+const LEVEL_LOAD: &str = "Loading level: ";
+const MISSION_OVER: [&str; 3] = ["EndOfMatch.lua", "MissionComplete", "Returning to Orbiter"];
+const HUB_LEVELS: [&str; 13] = [
+    "Loading level: /Lotus/Levels/Proc/PlayerShip",
+    "Loading level: /Lotus/Levels/Liset",
+    "Loading level: /Lotus/Levels/Dojo",
+    "Loading level: /Lotus/Levels/Relay",
+    "Loading level: /Lotus/Levels/Hub",
+    "Loading level: /Lotus/Levels/Cetus",
+    "Loading level: /Lotus/Levels/Solaris",
+    "Loading level: /Lotus/Levels/DeimosHub",
+    "Loading level: /Lotus/Levels/ZarimanHub",
+    "Loading level: /Lotus/Levels/SanctumHub",
+    "Loading level: /Lotus/Levels/MallHub",
+    "Loading level: /Lotus/Levels/IronWake",
+    "Loading level: /Lotus/Levels/Maroo",
+];
+
+/// What an EE.log line says about where the player is; `None` for most lines.
+/// Allocates nothing: it runs on every line the game writes.
+pub fn detect_game_activity(line: &str) -> Option<GameActivity> {
+    let has = |needle: &&str| contains_ascii_ci(line, needle);
+    if MISSION_OVER.iter().any(has) {
+        return Some(GameActivity::InHub);
+    }
+    if contains_ascii_ci(line, LEVEL_LOAD) {
+        // The hub paths are only worth searching for on a level load.
+        let hub = HUB_LEVELS.iter().any(has);
+        return Some(if hub { GameActivity::InHub } else { GameActivity::InMission });
+    }
+    ["MissionStarted", "StartRound"].iter().any(has).then_some(GameActivity::InMission)
+}
+
 // ── WFM whisper parsing ──────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -377,6 +420,39 @@ mod wfm_whisper_tests {
 
         assert_eq!(parsed.from, "Unknown");
         assert!(parsed.incoming);
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+
+    #[test]
+    fn a_level_load_outside_the_hubs_is_a_mission() {
+        for line in [
+            "12.3 Sys [Info]: Loading level: /Lotus/Levels/Proc/Grineer/GrineerGalleonExterminate",
+            "Script [Info]: ThemedSquadOverlay.lua: MissionStarted",
+            "Game [Info]: startround 2",
+        ] {
+            assert_eq!(detect_game_activity(line), Some(GameActivity::InMission), "{line}");
+        }
+    }
+
+    #[test]
+    fn hubs_and_the_end_of_a_mission_are_tradeable() {
+        for line in HUB_LEVELS.iter().chain(&MISSION_OVER) {
+            let line = format!("99.1 Sys [Info]: {line}/x");
+            assert_eq!(detect_game_activity(&line), Some(GameActivity::InHub), "{line}");
+        }
+        let shouted = "LOADING LEVEL: /LOTUS/LEVELS/DOJO/clan";
+        assert_eq!(detect_game_activity(shouted), Some(GameActivity::InHub));
+    }
+
+    #[test]
+    fn other_lines_say_nothing() {
+        for line in ["", "Net [Info]: Sending LOADING message", "Script [Info]: Dialog::CreateOkCancel(description=x)"] {
+            assert_eq!(detect_game_activity(line), None, "{line}");
+        }
     }
 }
 

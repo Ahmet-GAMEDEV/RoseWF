@@ -52,6 +52,31 @@ pub enum Strategy {
     MaxPlatPerTrade,
 }
 
+/// What warframe.market shows while the player is on a mission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MissionStatusMode {
+    /// Leave the status alone: "in game" for as long as Warframe runs.
+    #[default]
+    Off,
+    Online,
+    Invisible,
+}
+
+/// What goes on the clipboard by itself when an acceptable offer arrives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OfferAutoCopy {
+    #[default]
+    Off,
+    Invite,
+    Reply,
+}
+
+fn yes() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
@@ -89,6 +114,13 @@ pub struct Config {
     pub flash_taskbar: bool,
     #[serde(default)]
     pub strategy: Strategy,
+    #[serde(default)]
+    pub mission_status_mode: MissionStatusMode,
+    #[serde(default)]
+    pub auto_copy_offer: OfferAutoCopy,
+    /// Close the matching buy order on warframe.market after a purchase.
+    #[serde(default = "yes")]
+    pub auto_close_buy_orders: bool,
 }
 
 const THANK_YOU_MAX_CHARS: usize = 200;
@@ -123,6 +155,9 @@ impl Default for Config {
             sound_alerts: true,
             flash_taskbar: true,
             strategy: Strategy::Balanced,
+            mission_status_mode: MissionStatusMode::Off,
+            auto_copy_offer: OfferAutoCopy::Off,
+            auto_close_buy_orders: true,
         }
     }
 }

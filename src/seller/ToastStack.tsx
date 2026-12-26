@@ -11,6 +11,7 @@ import type { WatchAlert } from "./watchlistLogic";
 const CLOSE_MS = 18_000;
 /** Older cards give way; offers stay listed on the seller page anyway. */
 const MAX_CARDS = 4;
+const AUTO_COPIED = { invite: "✓ /invite panoda", reply: "✓ Cevap panoda", busy: "✓ 2 dk panoda" };
 
 type NewCard = { offer: Offer } | { trade: TradeCompleted } | { alert: WatchAlert };
 type Card = { id: number } & NewCard;
@@ -55,6 +56,7 @@ function OfferBody({ offer }: { offer: Offer }) {
           </span>
         )}
         <TrendBadge line={offer} verbose />
+        {offer.autoCopied && <span className="orokin-badge text-success">{AUTO_COPIED[offer.autoCopied]}</span>}
       </div>
       <p className={offer.accept ? "text-success" : "text-warning"}>{offer.verdict}</p>
       <div className="flex flex-wrap gap-2">

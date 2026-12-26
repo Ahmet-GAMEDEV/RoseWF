@@ -21,9 +21,15 @@ export interface SellerConfig {
   soundAlerts: boolean;
   flashTaskbar: boolean;
   strategy: Strategy;
+  missionStatusMode: MissionStatusMode;
+  autoCopyOffer: OfferAutoCopy;
+  autoCloseBuyOrders: boolean;
 }
 
 export type Strategy = "balanced" | "fastCash" | "maxPlatPerTrade";
+
+export type MissionStatusMode = "off" | "online" | "invisible";
+export type OfferAutoCopy = "off" | "invite" | "reply";
 
 /** Least platinum to list a prime part worth up to 25, up to 65 and more ducats. */
 export interface DucatThresholds { low: number; mid: number; high: number }
@@ -91,6 +97,7 @@ export interface Offer {
   reply: string;
   trendPct?: number | null;
   trend?: "falling" | "stable" | "rising" | null;
+  autoCopied?: "invite" | "reply" | "busy" | null;
 }
 
 export interface Sale { at: string; player: string; items: string[]; platinum: number; thankYou?: string | null }
@@ -125,6 +132,7 @@ export interface SellerState {
   error: string | null;
   username: string | null;
   gameRunning: boolean;
+  inMission: boolean;
   lastCycle: string | null;
   plan: Plan | null;
   planVersion: number;

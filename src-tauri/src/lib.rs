@@ -162,6 +162,7 @@ fn sample_offer() -> Offer {
         reply: "/w OrdisTest Hi! Sure, inviting you now.".into(),
         trend_pct: Some(18.5),
         trend: Some(Trend::Rising),
+        auto_copied: None,
     }
 }
 

@@ -258,6 +258,11 @@ export default function SellerView({ state, onChanged, onInspect }: {
             ))}
           </div>
           <TradeAllowance used={state.tradesToday} limit={config.dailyTrades} />
+          {state.gameRunning && (
+            <span className={`orokin-badge ${state.inMission ? "text-warning" : "text-void-teal"}`} title="EE.log'a göre">
+              {state.inMission ? "Görevde" : "Dojo · Orbiter"}
+            </span>
+          )}
           <div className="flex flex-wrap gap-2">
             <Metric label="Aktif ilan" tone="text-void-teal" title="Botun yönettiği ilanlar / en çok açık ilan"
               value={`${state.managed.length}/${config.maxListings}`} />

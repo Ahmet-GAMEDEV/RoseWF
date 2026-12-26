@@ -172,6 +172,9 @@ pub struct Wfm {
     /// unbounded one would otherwise hang its caller forever, the same way a
     /// stalled updater download used to (see CHANGELOG v4.9.1).
     agent: ureq::Agent,
+    /// Statuses a test instance was asked to set, in order.
+    #[cfg(test)]
+    pub(crate) sent_statuses: Mutex<Vec<String>>,
 }
 
 impl Default for Wfm {
@@ -190,6 +193,8 @@ impl Default for Wfm {
                 // Holds for redirects too. Tests talk to local plain-HTTP servers.
                 .https_only(!cfg!(test))
                 .build(),
+            #[cfg(test)]
+            sent_statuses: Mutex::default(),
         }
     }
 }
@@ -509,6 +514,13 @@ impl Wfm {
             return Err("Status must be: online, ingame, or invisible".into());
         }
         let token = self.access_token()?;
+        // A test instance points elsewhere and has no socket: remember instead.
+        #[cfg(test)]
+        if self.base != API_BASE {
+            self.sent_statuses.lock().unwrap().push(status.to_string());
+            self.set_cached_status(status.to_string());
+            return Ok(());
+        }
         let status_for_ws = status.to_string();
 
         use tungstenite::{client::IntoClientRequest, stream::MaybeTlsStream, Message};

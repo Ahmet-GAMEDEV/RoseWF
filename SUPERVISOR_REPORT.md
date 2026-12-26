@@ -503,6 +503,26 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`69` modül, `374.36 kB` JS / `113.46 kB` gzip)
 
+---
+
+### [Product Director P5 · Öncelik #1] Sıfır Alt-Tab Tam Ticaret Otomasyonu (`Zero-Alt-Tab Autopilot`)
+- **Durum:** Tamamlandı
+- **Commit:** `feat(autopilot): add zero-alt-tab mission status, auto-clipboard offers, live watchers, and WTB auto-close` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **`EE.log` Görev/Dojo Aktivite Tespiti (`game_log.rs`):** Zero-alloc ASCII `detect_game_activity()` ile görev yükleme (`InMission`) ve Orbiter/Dojo/Relay/EndOfMatch (`InHub`) geçişleri ayrılıyor.
+  2. **10 sn Hafif Oyun/Envanter Gözcüsü & Anlık Kota Kesici (`engine.rs`, `wfm.rs`):** `Stopped` dışında 10 sn aralıkla Warframe açılış/kapanışında anında WFM durum senkronizasyonu, `inventory_state_cache.json` `modified()` değişiminde 30 sn debounce'lu otomatik tur, günlük takas hakkı dolduğunda bir sonraki döngüyü beklemeden anında `invisible`, `mission_status_mode` (`off`/`online`/`invisible`) için 15 sn jitter debounce.
+  3. **Sıfır Alt-Tab Otomatik Teklif Panosu & Kuyruk Temizliği (`engine.rs`, `planner.rs`):** `auto_copy_offer` (`off`/`invite`/`reply`) yalnızca kabul edilen tekliflerde (`accept == true`) yerel OS panosuna kopyalar; görevdeyken otomatik `2 dk` mesajı koyar, düşük teklifte asla kopyalamaz. Takas bitince o oyuncunun bekleyen teklifleri kuyruktan düşer ve sıradaki alıcı loglanır (teşekkür mesajı panosunu ezmeden).
+  4. **Alım Emri (WTB) Otomatik Kapatma (`reconcile.rs`, `engine.rs`):** Mevcut `LiveOrder` ve `reconcile`/`match_sale` bozulmadan `parse_my_buy_orders` + `match_purchase` eklendi; `purchase` takası tamamlandığında `auto_close_buy_orders` açıksa eşleşen WFM alım emirleri fazla kapatma korumasıyla kapatılıyor/düşürülüyor.
+  5. **Frontend (`SellerSettings.tsx`, `SellerView.tsx`, `ToastStack.tsx`, `types.ts`):** Ayarlar'da 3 yeni otomasyon kontrolü, üst çubukta `Görevde` / `Dojo · Orbiter` rozeti ve Toast kartında `✓ /invite panoda` / `✓ Cevap panoda` / `✓ 2 dk panoda` rozeti.
+- **Supervisor Denetimi:** Tüm 11 dosyanın diff'i satır satır incelendi; Linux + Windows (`x86_64-pc-windows-gnu`) derleme/clippy (0 uyarı) ve 325 test uyarısız geçti.
+- **Değişen dosyalar:** `src-tauri/src/game_log.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/wfm.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/reconcile.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src/seller/types.ts`, `src/seller/SellerSettings.tsx`, `src/seller/SellerView.tsx`, `src/seller/ToastStack.tsx`
+- **Doğrulama çıktıları:**
+  - `npm test` → **66 passed, 0 failed**
+  - `cargo test` → **259 passed, 0 failed** (+15 yeni Rust testi; **toplam 325 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`69` modül, `375.85 kB` JS / `113.98 kB` gzip)
+
+
 
 
 

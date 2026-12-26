@@ -4,10 +4,10 @@ import { emit } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
 import { STRATEGIES } from "./format";
 import { BTN } from "./tableTools";
-import type { Offer, SellerConfig, Strategy } from "./types";
+import type { MissionStatusMode, Offer, OfferAutoCopy, SellerConfig, Strategy } from "./types";
 
 type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes" | "risingMarginPct";
-type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart" | "autoCopyThankYou" | "minimizeToTray" | "soundAlerts" | "flashTaskbar";
+type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart" | "autoCopyThankYou" | "minimizeToTray" | "soundAlerts" | "flashTaskbar" | "autoCloseBuyOrders";
 
 interface NumberField {
   key: string;
@@ -49,7 +49,19 @@ const SWITCHES: { key: SwitchKey; label: string; hint: string }[] = [
   { key: "minimizeToTray", label: "Pencereyi kapatınca sistem tepsisine küçült", hint: "Kapatma tuşu programı kapatmak yerine tepsiye alır; tamamen çıkmak için tepsi ikonuna sağ tıkla." },
   { key: "soundAlerts", label: "Yeni teklifte sesli uyarı çal", hint: "Düşük teklifte farklı bir ton çalar. Takas bitince de kısa bir ses duyarsın." },
   { key: "flashTaskbar", label: "Yeni teklifte görev çubuğunu parlat", hint: "Pencere öndeyken veya tepsideyken parlamaz." },
+  { key: "autoCloseBuyOrders", label: "Alım Sonrası WFM Alım Emrini Otomatik Kapat", hint: "Canlı modda, aldığın eşyayla eşleşen alım emrin (elle açtıkların dahil) kapatılır veya adedi düşürülür." },
 ];
+
+const MISSION_STATUS: Record<MissionStatusMode, string> = {
+  off: "Kapalı",
+  online: "Görevde Online, Dojo'da Oyunda",
+  invisible: "Görevde Görünmez, Dojo'da Oyunda",
+};
+const OFFER_COPY: Record<OfferAutoCopy, string> = {
+  off: "Kapalı",
+  invite: "Kabulde /invite kopyala",
+  reply: "Kabulde cevabı kopyala",
+};
 
 const INPUT = "rounded-6 border border-border bg-background px-2 py-1 text-foreground outline-none focus:border-orokin/60";
 
@@ -116,6 +128,21 @@ function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: 
     );
   };
 
+  function selectRow<K extends "missionStatusMode" | "autoCopyOffer">(
+    key: K, label: string, hint: string, options: Record<SellerConfig[K], string>,
+  ) {
+    return (
+      <label className="flex flex-col gap-1">
+        <span><span className="font-semibold">{label}</span><br /><span className="text-muted">{hint}</span></span>
+        <select value={config[key]} onChange={e => onSave({ ...config, [key]: e.target.value as SellerConfig[K] })} className={INPUT}>
+          {(Object.entries(options) as [SellerConfig[K], string][]).map(([value, text]) => (
+            <option key={value} value={value}>{text}</option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-3 p-3 text-12">
       <div className="grid items-start gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -140,9 +167,14 @@ function SellerSettings({ config, onSave }: { config: SellerConfig; onSave: (c: 
           </div>
           {["minPrice", "risingMarginPct", "ducat-low", "ducat-mid", "ducat-high"].map(numberRow)}
         </Group>
-        <Group title="Otomasyon & Konfor">
+        <Group title="Otomasyon & Bildirim">
           {numberRow("cycleMinutes")}
-          {(["autoStatus", "resumeOnStart", "autoCopyThankYou", "minimizeToTray", "soundAlerts", "flashTaskbar"] as const).map(switchRow)}
+          {switchRow("autoStatus")}
+          {selectRow("missionStatusMode", "Görevde WFM Durumu",
+            "Canlı modda, çevrimiçi durumunu yönetme açıkken geçerli. Durum 15 saniye sonra değişir.", MISSION_STATUS)}
+          {selectRow("autoCopyOffer", "Alıcı Teklifinde Otomatik Pano",
+            "Yalnızca kabul edilebilir tekliflerde. Görevdeyken “2 dk” mesajı kopyalanır. Oyuna tuş basmaz.", OFFER_COPY)}
+          {(["autoCloseBuyOrders", "resumeOnStart", "autoCopyThankYou", "minimizeToTray", "soundAlerts", "flashTaskbar"] as const).map(switchRow)}
           <div className="flex flex-col items-start gap-1">
             <button type="button" className={BTN} onClick={test}>Test bildirimi gönder</button>
             <span className="text-muted">Örnek bir teklif gösterir. Parlamayı görmek için bastıktan sonra 3 saniye içinde başka pencereye geç.</span>

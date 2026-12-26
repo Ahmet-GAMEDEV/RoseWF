@@ -67,10 +67,20 @@ pub struct Limits {
 
 /// Sell orders from `GET /v2/orders/my`, with keys that match the plan's.
 pub fn parse_my_orders(raw: &serde_json::Value, catalog: &Catalog) -> Vec<LiveOrder> {
+    parse_orders(raw, catalog, "sell")
+}
+
+/// Buy orders from the same answer. The app never opens one, so these are the
+/// user's own; they are only ever closed by a purchase that fills them.
+pub fn parse_my_buy_orders(raw: &serde_json::Value, catalog: &Catalog) -> Vec<LiveOrder> {
+    parse_orders(raw, catalog, "buy")
+}
+
+fn parse_orders(raw: &serde_json::Value, catalog: &Catalog, side: &str) -> Vec<LiveOrder> {
     raw.as_array()
         .into_iter()
         .flatten()
-        .filter(|o| o["type"] == "sell")
+        .filter(|o| o["type"] == side)
         .filter_map(|o| {
             let item = catalog.by_id(o["itemId"].as_str().or_else(|| o["item"]["id"].as_str())?)?;
             let rank = o["rank"].as_u64().map(|r| r as u32);
@@ -206,6 +216,16 @@ pub fn match_sale(
     closed
 }
 
+/// Which buy orders a finished purchase fills. The rules are those of
+/// [`match_sale`]: sets before their parts, never more than an order asks for.
+pub fn match_purchase(
+    received: &[(String, i64)],
+    buy_orders: &[LiveOrder],
+    sets: &HashMap<String, Vec<(String, i64)>>,
+) -> Vec<(String, u32)> {
+    match_sale(received, buy_orders, sets)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,6 +336,39 @@ mod tests {
         assert_eq!(match_sale(&offered, &orders, &sets), vec![("o-set".to_string(), 1), ("o-a".to_string(), 1)]);
         // Without all the parts it is an ordinary part sale.
         assert_eq!(match_sale(&offered[..1], &orders, &sets), vec![("o-a".to_string(), 2)]);
+    }
+
+    #[test]
+    fn buy_and_sell_orders_are_read_apart() {
+        use crate::seller::catalog::MarketItem;
+        let item = MarketItem { id: "id-a".into(), slug: "a".into(), name: "A".into(), ..Default::default() };
+        let catalog = Catalog::from_items(vec![item]);
+        let raw = serde_json::json!([
+            { "id": "b1", "type": "buy", "itemId": "id-a", "platinum": 7, "quantity": 3 },
+            { "id": "s1", "type": "sell", "itemId": "id-a", "platinum": 9, "quantity": 1 },
+            { "id": "b2", "type": "buy", "itemId": "unknown", "platinum": 1, "quantity": 1 },
+        ]);
+        let ids = |orders: Vec<LiveOrder>| orders.into_iter().map(|o| o.id).collect::<Vec<_>>();
+        assert_eq!(ids(parse_my_buy_orders(&raw, &catalog)), ["b1"]);
+        assert_eq!(ids(parse_my_orders(&raw, &catalog)), ["s1"]);
+    }
+
+    #[test]
+    fn a_purchase_fills_buy_orders_fully_partly_and_never_beyond() {
+        let orders = [order("b1", "a", 7, 3)];
+        let got = |n| match_purchase(&[("a".to_string(), n)], &orders, &HashMap::new());
+        assert_eq!(got(3), vec![("b1".to_string(), 3)]);
+        assert_eq!(got(1), vec![("b1".to_string(), 1)]);
+        assert_eq!(got(9), vec![("b1".to_string(), 3)]);
+        assert_eq!(match_purchase(&[("z".to_string(), 1)], &orders, &HashMap::new()), vec![]);
+    }
+
+    #[test]
+    fn a_bought_set_fills_the_set_order_before_the_part_orders() {
+        let sets = HashMap::from([("set".to_string(), vec![("a".to_string(), 1), ("b".to_string(), 1)])]);
+        let orders = [order("b-a", "a", 5, 1), order("b-set", "set", 40, 1)];
+        let received = [("a".to_string(), 1), ("b".to_string(), 1)];
+        assert_eq!(match_purchase(&received, &orders, &sets), vec![("b-set".to_string(), 1)]);
     }
 
     #[test]
