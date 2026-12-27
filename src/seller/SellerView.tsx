@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
 import { useActiveInterval } from "../shared/useActiveInterval";
+import { useFlash } from "../shared/useFlash";
 import { useWindowActive } from "../shared/useWindowActive";
-import type { BuyConfig, BuyLine, DucatLine, KeepLine, Managed, Mode, Offer, OfferStage, Sale, SalesSummary, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
+import type { BuyConfig, BuyLine, DucatLine, KeepLine, Managed, Mode, Offer, OfferStage, Sale, SalesSummary, SellerState, SellLine, TradeCompleted } from "./types";
 import { busyWhisper, buyerWhisper, detail, inviteWhisper, ItemName, KINDS, signed, STRATEGIES, totalValue, TrendBadge, type InspectedItem } from "./lines";
 import SellerSettings from "./SellerSettings";
 import { BTN, CopyButton, NUM, PLAIN_VIEW, SortHeader, TH, Toolbar, useRows, type Columns, type View } from "./tableTools";
@@ -13,6 +14,7 @@ import {
 } from "./whisperQueue";
 import { DEFAULT_TRADE_RESERVE } from "./configBackup";
 import { applyPreset, detectActivePreset, TRADE_PRESETS } from "./presets";
+import { createConfigTracker, type ConfigChange } from "./settingsDraft";
 
 const MODES: { id: Mode; label: string; hint: string; active: string }[] = [
   { id: "stopped", label: "Durdur", hint: "Hiçbir şey yapmaz. Açık ilanlar yerinde kalır.", active: "bg-white/12 text-foreground" },
@@ -219,9 +221,13 @@ function WhisperQueuePanel({ offers, visible, onStage, onDismiss, onNextInvite, 
   const stats = useMemo(() => queueStats(offers, nowMs), [offers, nowMs]);
   const nextUp = useMemo(() => nextActionableOffer(offers), [offers]);
 
+  const [copyFailed, showCopyFailed] = useFlash<true>(4000);
+  // Marked only once the text really is on the clipboard.
   const copyAndStage = (text: string, ids: number[], stage: OfferStage) => {
-    navigator.clipboard.writeText(text).catch(() => {});
-    for (const id of ids) onStage(id, stage);
+    navigator.clipboard.writeText(text).then(
+      () => { for (const id of ids) onStage(id, stage); },
+      () => showCopyFailed(true),
+    );
   };
 
   return (
@@ -231,6 +237,7 @@ function WhisperQueuePanel({ offers, visible, onStage, onDismiss, onNextInvite, 
         <span className="orokin-badge text-foreground">{stats.pending} bekleyen · {stats.pendingPlat}p</span>
         {stats.invited > 0 && <span className="orokin-badge text-void-teal">{stats.invited} davetli</span>}
         {stats.stale > 0 && <span className="orokin-badge text-danger">{stats.stale} geciken (&gt;4 dk)</span>}
+        {copyFailed && <span className="text-11 text-danger" role="alert">Panoya kopyalanamadı, tekrar dene</span>}
         {nextUp && (
           <button type="button" onClick={onNextInvite}
             title={`En uzun bekleyen kabul edilebilir alıcıya /invite kopyala (${nextUp.from})`}
@@ -334,18 +341,19 @@ function Table({ head, children, empty }: { head: ReactNode; children: ReactNode
   );
 }
 
-export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible = true }: {
+type Props = {
   state: SellerState; onChanged: () => void; onInspect?: (item: InspectedItem) => void; onTrimUiMemory?: () => void;
   /** Off while another page is open: the view stays mounted, its clock stops. */
-  visible?: boolean;
-}) {
+  visible: boolean;
+};
+
+function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Props) {
   const [tab, setTab] = useState<Tab>("sell");
   const [confirming, setConfirming] = useState<"live" | "clear" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { plan, config } = state;
   const [lastTrade, setLastTrade] = useState<(TradeCompleted & { thankYou: string }) | null>(null);
   const [thankYouCopy, setThankYouCopy] = useState<"copied" | "failed" | null>(null);
-  const [copiedSale, setCopiedSale] = useState<string | null>(null);
   // Search, category and order are remembered per tab.
   const [views, setViews] = useState<Record<TableTab, View>>({
     sell: PLAIN_VIEW, waiting: PLAIN_VIEW, ducats: PLAIN_VIEW, kept: PLAIN_VIEW, sales: PLAIN_VIEW,
@@ -387,11 +395,17 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
       .then(() => true, e => { setError(String(e)); return false; })
       .finally(onChanged);
   }, [onChanged]);
-  const saveConfig = useCallback((next: SellerConfig) => run("seller_set_config", { config: next }), [run]);
-  const toggleLock = (slug: string) => saveConfig({
-    ...config,
-    locked: config.locked.includes(slug) ? config.locked.filter(s => s !== slug) : [...config.locked, slug],
-  });
+  const [tracker] = useState(() => createConfigTracker(config));
+  useEffect(() => tracker.observe(config), [tracker, config]);
+  const saveConfig = useCallback(async (change: ConfigChange) => {
+    const saved = await run("seller_set_config", { config: tracker.apply(change) });
+    if (!saved) tracker.reject();
+    return saved;
+  }, [run, tracker]);
+  /** `lock` is what the button said, so a quick second click only repeats it. */
+  const setLock = (slug: string, lock: boolean) => saveConfig(c => ({
+    ...c, locked: lock ? [...new Set([...c.locked, slug])] : c.locked.filter(s => s !== slug),
+  }));
   const chooseMode = (mode: Mode) => {
     if (mode === "live" && state.mode !== "live") setConfirming("live");
     else void run("seller_set_mode", { mode });
@@ -410,7 +424,7 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
   const lockButton = (slug: string, name: string) => {
     const locked = config.locked.includes(slug);
     return (
-      <button className={BTN} onClick={() => toggleLock(slug)} aria-label={`${name}: ${locked ? "kilidi aç" : "kilitle"}`}
+      <button className={BTN} onClick={() => setLock(slug, !locked)} aria-label={`${name}: ${locked ? "kilidi aç" : "kilitle"}`}
         title={locked ? "Bot bu eşyaya tekrar karar verebilir" : "Bot bu eşyaya hiç dokunmasın"}>
         {locked ? "Kilidi aç" : "Kilitle"}
       </button>
@@ -529,7 +543,7 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
             const activePreset = detectActivePreset(config);
             return TRADE_PRESETS.map(p => (
               <button key={p.id} type="button" title={p.description} aria-pressed={activePreset === p.id}
-                onClick={() => run("seller_set_config", { config: applyPreset(config, p.id) })}
+                onClick={() => saveConfig(c => applyPreset(c, p.id))}
                 className={`cursor-pointer rounded-full border px-2.5 py-0.5 font-semibold transition-colors ${activePreset === p.id
                   ? "border-orokin/70 bg-orokin/18 text-orokin-bright"
                   : "border-border text-muted hover:text-foreground"}`}>
@@ -672,12 +686,7 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
                   <td className={TD}>{s.player}</td>
                   <td className={`${TD} ${NUM} ${s.platinum >= 0 ? "text-success" : "text-danger"}`}>{s.platinum > 0 ? "+" : ""}{s.platinum}p</td>
                   <td className={`${TD} text-right`}>
-                    {s.thankYou && (
-                      <button className={BTN} title={s.thankYou} onClick={() => navigator.clipboard.writeText(s.thankYou!).then(() => {
-                        setCopiedSale(s.at);
-                        setTimeout(() => setCopiedSale(null), 1500);
-                      })}>{copiedSale === s.at ? "Kopyalandı" : "Teşekkür kopyala"}</button>
-                    )}
+                    {s.thankYou && <CopyButton label="Teşekkür kopyala" text={s.thankYou} />}
                   </td>
                 </tr>
               ))}
@@ -700,3 +709,10 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
     </div>
   );
 }
+
+// The page stays mounted, but its tables are not redrawn for snapshots nobody can
+// see: becoming visible is itself a change, and brings the newest state along.
+export default memo(SellerView, (a, b) =>
+  (!a.visible && !b.visible)
+  || (a.visible === b.visible && a.state === b.state && a.onChanged === b.onChanged
+    && a.onInspect === b.onInspect && a.onTrimUiMemory === b.onTrimUiMemory));

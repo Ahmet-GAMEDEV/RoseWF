@@ -1,5 +1,5 @@
 // The thirteenth template of the market guide: which open fissure to run now, and the open-world cycles.
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Empty, Kpi, Panel } from "../seller/cards";
 import { ItemName, type InspectedItem } from "../seller/lines";
@@ -180,12 +180,21 @@ function Hero({ best, mode, onlyOwned, nowMs, onInspect }: {
   );
 }
 
-function Row({ row, mode, onlyOwned, nowMs, onInspect }: {
-  row: MatchedFissure; mode: FissureValueMode; onlyOwned: boolean; nowMs: number; onInspect: Inspect;
+/** The time of the table: of a row only this cell is drawn again every second. */
+const Now = createContext(0);
+
+function TimeLeftCell({ expiry, title }: { expiry: string | null; title?: string }) {
+  const left = remainingSeconds(expiry, useContext(Now));
+  return (
+    <span role="cell" title={title} className={`text-right ${left !== null && left < 300 ? "font-semibold text-warning" : ""}`}>{formatRemaining(left)}</span>
+  );
+}
+
+const Row = memo(function Row({ row, mode, onlyOwned, onInspect }: {
+  row: MatchedFissure; mode: FissureValueMode; onlyOwned: boolean; onInspect: Inspect;
 }) {
   const { fissure } = row;
   const [speed, tone] = SPEEDS[fissure.speed_tag] ?? SPEEDS.medium;
-  const left = remainingSeconds(fissure.expiry, nowMs);
   return (
     <div role="row" className={`${COLUMNS} border-t border-border/40 py-1.5 hover:bg-white/5`}>
       <span role="cell">
@@ -197,8 +206,7 @@ function Row({ row, mode, onlyOwned, nowMs, onInspect }: {
         <span className={`orokin-badge whitespace-nowrap ${tone}`}>{speed}</span>
         <span className="block text-10 text-muted">~{decimal(fissure.est_minutes)} dk</span>
       </span>
-      <span role="cell" title={endsAt(fissure.expiry)}
-        className={`text-right ${left !== null && left < 300 ? "font-semibold text-warning" : ""}`}>{formatRemaining(left)}</span>
+      <TimeLeftCell expiry={fissure.expiry} title={endsAt(fissure.expiry)} />
       <span role="cell" className={`text-right font-bold ${rateTone(mode)}`}>
         {perHour(row.estPerHour)}
         {row.estPerHour > 0 && <span className="block text-10 font-normal text-muted">{rateUnit(mode)}</span>}
@@ -210,7 +218,7 @@ function Row({ row, mode, onlyOwned, nowMs, onInspect }: {
       </span>
     </div>
   );
-}
+});
 
 /** Asks for the live state when mounted: until the template is opened there is no request. */
 export function FissuresWorldTemplate({ relics, onInspect, visible = true }: {
@@ -327,9 +335,11 @@ export function FissuresWorldTemplate({ relics, onInspect, visible = true }: {
                     </span>
                     <span role="columnheader">En İyi Relic'ler</span>
                   </div>
-                  {matched.map(row => (
-                    <Row key={row.fissure.id} row={row} mode={mode} onlyOwned={onlyOwned} nowMs={nowMs} onInspect={onInspect} />
-                  ))}
+                  <Now value={nowMs}>
+                    {matched.map(row => (
+                      <Row key={row.fissure.id} row={row} mode={mode} onlyOwned={onlyOwned} onInspect={onInspect} />
+                    ))}
+                  </Now>
                 </div>
               </div>
             )}

@@ -63,10 +63,10 @@ export default function ItemImg({ imageName, category = "?", size = 32, classNam
     return <span className={fallbackClassNames} style={{ ...imageStyle, fontSize: size * 0.35 }}>{fallbackText ?? category[0].toUpperCase()}</span>;
   }
   if (isAddress) {
-    return <img ref={ref} className={imageClassName} style={imageStyle} src={src} alt="" loading="lazy" onError={() => setFailed(true)} onLoad={() => setLoaded(true)} />;
+    return <img ref={ref} className={imageClassName} style={imageStyle} src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} onLoad={() => setLoaded(true)} />;
   }
   return (
-    <img key={`${imageName}:${retryCount}`} ref={ref} className={imageClassName} style={imageStyle} src={src} alt="" loading="lazy"
+    <img key={`${imageName}:${retryCount}`} ref={ref} className={imageClassName} style={imageStyle} src={src} alt="" loading="lazy" decoding="async"
       onError={() => {
         if (retryCount < 2) {
           retryTimer.current = setTimeout(() => setRetryCount(count => count + 1), 500 * (retryCount + 1));

@@ -1,5 +1,6 @@
 // Which of the live void fissures pays the most for the relics at hand.
 // The types mirror the answer of the Tauri command `live_world_load`.
+import { byNumericText } from "./helpers.ts";
 import type { RelicAdvisorRow } from "./types";
 
 export type FissureSpeedTag = "fast" | "medium" | "slow";
@@ -119,7 +120,7 @@ function pickRelics(relics: RelicAdvisorRow[], fissureTier: string, { onlyOwned,
     .map(relic => ({ relic, valuePerRun: relicValueForMode(relic, mode), ownedTotal: relic.owned.total, usedCatalogFallback }))
     .filter(pick => pick.valuePerRun > 0)
     .sort((a, b) => b.valuePerRun - a.valuePerRun || b.ownedTotal - a.ownedTotal
-      || a.relic.name.localeCompare(b.relic.name, "tr", { numeric: true }))
+      || byNumericText(a.relic.name, b.relic.name))
     .slice(0, TOP_RELICS);
   return { topRelics, ownedMatchCount: owned.reduce((sum, r) => sum + r.owned.total, 0), usedCatalogFallback };
 }

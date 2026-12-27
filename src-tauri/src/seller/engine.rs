@@ -43,6 +43,9 @@ const INVENTORY_DEBOUNCE: Duration = Duration::from_secs(30);
 /// A mission or hub has to last this long before the status follows.
 const MISSION_DEBOUNCE: Duration = Duration::from_secs(15);
 const SALES_KEPT: usize = 1000;
+/// Planning can take minutes. Orders read longer ago than this are read again
+/// before anything is changed: the user may have edited one meanwhile.
+const ORDERS_FRESH: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -518,6 +521,8 @@ struct Watch {
     triggered: Option<Instant>,
     /// The UTC day; a new one brings back the trades and the daily goal.
     day: Option<NaiveDate>,
+    /// Whether the quiet hours asked for invisibility.
+    quiet: Option<bool>,
 }
 
 /// The game log, with what is left of an unfinished line and trade.
@@ -815,7 +820,7 @@ impl Engine {
         let mut inner = self.lock();
         let exists = inner.store.config.blocked_buyers.iter().any(|b| b.eq_ignore_ascii_case(&key));
         if !exists {
-            inner.store.config.blocked_buyers.push(clean.clone());
+            inner.store.config.block_buyer(clean.clone());
             inner.store.config = inner.store.config.clone().sanitized();
         }
         let before = inner.offers.len();
@@ -843,6 +848,8 @@ impl Engine {
         inner.store.config.blocked_buyers.retain(|b| !b.eq_ignore_ascii_case(&key));
         let removed = inner.store.config.blocked_buyers.len() != before;
         if removed {
+            // A clean slate, or the next low offer would block the player again.
+            inner.store.lowball_strikes.remove(&key);
             inner.bump();
         }
         let prepared = if removed { self.prepare_save(&mut inner) } else { None };
@@ -952,6 +959,7 @@ impl Engine {
                 let inventory = inventory_modified(&paths::frameforge_dir());
                 self.watch_game(&mut worker, mode, running, inventory);
                 self.watch_day(&mut worker, mode, Utc::now().date_naive());
+                self.watch_quiet(&mut worker, mode, Local::now().hour() as u8);
             }
             if mission {
                 self.apply_mission_status(&mut worker, mode);
@@ -1062,12 +1070,10 @@ impl Engine {
 
         // Listings first: if these cannot be read there is nothing safe to do live.
         let orders = match mode {
-            Mode::Live => {
-                let raw = self.authed(|w| w.my_orders())?;
-                Some((reconcile::parse_my_orders(&raw, &catalog), reconcile::parse_my_buy_orders(&raw, &catalog)))
-            }
+            Mode::Live => Some(self.live_orders(&catalog)?),
             _ => None,
         };
+        let orders_at = Instant::now();
 
         let config = self.lock().store.config.clone();
         let amounts = stock_by_key(&inventory, &worker.game, &catalog, &config);
@@ -1122,13 +1128,13 @@ impl Engine {
             }
         }
         let plan = Arc::new(plan);
-        let total: u32 = plan.sell.iter().map(|l| l.price * l.quantity).sum();
+        let total: u64 = plan.sell.iter().map(|l| u64::from(l.price) * u64::from(l.quantity)).sum();
         for note in &plan.notes {
             self.log("warn", note.clone());
         }
         self.lock().set_plan(plan.clone());
 
-        let Some((orders, buy_orders)) = orders else {
+        let Some((mut orders, mut buy_orders)) = orders else {
             self.log("info", format!("Deneme: {} ilan açardım, toplam {total}p.", plan.sell.len()));
             if !plan.buy.is_empty() {
                 let bids: u32 = plan.buy.iter().map(|l| l.bid * l.quantity).sum();
@@ -1136,12 +1142,21 @@ impl Engine {
             }
             return Ok(());
         };
+        if orders_at.elapsed() >= ORDERS_FRESH {
+            (orders, buy_orders) = self.live_orders(&catalog)?;
+        }
         self.apply(&plan, &orders, now)?;
         self.apply_buys(&plan, &buy_unknown, &buy_orders, &auto_buy, now)?;
         if config.auto_status {
             self.update_status(worker, game_running, &config)?;
         }
         Ok(())
+    }
+
+    /// Our sell and buy orders as the site has them now.
+    fn live_orders(&self, catalog: &Catalog) -> Result<(Vec<LiveOrder>, Vec<LiveOrder>), String> {
+        let raw = self.authed(|w| w.my_orders())?;
+        Ok((reconcile::parse_my_orders(&raw, catalog), reconcile::parse_my_buy_orders(&raw, catalog)))
     }
 
     /// Carry out the difference between plan and site. Live mode only.
@@ -1486,16 +1501,19 @@ impl Engine {
     }
 
     /// Follow a change between cycles: no request when the status already fits.
-    fn sync_status(&self, worker: &mut Worker, config: &Config) {
+    /// Returns whether it does now.
+    fn sync_status(&self, worker: &mut Worker, config: &Config) -> bool {
         let game_running = self.lock().game_running;
         let (today, in_mission) = self.trade_situation();
         let want = wanted_status(game_running, today, in_mission, config);
         if worker.status.as_ref().is_some_and(|(s, _)| s == want) {
-            return;
+            return true;
         }
-        if let Err(e) = self.send_status(worker, want, game_running, today, config) {
+        let sent = self.send_status(worker, want, game_running, today, config);
+        if let Err(e) = &sent {
             self.log("error", format!("Durum güncellenemedi: {e}"));
         }
+        sent.is_ok()
     }
 
     /// The debounced change of status for a mission that began or ended.
@@ -1563,6 +1581,23 @@ impl Engine {
         // This is the worker's own thread: it looks at the flag before it
         // sleeps again. Cached order books stay.
         self.lock().run_now = true;
+    }
+
+    /// Quiet hours begin and end on the hour, not at the next timed cycle, which
+    /// can be hours away. `hour` is of the local clock.
+    fn watch_quiet(&self, worker: &mut Worker, mode: Mode, hour: u8) {
+        let quiet = self.lock().store.config.quiet_hours;
+        let hides = quiet.go_invisible && planner::is_quiet_hour(hour, &quiet);
+        // The first look only takes note: a cycle follows it.
+        let changed = worker.watch.quiet.replace(hides).is_some_and(|seen| seen != hides);
+        if !changed || mode != Mode::Live {
+            return;
+        }
+        let config = self.lock().store.config.clone();
+        if config.auto_status && !self.sync_status(worker, &config) {
+            // A cycle sets the status too, and is repeated soon while it fails.
+            self.lock().run_now = true;
+        }
     }
 
     fn on_activity(&self, activity: GameActivity) {
@@ -1675,7 +1710,11 @@ impl Engine {
         self.flush_save(prepared);
         let reserving = |t: Today| planner::effective_min_price(&config, t.trades).1;
         let at_goal = |t: Today| goal_reached(t.platinum, &config);
-        let crossed = (reserving(today) && !reserving(before)) || (at_goal(today) && !at_goal(before));
+        // Also after the last trade of the day: open buy orders have to go.
+        let buying = |t: Today| planner::effective_auto_buy(&config, t.trades).enabled;
+        let crossed = (reserving(today) && !reserving(before))
+            || (at_goal(today) && !at_goal(before))
+            || (buying(before) && !buying(today));
         // Do not wait for the next cycle: nobody should whisper any more.
         if mode == Mode::Live && config.auto_status {
             if out_of_trades(today, &config) {
@@ -1753,11 +1792,18 @@ impl Engine {
         orders: &[LiveOrder],
         sets: &HashMap<String, Vec<(String, i64)>>,
     ) -> Result<(), String> {
+        let mut result = Ok(());
         for (id, n) in reconcile::match_sale(offered, orders, sets) {
-            self.authed(|w| w.close_order(&id, n))?;
+            // One that fails must not leave the others open.
+            if let Err(e) = self.authed(|w| w.close_order(&id, n)) {
+                result = Err(e);
+                continue;
+            }
+            // The user may have closed copies on the site since we last wrote.
+            let listed = orders.iter().find(|o| o.id == id).map_or(u32::MAX, |o| o.quantity);
             let mut inner = self.lock();
             let left = inner.store.managed.get_mut(&id).map(|m| {
-                m.quantity = m.quantity.saturating_sub(n);
+                m.quantity = m.quantity.min(listed).saturating_sub(n);
                 m.quantity
             });
             // Sold out: WFM removes the listing, and that is not a user deletion.
@@ -1768,7 +1814,7 @@ impl Engine {
             self.save(inner);
         }
         (self.notify)(Notice::ListingsChanged);
-        Ok(())
+        result
     }
 
     /// Fill the buy orders a purchase satisfied.
@@ -1824,7 +1870,7 @@ impl Engine {
         (self.notify)(Notice::Whisper(w.clone()));
         // Only people who want to buy from us; our own messages are not offers.
         let (true, "sell", Some(item)) = (w.incoming, w.direction, w.item) else { return };
-        let price = w.price.unwrap_or(0) as u32;
+        let price = u32::try_from(w.price.unwrap_or(0)).unwrap_or(u32::MAX);
         let buyer_key = planner::single_line(&w.from).to_lowercase();
         let (mut offer, blocked, auto_blocked_name, prepared) = {
             let mut inner = self.lock();
@@ -1857,7 +1903,7 @@ impl Engine {
                     if limit > 0 && offer.lowball_strikes >= limit {
                         let clean = planner::single_line(&w.from);
                         if !clean.is_empty() {
-                            inner.store.config.blocked_buyers.push(clean.clone());
+                            inner.store.config.block_buyer(clean.clone());
                             inner.store.config = inner.store.config.clone().sanitized();
                             auto_blocked = Some(clean);
                         }
@@ -2004,7 +2050,7 @@ impl Today {
 }
 
 fn out_of_trades(today: Today, config: &Config) -> bool {
-    config.daily_trades > 0 && today.trades >= config.daily_trades
+    planner::out_of_trades(config, today.trades)
 }
 
 fn goal_reached(today_plat: i64, config: &Config) -> bool {
@@ -2047,7 +2093,12 @@ fn still_pending(p: &Pending, current: Option<i64>, now: DateTime<Utc>) -> bool 
 }
 
 fn stock_by_key(inv: &Inventory, game: &GameData, catalog: &Catalog, cfg: &Config) -> HashMap<String, i64> {
-    planner::holdings(inv, game, catalog, &[], cfg).into_values().map(|h| (h.key, h.free)).collect()
+    let mut stock: HashMap<String, i64> = HashMap::new();
+    // Several game items can be one market item, found by its name.
+    for h in planner::holdings(inv, game, catalog, &[], cfg).into_values() {
+        *stock.entry(h.key).or_default() += h.free;
+    }
+    stock
 }
 
 fn set_parts_by_key(sets: &[SetRecipe], catalog: &Catalog) -> HashMap<String, Vec<(String, i64)>> {

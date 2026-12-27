@@ -3,23 +3,30 @@ import { invoke } from "@tauri-apps/api/core";
 import { Empty, Panel } from "../seller/cards";
 import type { InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
-import { buildDonutSlices, CATEGORY_COLORS, formatCompact, formatPlat, type Metric } from "./helpers";
-import { Leaders, ModFarms, MyRivens, PrimeFarms, RivenMarket, Segments } from "./templates";
+import {
+  buildDonutSlices, CATEGORY_COLORS, formatCompact, formatPlat, windowChange, type Metric, type WindowDays,
+} from "./helpers";
+import { Leaders as LeadersTemplate, Segments } from "./templates";
 import type { CategoryShare, IntelCategory, MarketIntelReport } from "./types";
 
+// Memoized, all of them: the metric, a refresh under way and hiding the window are not their concern.
+const Leaders = memo(LeadersTemplate);
 // The code of these, and with it their requests, only comes once the template is opened.
-const BaroSyndicate = lazy(() => import("./baroSyndicate").then(m => ({ default: m.BaroSyndicate })));
-const EndoVosfor = lazy(() => import("./endoVosfor").then(m => ({ default: m.EndoVosfor })));
-const FarmPlanner = lazy(() => import("./farmPlanner").then(m => ({ default: m.FarmPlanner })));
-const RelicAdvisor = lazy(() => import("./relicAdvisor").then(m => ({ default: m.RelicAdvisor })));
-const ResurgenceLich = lazy(() => import("./resurgenceLich").then(m => ({ default: m.ResurgenceLich })));
-const SetArbitrage = lazy(() => import("./setArbitrage").then(m => ({ default: m.SetArbitrage })));
-const StockpileAdvisor = lazy(() => import("./stockpileAdvisor").then(m => ({ default: m.StockpileAdvisor })));
-const FissuresWorldTemplate = lazy(() => import("./fissuresWorld").then(m => ({ default: m.FissuresWorldTemplate })));
+const BaroSyndicate = lazy(() => import("./baroSyndicate").then(m => ({ default: memo(m.BaroSyndicate) })));
+const EndoVosfor = lazy(() => import("./endoVosfor").then(m => ({ default: memo(m.EndoVosfor) })));
+const FarmPlanner = lazy(() => import("./farmPlanner").then(m => ({ default: memo(m.FarmPlanner) })));
+const ModFarms = lazy(() => import("./dropFarms").then(m => ({ default: memo(m.ModFarms) })));
+const MyRivens = lazy(() => import("./rivens").then(m => ({ default: memo(m.MyRivens) })));
+const PrimeFarms = lazy(() => import("./dropFarms").then(m => ({ default: memo(m.PrimeFarms) })));
+const RelicAdvisor = lazy(() => import("./relicAdvisor").then(m => ({ default: memo(m.RelicAdvisor) })));
+const ResurgenceLich = lazy(() => import("./resurgenceLich").then(m => ({ default: memo(m.ResurgenceLich) })));
+const RivenMarket = lazy(() => import("./rivens").then(m => ({ default: memo(m.RivenMarket) })));
+const SetArbitrage = lazy(() => import("./setArbitrage").then(m => ({ default: memo(m.SetArbitrage) })));
+const StockpileAdvisor = lazy(() => import("./stockpileAdvisor").then(m => ({ default: memo(m.StockpileAdvisor) })));
+const FissuresWorldTemplate = lazy(() => import("./fissuresWorld").then(m => ({ default: memo(m.FissuresWorldTemplate) })));
 
 type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics" | "sets" | "stockpile" | "baro" | "endo" | "resurgence" | "farm"
   | "fissures";
-type WindowDays = 7 | 30;
 
 const TEMPLATES: [Template, string][] = [
   ["leaders", "📊 Piyasa Liderleri"],
@@ -119,21 +126,36 @@ function MarketIntelView({ onInspect, visible = true }: {
   const [error, setError] = useState<string | null>(null);
   // Only the newest request may answer.
   const latest = useRef(0);
+  /** From a forced refresh until a report arrives, whichever request brings it. */
+  const refreshing = useRef(false);
 
   const load = useCallback((days: WindowDays, forceRefresh: boolean) => {
     const id = ++latest.current;
+    if (forceRefresh) refreshing.current = true;
     setLoading(true);
     setError(null);
     invoke<MarketIntelReport>("market_intel_load", { windowDays: days, forceRefresh })
-      .then(next => { if (id === latest.current) setReport(next); })
+      .then(next => {
+        if (id !== latest.current) return;
+        refreshing.current = false;
+        setReport(next);
+      })
       .catch(e => { if (id === latest.current) setError(String(e)); })
       .finally(() => { if (id === latest.current) setLoading(false); });
   }, []);
   useEffect(() => load(7, false), [load]);
 
   const choose = (days: WindowDays) => {
+    const change = windowChange(days, {
+      chosen: windowDays, shown: report?.window_days ?? null, failed: error !== null, refreshing: refreshing.current,
+    });
+    if (change === "keep") return;
     setWindowDays(days);
-    load(days, false);
+    if (change === "load") return load(days, false);
+    // The answer under way, a report of thousands of rows, is no longer wanted.
+    latest.current++;
+    setLoading(false);
+    setError(null);
   };
 
   return (
@@ -172,17 +194,17 @@ function MarketIntelView({ onInspect, visible = true }: {
             ))}
           </nav>
           {template === "leaders" && <Leaders report={report} onInspect={onInspect} />}
-          {template === "prime" && <PrimeFarms report={report} onInspect={onInspect} />}
-          {template === "mods" && <ModFarms report={report} onInspect={onInspect} />}
-          {template === "rivens" && <RivenMarket report={report} />}
-          {template === "mine" && <MyRivens report={report} />}
           <Suspense fallback={<Empty>Yükleniyor…</Empty>}>
+            {template === "prime" && <PrimeFarms report={report} onInspect={onInspect} />}
+            {template === "mods" && <ModFarms report={report} onInspect={onInspect} />}
+            {template === "rivens" && <RivenMarket report={report} />}
+            {template === "mine" && <MyRivens report={report} />}
             {template === "relics" && <RelicAdvisor report={report} onInspect={onInspect} />}
             {template === "sets" && <SetArbitrage report={report} onInspect={onInspect} />}
             {template === "stockpile" && <StockpileAdvisor report={report} onInspect={onInspect} />}
             {template === "baro" && <BaroSyndicate report={report} onInspect={onInspect} visible={visible} />}
             {template === "endo" && <EndoVosfor report={report} onInspect={onInspect} />}
-            {template === "resurgence" && <ResurgenceLich varzia={report.varzia} onInspect={onInspect} />}
+            {template === "resurgence" && <ResurgenceLich varzia={report.varzia} onInspect={onInspect} visible={visible} />}
             {template === "farm" && <FarmPlanner rows={report.mission_farms} onInspect={onInspect} />}
             {template === "fissures" && <FissuresWorldTemplate relics={report.relic_advisor} onInspect={onInspect} visible={visible} />}
           </Suspense>

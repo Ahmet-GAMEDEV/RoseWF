@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "./constants/tauri";
 import ItemMarketPopup from "./market/LazyItemMarketPopup";
 import ErrorBoundary from "./shared/ErrorBoundary";
+import { findItemByName } from "./lib/itemLookup";
 import { keepSame } from "./shared/keepSame";
 import { createPollSchedule } from "./shared/pollSchedule";
 import { useIdleEvictor } from "./shared/useIdleEvictor";
@@ -124,17 +125,14 @@ export default function App() {
     return () => { unlisten.then(off => off()); };
   }, []);
 
-  const imageMap = useMemo(
-    () => new Map(items.flatMap(i => (i.thumb ? [[i.item_name.toLowerCase(), i.thumb] as const] : []))),
-    [items],
-  );
+  const inspectedImage = useMemo(
+    () => (inspected ? findItemByName(items, inspected.name)?.thumb ?? undefined : undefined), [items, inspected]);
 
   const onLoginChange = useCallback((name: string | null) => {
     setUsername(name);
     if (name) invoke("seller_resume").catch(() => {});
     else invoke("seller_set_mode", { mode: "stopped" }).catch(() => {});
   }, []);
-  const onNewWhisper = useCallback(() => setUnread(true), []);
 
   const closeInspected = useCallback(() => setInspected(null), []);
   const reloadListings = useCallback(() => setRefreshKey(k => k + 1), []);
@@ -148,7 +146,6 @@ export default function App() {
   const open = (next: Page) => {
     setPage(next);
     if (next === "intel") setIntelOpened(true);
-    if (next === "trading") setUnread(false);
   };
 
   // Called at the moment of an alert. The snapshot may be from before the hour changed:
@@ -244,7 +241,7 @@ export default function App() {
         <div className={page === "trading" ? "h-full overflow-y-auto" : "hidden"}>
           <ErrorBoundary name="İlanlar ve mesajlar" resetKey={page}>
             <Suspense fallback={LOADING}>
-              <WfmTrading wfmItems={items} imageMap={imageMap} onNewWhisper={onNewWhisper} onLoginChange={onLoginChange}
+              <WfmTrading wfmItems={items} onUnreadChange={setUnread} onLoginChange={onLoginChange}
                 refreshKey={refreshKey} autoStatus={state?.mode === "live" && state.config.autoStatus} windowHidden={windowHidden}
                 visible={page === "trading" && !windowHidden} />
             </Suspense>
@@ -261,7 +258,7 @@ export default function App() {
           <ItemMarketPopup
             urlName={inspected.slug}
             displayName={inspected.name}
-            imageName={imageMap.get(inspected.name.toLowerCase())}
+            imageName={inspectedImage}
             isLoggedIn={!!username}
             myUsername={username ?? undefined}
             prefillModRank={inspected.rank ?? undefined}

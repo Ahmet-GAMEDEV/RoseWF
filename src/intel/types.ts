@@ -275,7 +275,7 @@ export type SyndicateOfferRow = {
   kind: SyndicateKind;
   /** The warframe an augment is for. */
   warframe: string | null;
-  /** Everyone who sells it; ids as in `SYNDICATES` of helpers.ts. */
+  /** Everyone who sells it; ids as in `SYNDICATES` of syndicateHelpers.ts. */
   syndicates: string[];
   /** Kahl's prices are in Stock. */
   standing_cost: number;

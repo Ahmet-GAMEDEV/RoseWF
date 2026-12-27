@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { filterModFarms, filterPrimeFarms } from "./dropFarmHelpers.ts";
 import {
-  buildDonutSlices, estimateManualRiven, filterModFarms, filterPrimeFarms, filterRivens,
-  filterRelicAdvisor, formatChance, formatCompact, formatPlat, rivenWhisper, summarizeOwnedRelics,
-  type RelicFilter, type RelicSort,
-  filterSetArbitrage, summarizeSetArbitrage, type SetArbitrageFilter, type SetArbitrageSort,
-  filterStockpileSignals, summarizeStockpileSignals, type StockpileFilter, type StockpileSort,
+  calcPackEv, filterArcaneArbitrage, filterModFlips, summarizeArcanes, summarizeModFlips, summarizeVosforRoi,
+  type ArcaneFilter, type ArcaneSort, type ModFlipFilter, type ModFlipSort,
+} from "./endoHelpers.ts";
+import {
+  buildDonutSlices, byNumericText, byText, formatChance, formatCompact, formatPlat, stillOffered, windowChange,
+} from "./helpers.ts";
+import { filterRelicAdvisor, summarizeOwnedRelics, type RelicFilter, type RelicSort } from "./relicHelpers.ts";
+import { estimateManualRiven, filterRivens, rivenWhisper } from "./rivenHelpers.ts";
+import { filterSetArbitrage, summarizeSetArbitrage, type SetArbitrageFilter, type SetArbitrageSort } from "./setHelpers.ts";
+import { filterStockpileSignals, summarizeStockpileSignals, type StockpileFilter, type StockpileSort } from "./stockpileHelpers.ts";
+import {
   filterBaroItems, filterDucanator, filterSyndicateOffers, formatCountdown, parseSyndicates, summarizeDucanator,
   summarizeSyndicateOffers, SYNDICATES,
   type DucanatorFilter, type DucanatorSort, type SyndicateFilter, type SyndicateSort,
-  calcPackEv, filterArcaneArbitrage, filterModFlips, summarizeArcanes, summarizeModFlips, summarizeVosforRoi,
-  type ArcaneFilter, type ArcaneSort, type ModFlipFilter, type ModFlipSort,
-} from "./helpers.ts";
+} from "./syndicateHelpers.ts";
 import type {
   ArcaneArbitrageRow, ArcanePackItem, ArcanePackRow, BaroItemRow, CategoryShare, DucanatorRow, LiveRivenAuction, ModFarmRow,
   ModFlipRow, PrimeFarmRow, RelicAdvisorRow, RivenMarketRow, SetArbitrageRow, StockpileRow, SyndicateOfferRow,
@@ -39,6 +44,38 @@ test("donut slices skip empty categories and fill the circle exactly once", () =
 
   assert.deepEqual(buildDonutSlices([share("mod", 0, 0)], "turnover"), []);
   assert.deepEqual(buildDonutSlices([], "volume"), []);
+});
+
+test("changing the period loads only what is not on screen", () => {
+  const settled = { chosen: 7, shown: 7, failed: false, refreshing: false } as const;
+  assert.equal(windowChange(7, settled), "keep");
+  assert.equal(windowChange(30, settled), "load");
+  // 7 → 30 → 7 before the answer for 30: nothing to fetch.
+  const waiting = { ...settled, chosen: 30 } as const;
+  assert.equal(windowChange(7, waiting), "show");
+  assert.equal(windowChange(30, waiting), "keep");
+  // The 7 day report on screen is the one the player wanted refreshed.
+  assert.equal(windowChange(7, { ...waiting, refreshing: true }), "load");
+  // A failed period can be tried again, or left for the one still on screen.
+  assert.equal(windowChange(30, { ...waiting, failed: true }), "load");
+  assert.equal(windowChange(7, { ...waiting, failed: true }), "show");
+  // Before the first report.
+  assert.equal(windowChange(30, { ...settled, shown: null }), "load");
+  assert.equal(windowChange(7, { ...waiting, shown: null }), "load");
+});
+
+test("a filter that the new report no longer offers falls back", () => {
+  assert.equal(stillOffered("Requiem", ["Lith", "Requiem"], ""), "Requiem");
+  assert.equal(stillOffered("Requiem", ["Lith"], ""), "");
+  assert.equal(stillOffered(3, [5, 3], "all"), 3);
+  assert.equal(stillOffered(3, [], "all"), "all");
+});
+
+test("the shared collators sort as a Turkish localeCompare does", () => {
+  const names = ["Zaw", "İvara", "Axi A10", "ısı", "Axi A2", "çelik", "Cernos", "Özel", "Orthos", "axi a2", "Şok", "Soma"];
+  assert.deepEqual([...names].sort(byText), [...names].sort((a, b) => a.localeCompare(b, "tr")));
+  assert.deepEqual([...names].sort(byNumericText), [...names].sort((a, b) => a.localeCompare(b, "tr", { numeric: true })));
+  assert.ok(byNumericText("Axi A2", "Axi A10") < 0);
 });
 
 test("a manual riven estimate matches the backend's sums", () => {

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
+import { searchItems } from "../lib/itemLookup";
 import type { WfmItem } from "../types/market";
 import { Empty, Panel } from "./cards";
 import { ItemName, type InspectedItem } from "./lines";
@@ -15,11 +16,7 @@ const MAX_MATCHES = 8;
 /** Picking an item opens its market popup, where rank and subtype are chosen. */
 function ItemSearch({ items, onPick }: { items: WfmItem[]; onPick: (item: InspectedItem) => void }) {
   const [query, setQuery] = useState("");
-  const matches = useMemo(() => {
-    const wanted = query.trim().toLowerCase();
-    if (wanted.length < 2) return [];
-    return items.filter(i => i.item_name.toLowerCase().includes(wanted)).slice(0, MAX_MATCHES);
-  }, [items, query]);
+  const matches = useMemo(() => searchItems(items, query, MAX_MATCHES), [items, query]);
   return (
     <div className="mb-2">
       <input autoFocus type="search" value={query} onChange={e => setQuery(e.target.value)} className={`${INPUT} w-full`}

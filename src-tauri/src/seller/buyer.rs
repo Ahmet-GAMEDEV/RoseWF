@@ -127,7 +127,8 @@ fn candidates<'a>(
 ) -> Vec<&'a MarketItem> {
     let items = catalog.items().iter().filter(|i| allowed(i));
     if !cfg.targets.is_empty() {
-        let by_slug: HashMap<&str, &MarketItem> = items.map(|i| (i.slug.as_str(), i)).collect();
+        let wanted = |i: &&MarketItem| cfg.targets.contains(&i.slug);
+        let by_slug: HashMap<&str, &MarketItem> = items.filter(wanted).map(|i| (i.slug.as_str(), i)).collect();
         return cfg.targets.iter().filter_map(|t| by_slug.get(t.as_str()).copied()).collect();
     }
     let mut scored: Vec<(f64, &MarketItem)> = items

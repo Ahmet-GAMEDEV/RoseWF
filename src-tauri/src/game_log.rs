@@ -41,6 +41,16 @@ fn rfind_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
     haystack.as_bytes().windows(needle.len()).rposition(|w| w.eq_ignore_ascii_case(needle))
 }
 
+/// ASCII case-insensitive `find`. Safe to slice `haystack` at the returned
+/// index because non-ASCII bytes only match themselves.
+fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return Some(0);
+    }
+    haystack.as_bytes().windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// Clean a single item line from a trade dialog:
 /// strips Warframe PUA rank-dot characters and normalises mod rank suffixes.
 pub fn clean_trade_item(raw: &str) -> String {
@@ -54,7 +64,7 @@ pub fn clean_trade_item(raw: &str) -> String {
     }
     if let Some(p) = raw.find(" (") {
         let inside = &raw[p + 2..];
-        if let Some(r) = inside.to_lowercase().find("rank ") {
+        if let Some(r) = find_ascii_ci(inside, "rank ") {
             let rank_n = inside[r + 5..].trim_end_matches(')').trim();
             return format!("{} (R{})", &raw[..p], rank_n);
         }
@@ -70,7 +80,7 @@ fn extract_trade_items(section: &str) -> Vec<(String, i64)> {
     let mut counts: HashMap<String, i64> = HashMap::new();
     for line in section.lines() {
         let raw = line.trim();
-        if raw.is_empty() || raw.to_lowercase().contains("platinum") { continue; }
+        if raw.is_empty() || contains_ascii_ci(raw, "platinum") { continue; }
         let (raw_name, qty) = if let Some(x_pos) = raw.rfind(" x ") {
             let qty_part = raw[x_pos + 3..].trim();
             if let Ok(n) = qty_part.parse::<i64>() { (&raw[..x_pos], n) } else { (raw, 1i64) }

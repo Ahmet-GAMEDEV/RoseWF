@@ -1,16 +1,19 @@
-import { useState, useEffect, useRef, useMemo, memo, type ReactNode } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, memo, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import ItemMarketPopup from "./LazyItemMarketPopup";
 import { useActiveInterval } from "../shared/useActiveInterval";
 import { useClickOutside } from "../shared/useClickOutside";
+import { useFlash } from "../shared/useFlash";
+import { fold } from "../seller/tableLogic";
 import { TAURI_COMMANDS, TAURI_EVENTS } from "../constants/tauri";
 import type { WfmAuction, WfmItem, WfmManagedOrder, WfmWhisper } from "../types/market";
 import type { WfmCredentials, WfmSaveCredentialsArgs, WfmSession, WfmSetAuctionVisibleArgs, WfmUpdateOrderArgs } from "../types/tauri";
+import { findItemByName } from "../lib/itemLookup";
 import { invokeWfm } from "../lib/wfm";
-import { appendWhisper } from "./whispers";
+import { appendWhisper, isUnread } from "./whispers";
 import { coalesce } from "./coalesce";
-import { afterReprice, auditStatusMeta, bundleSize, isCurrentAudit, summarizeAudit, targetPriceForMode } from "./orderAudit";
+import { afterReprice, auditStatusMeta, bundleSize, isCurrentAudit, needVisibility, summarizeAudit, targetPriceForMode } from "./orderAudit";
 import type { OrderAuditItem, RepriceMode } from "./orderAudit";
 import { formatQuickPhrase, MAX_QUICK_PHRASES, parseQuickPhrases, QUICK_PHRASES_STORAGE_KEY } from "./quickPhrases";
 import type { QuickPhrase } from "./quickPhrases";
@@ -19,8 +22,8 @@ import type { QuickPhrase } from "./quickPhrases";
 
 interface Props {
   wfmItems: WfmItem[];
-  imageMap: Map<string, string>;
-  onNewWhisper: () => void;
+  /** Whether there are messages the player has not seen yet. */
+  onUnreadChange: (unread: boolean) => void;
   onLoginChange: (username: string | null) => void;
   /** Bumped whenever a buy or sell order changed, so the orders reload. The
    *  seller never touches riven auctions, so those are left alone. */
@@ -34,6 +37,15 @@ interface Props {
 }
 
 function fmt(n: number) { return n.toLocaleString("tr-TR"); }
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Runs the change for each listing; says how many failed, and why the last one did. */
+async function changeAll<T>(listings: T[], change: (listing: T) => Promise<unknown>): Promise<string> {
+  const results = await Promise.allSettled(listings.map(change));
+  const failed = results.filter(r => r.status === "rejected");
+  return failed.length ? `${failed.length} ilan güncellenemedi: ${errorText(failed[failed.length - 1].reason)}` : "";
+}
 
 // ─── WFM classes (Tailwind) ──────────────────────────────────────────────────
 const WFM_LOGIN_WRAP  = "flex-1 flex items-center justify-center p-6";
@@ -136,7 +148,8 @@ function LoginPanel({ onLogin }: { onLogin: (u: string) => void }) {
   const [error, setError]       = useState("");
 
   const submit = async () => {
-    if (!email || !password) return;
+    // Enter gets here without the button, which is disabled meanwhile.
+    if (loading || !email || !password) return;
     setLoading(true); setError("");
     try {
       const username = await invoke<string>("wfm_login", { email, password });
@@ -248,6 +261,14 @@ function AuctionEditPopup({ auction, onSave, onClose }: {
 
   const typeChanged = isDirect !== auction.is_direct_sell;
 
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close.current(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   return (
     <div className={WFM_AE_OVERLAY} onClick={onClose}>
       <div className={WFM_AE_CARD} onClick={e => e.stopPropagation()}>
@@ -355,7 +376,9 @@ function AuditLine({ order, audit, mode, selected, busy, onSelect, onApply }: {
   );
 }
 
-function RivensSection({ rivenOrders, renderAudit, onEditOrder, onDeleteOrder, onToggleOrderVisible, onBulkOrdersVisible }: {
+function RivensSection({ visible, rivenOrders, renderAudit, onEditOrder, onDeleteOrder, onToggleOrderVisible, onBulkOrdersVisible }: {
+  /** Nothing is asked for until the listings are first looked at. */
+  visible: boolean;
   rivenOrders: OrderRow[];
   renderAudit: (o: WfmManagedOrder) => ReactNode;
   onEditOrder: (row: OrderRow) => void;
@@ -366,6 +389,8 @@ function RivensSection({ rivenOrders, renderAudit, onEditOrder, onDeleteOrder, o
   const [auctions, setAuctions] = useState<WfmAuction[]>([]);
   const [busy, setBusy] = useState(false);
   const [editingAuction, setEditingAuction] = useState<WfmAuction | null>(null);
+  const [error, setError] = useState("");
+  const wanted = useRef(true);
 
   // Fetched on opening, on ↻ and after our own changes only: the auction
   // endpoints allow 10 requests a minute.
@@ -375,11 +400,19 @@ function RivensSection({ rivenOrders, renderAudit, onEditOrder, onDeleteOrder, o
       const res = await invokeWfm<{ payload?: { auctions?: WfmAuction[] } }>("wfm_get_my_riven_auctions");
       const list = (res?.payload?.auctions ?? []).filter((a: WfmAuction) => !a.is_closed);
       setAuctions([...list].sort((a, b) => (b.visible ? 1 : 0) - (a.visible ? 1 : 0)));
-    } catch {}
+      setError("");
+    } catch (e) {
+      wanted.current = true; // Tried again on the next visit.
+      setError(`Riven ilanları alınamadı: ${errorText(e)}`);
+    }
     setBusy(false);
   }), []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!visible || !wanted.current) return;
+    wanted.current = false;
+    load();
+  }, [load, visible]);
 
   const toggleAuctionVisible = (id: string, currentlyVisible: boolean) => {
     invoke("wfm_set_auction_visible", { auctionId: id, visible: !currentlyVisible } satisfies WfmSetAuctionVisibleArgs)
@@ -394,10 +427,10 @@ function RivensSection({ rivenOrders, renderAudit, onEditOrder, onDeleteOrder, o
   };
 
   const setAllAuctionsVisible = async (visible: boolean) => {
-    await Promise.all(auctions.map(a =>
-      invoke("wfm_set_auction_visible", { auctionId: a.id, visible } satisfies WfmSetAuctionVisibleArgs).catch(() => {})
-    ));
-    load();
+    const failure = await changeAll(needVisibility(auctions, visible), a =>
+      invoke("wfm_set_auction_visible", { auctionId: a.id, visible } satisfies WfmSetAuctionVisibleArgs));
+    await load();
+    if (failure) setError(failure);
   };
 
   const setAllVisible = async (vis: boolean) => {
@@ -429,7 +462,8 @@ function RivensSection({ rivenOrders, renderAudit, onEditOrder, onDeleteOrder, o
         auctionId: id, startingPrice: start, buyoutPrice: buyout ?? null, visible,
       });
     }
-    setEditingAuction(null);
+    // Up to 20 s have passed: another auction may be open for editing by now.
+    setEditingAuction(open => (open?.id === id ? null : open));
     // Small delay: WFM may not reflect the new listing immediately.
     await new Promise(r => setTimeout(r, 1500));
     load();
@@ -449,10 +483,11 @@ function RivensSection({ rivenOrders, renderAudit, onEditOrder, onDeleteOrder, o
           <button className={WFM_BULK_HIDE} onClick={() => setAllVisible(false)} title="Tüm riven ilanlarını gizle">Tümünü Gizle</button>
         </>}
       </div>
+      {error && <div className={WFM_ERROR} role="alert">{error}</div>}
       {busy && totalCount === 0 ? (
         <div className={WFM_EMPTY}>Yükleniyor…</div>
       ) : totalCount === 0 ? (
-        <div className={WFM_EMPTY}>Aktif riven ilanı yok.</div>
+        !error && <div className={WFM_EMPTY}>Aktif riven ilanı yok.</div>
       ) : (
         <div className={WFM_ORDERS}>
           {rivenOrders.map(({ order: o, name }) => (
@@ -511,6 +546,7 @@ function RivensSection({ rivenOrders, renderAudit, onEditOrder, onDeleteOrder, o
       )}
       {editingAuction && (
         <AuctionEditPopup
+          key={editingAuction.id}
           auction={editingAuction}
           onSave={saveAuctionEdit}
           onClose={() => setEditingAuction(null)}
@@ -520,10 +556,13 @@ function RivensSection({ rivenOrders, renderAudit, onEditOrder, onDeleteOrder, o
   );
 }
 
-function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
-  itemIdMap: Map<string, string>; wfmItems: WfmItem[]; imageMap: Map<string, string>;
+const ListingsPanel = memo(function ListingsPanel({ wfmItems, refreshKey, visible }: {
+  wfmItems: WfmItem[];
   refreshKey: number;
+  /** The listings are on screen. While they are not, a reload waits until they are. */
+  visible: boolean;
 }) {
+  const itemIdMap = useMemo(() => new Map(wfmItems.map(i => [i.id, i.item_name])), [wfmItems]);
   const [orders, setOrders] = useState<{ sell: WfmManagedOrder[]; buy: WfmManagedOrder[] }>({ sell: [], buy: [] });
   const [loading, setLoading] = useState(true);
   const [search, setSearch]   = useState("");
@@ -536,13 +575,15 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
   const [skipped, setSkipped]   = useState<ReadonlySet<string>>(new Set());
   const [auditBusy, setAuditBusy] = useState<"scan" | "apply" | null>(null);
   const [auditError, setAuditError] = useState("");
+  const [loadError, setLoadError]   = useState("");
+  /** Why the last button on a listing did nothing. */
+  const [actionError, setActionError] = useState("");
+  const [saving, setSaving]       = useState(false);
+  const [saveError, setSaveError] = useState("");
   /** The orders as last loaded, for a bulk update that outlives a render. */
   const latestOrders = useRef<WfmManagedOrder[]>([]);
-
-  const nameToUrl = useMemo(() =>
-    new Map(wfmItems.map(i => [i.item_name.toLowerCase(), i.url_name])),
-    [wfmItems]
-  );
+  /** The `refreshKey` the rows are from; null while they have yet to be loaded. */
+  const loadedFor = useRef<number | null>(null);
 
   const loadOrders = useMemo(() => coalesce(async () => {
     setLoading(true);
@@ -553,60 +594,74 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
         sell: (all ?? []).filter(o => o.type === "sell"),
         buy:  (all ?? []).filter(o => o.type === "buy"),
       });
-    } catch {}
+      setLoadError("");
+    } catch (e) {
+      loadedFor.current = null; // Tried again on the next visit.
+      setLoadError(`İlanlar alınamadı: ${errorText(e)}`);
+    }
     setLoading(false);
   }), []);
 
-  // The seller changed something on WFM; stale rows would be written back by the buttons below.
-  useEffect(() => { loadOrders(); }, [loadOrders, refreshKey]);
+  // The seller changed something on WFM; stale rows would be written back by the buttons
+  // below. A layout effect, so that they are locked before anyone can press one.
+  useLayoutEffect(() => {
+    if (!visible || loadedFor.current === refreshKey) return;
+    loadedFor.current = refreshKey;
+    loadOrders();
+  }, [loadOrders, refreshKey, visible]);
 
-  const deleteOrder = async (id: string) => {
-    await invokeWfm("wfm_delete_order", { orderId: id }).catch(() => {});
+  /** Make a change, show the listings as they are then, and say so if it failed. */
+  const change = async (action: () => Promise<unknown>) => {
+    setActionError("");
+    try { await action(); } catch (e) { setActionError(`İlan değiştirilemedi: ${errorText(e)}`); }
     loadOrders();
   };
+
+  const deleteOrder = (id: string) => change(() => invokeWfm("wfm_delete_order", { orderId: id }));
 
   const toggleOrderVisible = async (o: WfmManagedOrder) => {
     const cur = orders.sell.find(x => x.id === o.id) ?? orders.buy.find(x => x.id === o.id);
     if (!cur) return;
-    await invokeWfm("wfm_update_order", { orderId: o.id, platinum: cur.platinum, quantity: cur.quantity, visible: !cur.visible } satisfies WfmUpdateOrderArgs).catch(() => {});
-    loadOrders();
+    await change(() => invokeWfm("wfm_update_order",
+      { orderId: o.id, platinum: cur.platinum, quantity: cur.quantity, visible: !cur.visible } satisfies WfmUpdateOrderArgs));
   };
 
-  const setAllOrdersVisible = async (vis: boolean) => {
-    const all = [...orders.sell, ...orders.buy];
-    await Promise.all(all.map(o =>
-      invokeWfm("wfm_update_order", { orderId: o.id, platinum: o.platinum, quantity: o.quantity, visible: vis } satisfies WfmUpdateOrderArgs).catch(() => {})
-    ));
+  const setOrdersVisible = async (all: WfmManagedOrder[], vis: boolean) => {
+    setActionError(await changeAll(needVisibility(all, vis), o => invokeWfm("wfm_update_order",
+      { orderId: o.id, platinum: o.platinum, quantity: o.quantity, visible: vis } satisfies WfmUpdateOrderArgs)));
     loadOrders();
   };
 
   const saveEdit = async () => {
-    if (!editing) return;
-    await invokeWfm("wfm_update_order", { orderId: editing.id, platinum: editing.pt, quantity: editing.qty, visible: editing.visible } satisfies WfmUpdateOrderArgs).catch(() => {});
-    setEditing(null);
+    if (!editing || saving) return;
+    const { id } = editing;
+    setSaving(true); setSaveError("");
+    try {
+      await invokeWfm("wfm_update_order", { orderId: id, platinum: editing.pt, quantity: editing.qty, visible: editing.visible } satisfies WfmUpdateOrderArgs);
+      // Another order may have been opened in the meantime.
+      setEditing(open => (open?.id === id ? null : open));
+    } catch (e) { setSaveError(`Kaydedilemedi: ${errorText(e)}`); }
+    setSaving(false);
     loadOrders();
   };
 
   const startEdit = ({ order: o, name }: OrderRow) => {
-    const urlName = nameToUrl.get(name.toLowerCase())
-      ?? o.item?.slug ?? o.item?.urlName ?? o.item?.url_name ?? "";
-    const imageName = imageMap.get(name.toLowerCase());
+    const known = findItemByName(wfmItems, name);
+    const urlName = known?.url_name ?? o.item?.slug ?? o.item?.urlName ?? o.item?.url_name ?? "";
+    const imageName = known?.thumb ?? undefined;
+    setSaveError("");
     setEditing({ id: o.id, urlName, name, imageName, rank: o.rank, subtype: o.subtype, perTrade: o.perTrade,pt: o.platinum, qty: o.quantity, visible: o.visible });
   };
 
-  const rows: OrderRow[] = [...orders.sell, ...orders.buy].map(order => ({ order, name: orderName(order, itemIdMap) }));
-  const rivenOrders: OrderRow[] = [];
-  const nonRivenOrders: OrderRow[] = [];
-  for (const row of rows) (isRivenOrder(row) ? rivenOrders : nonRivenOrders).push(row);
-  const q = search.trim().toLowerCase();
-  const visibleOrders = q ? nonRivenOrders.filter(row => row.name.toLowerCase().includes(q)) : nonRivenOrders;
-
-  const bulkRivenOrdersVisible = async (vis: boolean) => {
-    await Promise.all(rivenOrders.map(({ order: o }) =>
-      invokeWfm("wfm_update_order", { orderId: o.id, platinum: o.platinum, quantity: o.quantity, visible: vis } satisfies WfmUpdateOrderArgs).catch(() => {})
-    ));
-    loadOrders();
-  };
+  const { rows, rivenOrders, nonRivenOrders } = useMemo(() => {
+    const rows: OrderRow[] = [...orders.sell, ...orders.buy].map(order => ({ order, name: orderName(order, itemIdMap) }));
+    const rivenOrders: OrderRow[] = [];
+    const nonRivenOrders: OrderRow[] = [];
+    for (const row of rows) (isRivenOrder(row) ? rivenOrders : nonRivenOrders).push(row);
+    return { rows, rivenOrders, nonRivenOrders };
+  }, [orders, itemIdMap]);
+  const q = fold(search.trim());
+  const visibleOrders = q ? nonRivenOrders.filter(row => fold(row.name).includes(q)) : nonRivenOrders;
 
   /** Only reads. Prices change in `reprice`, which nothing but a click calls. */
   const scan = async () => {
@@ -681,8 +736,8 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
         <span>Aktif İlanlar ({nonRivenOrders.length})</span>
         <button className={WFM_REFRESH} onClick={loadOrders} title="Yenile">↻</button>
         {nonRivenOrders.length > 0 && <>
-          <button className={WFM_BULK_SHOW} onClick={() => setAllOrdersVisible(true)} title="Tüm ilanları görünür yap">Tümünü Göster</button>
-          <button className={WFM_BULK_HIDE} onClick={() => setAllOrdersVisible(false)} title="Tüm ilanları gizle">Tümünü Gizle</button>
+          <button className={WFM_BULK_SHOW} disabled={loading} onClick={() => setOrdersVisible([...orders.sell, ...orders.buy], true)} title="Tüm ilanları görünür yap">Tümünü Göster</button>
+          <button className={WFM_BULK_HIDE} disabled={loading} onClick={() => setOrdersVisible([...orders.sell, ...orders.buy], false)} title="Tüm ilanları gizle">Tümünü Gizle</button>
         </>}
         {rows.length > 0 && <>
           <button className={WFM_SCAN} onClick={scan} disabled={auditBusy !== null}
@@ -696,7 +751,7 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
           </select>
         </>}
       </div>
-      {auditError && <div className={WFM_ERROR} role="alert">{auditError}</div>}
+      {[loadError, actionError, auditError].map((text, i) => text && <div key={i} className={WFM_ERROR} role="alert">{text}</div>)}
       {audits && (
         <div className={WFM_AUDIT_STRIP}>
           <span>
@@ -721,9 +776,10 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
         value={search}
         onChange={e => setSearch(e.target.value)}
       />
-      {loading ? <div className={WFM_EMPTY}>Yükleniyor…</div> :
-       visibleOrders.length === 0 ? <div className={WFM_EMPTY}>{q ? "Eşleşen ilan yok." : "Aktif ilan yok."}</div> :
-       <div className={WFM_ORDERS}>
+      {loading && rows.length === 0 ? <div className={WFM_EMPTY}>Yükleniyor…</div> :
+       visibleOrders.length === 0 ? (q || !loadError) && <div className={WFM_EMPTY}>{q ? "Eşleşen ilan yok." : "Aktif ilan yok."}</div> :
+       // Rows stay during a reload, so that the page does not jump, but they cannot be used.
+       <div className={WFM_ORDERS} inert={loading}>
          {visibleOrders.map(({ order: o, name }) => (
            <div key={o.id} className={`${WFM_ORDER_ROW} flex-wrap${o.visible ? "" : " opacity-50"}`}>
              <button
@@ -757,21 +813,22 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
             onPtChange: v => setEditing(e => e && { ...e, pt: v }),
             onQtyChange: v => setEditing(e => e && { ...e, qty: v }),
             onVisibleChange: v => setEditing(e => e && { ...e, visible: v }),
-            onSave: saveEdit,
+            onSave: saveEdit, saving, error: saveError,
           }}
         />
       )}
       <RivensSection
+        visible={visible}
         rivenOrders={rivenOrders}
         renderAudit={renderAudit}
         onEditOrder={startEdit}
         onDeleteOrder={deleteOrder}
         onToggleOrderVisible={toggleOrderVisible}
-        onBulkOrdersVisible={bulkRivenOrdersVisible}
+        onBulkOrdersVisible={vis => setOrdersVisible(rivenOrders.map(row => row.order), vis)}
       />
     </div>
   );
-}
+});
 
 // ── Messages panel ────────────────────────────────────────────────────────────
 
@@ -789,7 +846,8 @@ function QuickPhraseBar({ player, picked, onUnpick }: {
   onUnpick: () => void;
 }) {
   const [phrases, setPhrases]   = useState(loadQuickPhrases);
-  const [copied, setCopied]     = useState<string | null>(null);
+  const [copied, showCopied]    = useFlash<string>(1500);
+  const [failed, showFailed]    = useFlash<string>(1500);
   const [adding, setAdding]     = useState(false);
   const [label, setLabel]       = useState("");
   const [template, setTemplate] = useState("");
@@ -803,10 +861,7 @@ function QuickPhraseBar({ player, picked, onUnpick }: {
   };
 
   const copy = (id: string, text: string) => {
-    navigator.clipboard.writeText(text).then(() => {
-      setCopied(id);
-      setTimeout(() => setCopied(current => (current === id ? null : current)), 1500);
-    }).catch(() => {});
+    navigator.clipboard.writeText(text).then(() => showCopied(id), () => showFailed(id));
   };
 
   const canAdd = label.trim() !== "" && template.trim() !== "";
@@ -833,7 +888,7 @@ function QuickPhraseBar({ player, picked, onUnpick }: {
           return (
             <span key={p.id} className="flex items-center">
               <button className={`${WFM_SM_INVITE} disabled:opacity-50`} disabled={!text} title={text} onClick={() => copy(p.id, text)}>
-                {copied === p.id ? "✓ Kopyalandı" : p.label}
+                {copied === p.id ? "✓ Kopyalandı" : failed === p.id ? "Kopyalanamadı" : p.label}
               </button>
               <button className={WFM_LOGOUT} onClick={() => save(phrases.filter(other => other.id !== p.id))}
                 title="Şablonu sil" aria-label={`${p.label} şablonunu sil`}>×</button>
@@ -859,48 +914,56 @@ function QuickPhraseBar({ player, picked, onUnpick }: {
   );
 }
 
-function MessagesPanel() {
-  const [whispers, setWhispers] = useState<WfmWhisper[]>([]);
-  const [copied, setCopied]     = useState<string | null>(null);
+/** A message with an id of its own: the list loses entries at both ends. */
+type ListedWhisper = WfmWhisper & { id: number };
+
+const MessagesPanel = memo(function MessagesPanel({ visible }: { visible: boolean }) {
+  const [whispers, setWhispers] = useState<ListedWhisper[]>([]);
+  /** The message whose text was just copied, or could not be. */
+  const [copied, showCopied]    = useFlash<string>(2000);
+  const [failed, showFailed]    = useFlash<string>(2000);
   const [pickedPlayer, setPickedPlayer] = useState<string | null>(null);
   const bottomRef               = useRef<HTMLDivElement>(null);
+  const lastId                  = useRef(0);
+  const scrolledTo              = useRef(0);
 
   useEffect(() => {
     const unlisten = listen<WfmWhisper>(TAURI_EVENTS.WFM_WHISPER, e => {
-      setWhispers(prev => appendWhisper(prev, e.payload));
+      const id = ++lastId.current;
+      setWhispers(prev => appendWhisper(prev, { ...e.payload, id }));
     });
     return () => { unlisten.then(fn => fn()); };
   }, []);
 
+  // Only a message not shown before moves the list; dismissing one must not. What
+  // arrived out of sight is scrolled to on return: a hidden list cannot scroll.
+  const newest = whispers[whispers.length - 1]?.id ?? 0;
   useEffect(() => {
+    if (!visible || newest <= scrolledTo.current) return;
+    scrolledTo.current = newest;
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [whispers]);
+  }, [newest, visible]);
 
-  const copyInvite = (from: string) => {
+  const copyInvite = ({ id, from }: ListedWhisper) => {
     const msg = `/w ${from} Hi! I'm online, come to my orbiter.`;
-    navigator.clipboard.writeText(msg).then(() => {
-      setCopied(from);
-      setTimeout(() => setCopied(null), 2000);
-    });
+    navigator.clipboard.writeText(msg).then(() => showCopied(String(id)), () => showFailed(String(id)));
+  };
+
+  /** The messages of a finished trade go once the thanks are on the clipboard. */
+  const copyAndClear = ({ id, from }: ListedWhisper, msg: string) => {
+    navigator.clipboard.writeText(msg).then(
+      () => setWhispers(prev => prev.filter(w => w.from !== from)),
+      () => showFailed(String(id)),
+    );
   };
 
   // Local player sold `item` to `from` (local player sent a "want to sell" whisper).
-  const copySold = (from: string, item?: string) => {
-    const msg = item
-      ? `/w ${from} ${item} sold! Thank you.`
-      : `/w ${from} Sold! Thank you.`;
-    navigator.clipboard.writeText(msg);
-    setWhispers(prev => prev.filter(w => w.from !== from));
-  };
+  const copySold = (w: ListedWhisper) =>
+    copyAndClear(w, w.item ? `/w ${w.from} ${w.item} sold! Thank you.` : `/w ${w.from} Sold! Thank you.`);
 
   // Local player bought `item` from `from` (local player sent a "want to buy" whisper).
-  const copyBought = (from: string, item?: string) => {
-    const msg = item
-      ? `/w ${from} Got it, thanks!`
-      : `/w ${from} Thank you!`;
-    navigator.clipboard.writeText(msg);
-    setWhispers(prev => prev.filter(w => w.from !== from));
-  };
+  const copyBought = (w: ListedWhisper) =>
+    copyAndClear(w, w.item ? `/w ${w.from} Got it, thanks!` : `/w ${w.from} Thank you!`);
 
   // A choice holds while that player's messages are on screen.
   const picked = pickedPlayer !== null && whispers.some(w => w.from === pickedPlayer);
@@ -920,8 +983,8 @@ function MessagesPanel() {
       ) : (
         <>
           <button className={WFM_CLEAR} onClick={() => setWhispers([])}>Tümünü temizle</button>
-          {whispers.map((w, i) => (
-            <div key={i} className={WFM_WHISPER}>
+          {whispers.map(w => (
+            <div key={w.id} className={WFM_WHISPER}>
               <div className={WFM_W_HEADER}>
                 <button className={`${WFM_W_FROM} cursor-pointer border-0 bg-transparent p-0 hover:text-orokin-bright`}
                   onClick={() => setPickedPlayer(w.from)} title="Hızlı mesajları bu oyuncuya hazırla">{w.from}</button>
@@ -937,19 +1000,19 @@ function MessagesPanel() {
                 </div>
               )}
                 <div className={WFM_W_ACTIONS}>
-                  <button className={WFM_SM_INVITE} onClick={() => copyInvite(w.from)}>
-                    {copied === w.from ? "✓ Kopyalandı!" : "📋 Daveti kopyala"}
+                  <button className={WFM_SM_INVITE} onClick={() => copyInvite(w)}>
+                    {copied === String(w.id) ? "✓ Kopyalandı!" : failed === String(w.id) ? "Kopyalanamadı" : "📋 Daveti kopyala"}
                   </button>
                   {w.direction === "sell" ? (
-                    <button className={WFM_SM_SAVE} onClick={() => copySold(w.from, w.item)}>
+                    <button className={WFM_SM_SAVE} onClick={() => copySold(w)}>
                       ✓ Satıldı
                     </button>
                   ) : (
-                    <button className={WFM_SM_SAVE} onClick={() => copyBought(w.from, w.item)}>
+                    <button className={WFM_SM_SAVE} onClick={() => copyBought(w)}>
                       ✓ Alındı
                     </button>
                   )}
-                  <button className={WFM_SM_OFF} onClick={() => setWhispers(prev => prev.filter((_, j) => j !== i))}>
+                  <button className={WFM_SM_OFF} onClick={() => setWhispers(prev => prev.filter(other => other.id !== w.id))}>
                     Yoksay
                   </button>
                 </div>
@@ -961,11 +1024,11 @@ function MessagesPanel() {
     </div>
     </>
   );
-}
+});
 
 // ── Main export ───────────────────────────────────────────────────────────────
 
-function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKey, autoStatus, windowHidden, visible }: Props) {
+function WfmTrading({ wfmItems, onUnreadChange, onLoginChange, refreshKey, autoStatus, windowHidden, visible }: Props) {
   const [tab, setTab]           = useState<"listings" | "messages">("listings");
   const [username, setUsername]         = useState<string | null>(null);
   const [checking, setChecking]         = useState(true);
@@ -983,19 +1046,21 @@ function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKe
   const autoStatusRef = useRef(autoStatus);
   useEffect(() => { autoStatusRef.current = autoStatus; }, [autoStatus]);
 
+  /** Goes up when the user picks a status or logs out: an older answer is worth nothing then. */
+  const statusEpoch = useRef(0);
+
   const syncStatus = () => {
+    const epoch = statusEpoch.current;
     invoke<string>("wfm_fetch_status")
       .then(async (s) => {
+        if (epoch !== statusEpoch.current) return;
         if (s !== "online" && s !== "ingame" && s !== "invisible" && s !== "offline") return;
         if (s === "offline" && !autoStatusRef.current && targetStatusRef.current && !reconnectingRef.current) {
           // WFM dropped our status — silently reapply the last known target
           reconnectingRef.current = true;
-          try {
-            await invoke(TAURI_COMMANDS.WFM_SET_STATUS, { status: targetStatusRef.current });
-            setWfmStatus(targetStatusRef.current);
-          } catch {
-            setWfmStatus("offline");
-          }
+          const target = targetStatusRef.current;
+          const restored = await invoke(TAURI_COMMANDS.WFM_SET_STATUS, { status: target }).then(() => true, () => false);
+          if (epoch === statusEpoch.current) setWfmStatus(restored ? target : "offline");
           reconnectingRef.current = false;
         } else {
           setWfmStatus(s);
@@ -1056,23 +1121,30 @@ function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKe
   // it only runs if the status is ours to restore; otherwise it would just redraw a dot.
   useActiveInterval(syncStatus, 2 * 60 * 1000, visible || (!windowHidden && !autoStatus), username !== null);
 
-  // Listen for whispers to increment badge
+  // Registered once and asked at every message: re-registering for each tab or page
+  // could miss the one that arrives in between.
+  const countsAsUnread = isUnread({ loggedIn: username !== null, visible, tab });
+  const countsAsUnreadRef = useRef(countsAsUnread);
+  countsAsUnreadRef.current = countsAsUnread;
   useEffect(() => {
     const unlisten = listen(TAURI_EVENTS.WFM_WHISPER, () => {
-      if (tab !== "messages") {
-        setUnread(n => n + 1);
-        onNewWhisper();
-      }
+      if (countsAsUnreadRef.current) setUnread(n => n + 1);
     });
     return () => { unlisten.then(fn => fn()); };
-  }, [tab, onNewWhisper]);
-
-  const itemIdMap = useMemo(() => new Map(wfmItems.map(i => [i.id, i.item_name])), [wfmItems]);
-
-  const switchToMessages = () => { setTab("messages"); setUnread(0); };
+  }, []);
+  // The list came on screen, or went with the logout.
+  useEffect(() => { if (!countsAsUnread) setUnread(0); }, [countsAsUnread]);
+  const hasUnread = unread > 0;
+  useEffect(() => onUnreadChange(hasUnread), [hasUnread, onUnreadChange]);
 
   const logout = () => {
     invoke("wfm_logout").catch(() => {});
+    statusEpoch.current++;
+    // The next account starts without the status this one wanted.
+    targetStatusRef.current = null;
+    setWfmStatus("offline");
+    setStatusOpen(false);
+    setStatusError("");
     setUsername(null);
     onLoginChange(null);
   };
@@ -1082,7 +1154,8 @@ function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKe
   }
 
   if (!username) {
-    return <LoginPanel onLogin={u => { setUsername(u); onLoginChange(u); }} />;
+    // The status is asked for at once: the first poll is two minutes away.
+    return <LoginPanel onLogin={u => { setUsername(u); onLoginChange(u); syncStatus(); }} />;
   }
 
   return (
@@ -1090,7 +1163,7 @@ function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKe
       <div className={WFM_HEADER}>
         <div className={WFM_TABS}>
           <button className={tab === "listings" ? WFM_TAB_ON : WFM_TAB} onClick={() => setTab("listings")}>İlanlar</button>
-          <button className={tab === "messages" ? WFM_TAB_ON : WFM_TAB} onClick={switchToMessages}>
+          <button className={tab === "messages" ? WFM_TAB_ON : WFM_TAB} onClick={() => setTab("messages")}>
             Mesajlar {unread > 0 && <span className={WFM_BADGE}>{unread}</span>}
           </button>
         </div>
@@ -1117,6 +1190,7 @@ function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKe
                     onClick={async () => {
                       setStatusOpen(false);
                       setStatusBusy(true); setStatusError("");
+                      statusEpoch.current++;
                       try {
                         await invoke(TAURI_COMMANDS.WFM_SET_STATUS, { status: s });
                         setWfmStatus(s);
@@ -1143,11 +1217,11 @@ function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKe
       )}
 
       <div className={tab === "listings" ? "contents" : "hidden"}>
-        <ListingsPanel itemIdMap={itemIdMap} wfmItems={wfmItems} imageMap={imageMap} refreshKey={refreshKey} />
+        <ListingsPanel wfmItems={wfmItems} refreshKey={refreshKey} visible={visible && tab === "listings"} />
       </div>
       {/* Stays mounted so whispers are collected while the other tab is open. */}
       <div className={tab === "messages" ? "contents" : "hidden"}>
-        <MessagesPanel />
+        <MessagesPanel visible={visible && tab === "messages"} />
       </div>
     </div>
   );

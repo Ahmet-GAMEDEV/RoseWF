@@ -8,8 +8,9 @@ import {
 } from "./configBackup";
 import { downloadText } from "./exportCsv";
 import { parseSlugs, STRATEGIES } from "./format";
+import { mergeDraft, type ConfigChange } from "./settingsDraft";
 import { BTN } from "./tableTools";
-import type { BuyConfig, MemoryInfo, MissionStatusMode, Offer, OfferAutoCopy, SellerConfig, Strategy, TradeReserve } from "./types";
+import type { BuyConfig, MemoryInfo, MissionStatusMode, Offer, OfferAutoCopy, QuietHours, SellerConfig, Strategy, TradeReserve } from "./types";
 
 type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes" | "risingMarginPct";
 type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart" | "autoCopyThankYou" | "minimizeToTray" | "soundAlerts" | "flashTaskbar" | "autoCloseBuyOrders";
@@ -54,6 +55,14 @@ const reserve = (key: "reserveTrades" | "minPrice", label: string, hint: string,
   set: (c, value) => ({ ...c, tradeReserve: { ...reserveOf(c), [key]: value } }),
 });
 
+const quietOf = (c: SellerConfig): QuietHours =>
+  c.quietHours ?? { enabled: false, startHour: 2, endHour: 9, muteSounds: true, goInvisible: true };
+const quiet = (key: "startHour" | "endHour", label: string, hint: string): NumberField => ({
+  key: `quiet-${key}`, label, hint, min: 0, max: 23,
+  get: c => quietOf(c)[key],
+  set: (c, value) => ({ ...c, quietHours: { ...quietOf(c), [key]: value } }),
+});
+
 const NUMBERS: NumberField[] = [
   ...BUY_NUMBERS,
   plain("maxListings", "En çok açık ilan", "Kalanlar sırada bekler, yer açıldıkça ilana girer.", 1, 100),
@@ -71,6 +80,15 @@ const NUMBERS: NumberField[] = [
     key: "dailyPlatGoal", label: "Günlük platin hedefi (p)", hint: "Bugünkü net kazanç (UTC); alımlar düşülür. 0: kapalı.", min: 0, max: 50000,
     get: c => c.dailyPlatGoal ?? 0,
     set: (c, value) => ({ ...c, dailyPlatGoal: value }),
+  },
+  quiet("startHour", "Başlangıç saati", "0–23, bu saat dahil."),
+  quiet("endHour", "Bitiş saati", "0–23, bu saatte sona erer."),
+  // Saved when the field is left, like every number: a 1 on the way to 10 would block buyers at once.
+  {
+    key: "lowballStrikes", label: "Otomatik lowball engelleme eşiği",
+    hint: "0 = yalnızca uyarı rozeti; örn. 3 = 3 düşük teklifte otomatik kara liste.", min: 0, max: 10,
+    get: c => c.autoBlockLowballStrikes ?? 0,
+    set: (c, value) => ({ ...c, autoBlockLowballStrikes: value }),
   },
 ];
 
@@ -146,8 +164,8 @@ function MemoryPanel({ onTrimUiMemory }: { onTrimUiMemory?: () => void }) {
   );
 }
 
-/** Resolves to whether the backend took the settings. */
-type SaveConfig = (c: SellerConfig) => Promise<boolean>;
+/** Applies the change to the newest settings; resolves to whether the backend took them. */
+type SaveConfig = (change: ConfigChange) => Promise<boolean>;
 
 function BackupPanel({ config, onSave }: { config: SellerConfig; onSave: SaveConfig }) {
   const input = useRef<HTMLInputElement>(null);
@@ -176,7 +194,7 @@ function BackupPanel({ config, onSave }: { config: SellerConfig; onSave: SaveCon
     try {
       const parsed = parseConfigImport(await file.text(), config);
       if (!parsed.ok) failed(`Geri yüklenemedi: ${parsed.error}`);
-      else if (await onSave(parsed.config)) setResult({ text: "Ayarlar yedekten geri yüklendi.", warnings: parsed.warnings, failed: false });
+      else if (await onSave(() => parsed.config)) setResult({ text: "Ayarlar yedekten geri yüklendi.", warnings: parsed.warnings, failed: false });
       else failed("Ayarlar kaydedilemedi, mevcut ayarların değişmedi.");
     } catch (err) {
       failed(`Dosya okunamadı: ${err}`);
@@ -212,14 +230,19 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
 }) {
   const [draft, setDraft] = useState(() => numbers(config));
   // Values the backend clamped, or changed elsewhere, show up here again.
-  useEffect(() => setDraft(numbers(config)), [JSON.stringify(numbers(config))]);
+  const shownNumbers = useRef(draft);
+  useEffect(() => {
+    const before = shownNumbers.current;
+    const saved = shownNumbers.current = numbers(config);
+    setDraft(now => mergeDraft(now, before, saved));
+  }, [config]);
 
   const [thankYou, setThankYou] = useState(config.thankYouMessage);
   useEffect(() => setThankYou(config.thankYouMessage), [config.thankYouMessage]);
   const commitThankYou = () => {
     const value = thankYou.trim();
     setThankYou(value);
-    if (value !== config.thankYouMessage) onSave({ ...config, thankYouMessage: value });
+    if (value !== config.thankYouMessage) onSave(c => ({ ...c, thankYouMessage: value }));
   };
 
   const savedTargets = config.autoBuy.targets.join(", ");
@@ -228,7 +251,7 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
   const commitTargets = () => {
     const slugs = parseSlugs(targets).slice(0, 20);
     setTargets(slugs.join(", "));
-    if (slugs.join(", ") !== savedTargets) onSave({ ...config, autoBuy: { ...config.autoBuy, targets: slugs } });
+    if (slugs.join(", ") !== savedTargets) onSave(c => ({ ...c, autoBuy: { ...c.autoBuy, targets: slugs } }));
   };
 
   const [testError, setTestError] = useState<string | null>(null);
@@ -242,10 +265,10 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
 
   const commit = ({ key, min, max, get, set }: NumberField) => {
     const n = Math.round(Number(draft[key]));
-    if (!draft[key].trim() || !Number.isFinite(n)) return setDraft(numbers(config));
-    const value = Math.min(max, Math.max(min, n));
-    setDraft({ ...draft, [key]: String(value) });
-    if (value !== get(config)) onSave(set(config, value));
+    const usable = draft[key].trim() !== "" && Number.isFinite(n);
+    const value = usable ? Math.min(max, Math.max(min, n)) : get(config);
+    setDraft(now => ({ ...now, [key]: String(value) }));
+    if (value !== get(config)) onSave(c => set(c, value));
   };
 
   const numberRow = (key: string) => {
@@ -254,7 +277,7 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
       <label key={field.key} className="flex items-center gap-4">
         <span className="flex-1"><span className="font-semibold">{field.label}</span><br /><span className="text-muted">{field.hint}</span></span>
         <input type="number" min={field.min} max={field.max} value={draft[field.key]}
-          onChange={e => setDraft({ ...draft, [field.key]: e.target.value })}
+          onChange={e => { const { value } = e.target; setDraft(now => ({ ...now, [field.key]: value })); }}
           onBlur={() => commit(field)}
           onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}
           className={`${INPUT} w-20 shrink-0 text-right tabular-nums`} />
@@ -267,7 +290,7 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
     return (
       <label key={key} className="flex cursor-pointer items-center gap-4">
         <span className="flex-1"><span className="font-semibold">{label}</span><br /><span className="text-muted">{hint}</span></span>
-        <input type="checkbox" checked={config[key]} onChange={e => onSave({ ...config, [key]: e.target.checked })} className="size-4 shrink-0 accent-orokin" />
+        <input type="checkbox" checked={config[key]} onChange={e => { const { checked } = e.target; onSave(c => ({ ...c, [key]: checked })); }} className="size-4 shrink-0 accent-orokin" />
       </label>
     );
   };
@@ -278,7 +301,7 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
     return (
       <label className="flex flex-col gap-1">
         <span><span className="font-semibold">{label}</span><br /><span className="text-muted">{hint}</span></span>
-        <select value={config[key]} onChange={e => onSave({ ...config, [key]: e.target.value as SellerConfig[K] })} className={INPUT}>
+        <select value={config[key]} onChange={e => { const { value } = e.target; onSave(c => ({ ...c, [key]: value as SellerConfig[K] })); }} className={INPUT}>
           {(Object.entries(options) as [SellerConfig[K], string][]).map(([value, text]) => (
             <option key={value} value={value}>{text}</option>
           ))}
@@ -300,7 +323,7 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
             <div className="flex flex-wrap gap-0.5 rounded-8 border border-border bg-background p-0.5" role="group" aria-label="Satış stratejisi">
               {(Object.keys(STRATEGIES) as Strategy[]).map(id => (
                 <button key={id} type="button" aria-pressed={config.strategy === id} title={STRATEGIES[id].hint}
-                  onClick={() => config.strategy !== id && onSave({ ...config, strategy: id })}
+                  onClick={() => config.strategy !== id && onSave(c => ({ ...c, strategy: id }))}
                   className={`flex-1 cursor-pointer rounded-6 px-2 py-1 font-bold transition-colors ${config.strategy === id
                     ? "bg-orokin text-background" : "text-muted hover:bg-white/6"}`}>
                   {STRATEGIES[id].label}
@@ -316,7 +339,7 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
             <span className="flex-1"><span className="font-semibold">Kârlı eşyalara alım emri (WTB) aç</span><br />
               <span className="text-muted">Canlı modda herkesin göreceği alım emirleri açar; Deneme modunda yalnızca planı gösterir. Kapatınca, canlı moddaki ilk kararda botun alım emirleri kaldırılır.</span></span>
             <input type="checkbox" checked={config.autoBuy.enabled} className="size-4 shrink-0 accent-orokin"
-              onChange={e => onSave({ ...config, autoBuy: { ...config.autoBuy, enabled: e.target.checked } })} />
+              onChange={e => { const { checked } = e.target; onSave(c => ({ ...c, autoBuy: { ...c.autoBuy, enabled: checked } })); }} />
           </label>
           {BUY_NUMBERS.map(f => numberRow(f.key))}
           <label className="flex flex-col gap-1">
@@ -356,10 +379,9 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
         </Group>
         <Group title="Sessiz Saatler & Lowball Kalkanı">
           {(() => {
-            const q = config.quietHours ?? { enabled: false, startHour: 2, endHour: 9, muteSounds: true, goInvisible: true };
-            const setQuiet = (part: Partial<typeof q>) => onSave({ ...config, quietHours: { ...q, ...part } });
+            const q = quietOf(config);
+            const setQuiet = (part: Partial<QuietHours>) => onSave(c => ({ ...c, quietHours: { ...quietOf(c), ...part } }));
             const blocked = config.blockedBuyers ?? [];
-            const strikes = config.autoBlockLowballStrikes ?? 0;
             return (
               <>
                 <label className="flex cursor-pointer items-center gap-4">
@@ -367,21 +389,7 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
                     <span className="text-muted">Belirtilen saatlerde sesleri susturur ve/veya WFM'de görünmez olur (yerel saat).</span></span>
                   <input type="checkbox" checked={q.enabled} onChange={e => setQuiet({ enabled: e.target.checked })} className="size-4 shrink-0 accent-orokin" />
                 </label>
-                <div className="flex items-center gap-2">
-                  <label className="flex flex-1 items-center justify-between gap-2">
-                    <span className="font-semibold">Başlangıç</span>
-                    <input type="number" min={0} max={23} value={q.startHour}
-                      onChange={e => setQuiet({ startHour: Math.max(0, Math.min(23, Math.round(Number(e.target.value) || 0))) })}
-                      className={`${INPUT} w-16 text-right tabular-nums`} />
-                  </label>
-                  <span className="text-muted">–</span>
-                  <label className="flex flex-1 items-center justify-between gap-2">
-                    <span className="font-semibold">Bitiş</span>
-                    <input type="number" min={0} max={23} value={q.endHour}
-                      onChange={e => setQuiet({ endHour: Math.max(0, Math.min(23, Math.round(Number(e.target.value) || 0))) })}
-                      className={`${INPUT} w-16 text-right tabular-nums`} />
-                  </label>
-                </div>
+                {["quiet-startHour", "quiet-endHour"].map(numberRow)}
                 <label className="flex cursor-pointer items-center gap-4">
                   <span className="flex-1"><span className="font-semibold">Sessiz saatlerde sesleri sustur</span></span>
                   <input type="checkbox" checked={q.muteSounds} onChange={e => setQuiet({ muteSounds: e.target.checked })} className="size-4 shrink-0 accent-orokin" />
@@ -390,13 +398,7 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
                   <span className="flex-1"><span className="font-semibold">Sessiz saatlerde WFM görünmez ol</span></span>
                   <input type="checkbox" checked={q.goInvisible} onChange={e => setQuiet({ goInvisible: e.target.checked })} className="size-4 shrink-0 accent-orokin" />
                 </label>
-                <label className="flex items-center gap-4 border-t border-border/50 pt-2">
-                  <span className="flex-1"><span className="font-semibold">Otomatik lowball engelleme eşiği</span><br />
-                    <span className="text-muted">0 = yalnızca uyarı rozeti; örn. 3 = 3 düşük teklifte otomatik kara liste.</span></span>
-                  <input type="number" min={0} max={10} value={strikes}
-                    onChange={e => onSave({ ...config, autoBlockLowballStrikes: Math.max(0, Math.min(10, Math.round(Number(e.target.value) || 0))) })}
-                    className={`${INPUT} w-16 shrink-0 text-right tabular-nums`} />
-                </label>
+                <div className="border-t border-border/50 pt-2">{numberRow("lowballStrikes")}</div>
                 <div className="flex flex-col gap-1">
                   <span className="font-semibold">Engelli alıcılar ({blocked.length})</span>
                   {blocked.length === 0 ? (
@@ -408,7 +410,7 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
                           <span>{name}</span>
                           <button type="button" className="cursor-pointer text-muted hover:text-danger"
                             title={`${name} engelini kaldır`}
-                            onClick={() => onSave({ ...config, blockedBuyers: blocked.filter(b => b !== name) })}>
+                            onClick={() => onSave(c => ({ ...c, blockedBuyers: (c.blockedBuyers ?? []).filter(b => b !== name) }))}>
                             ×
                           </button>
                         </li>
@@ -425,7 +427,7 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
             <span className="flex-1"><span className="font-semibold">Son takas haklarını pahalı eşyalara sakla</span><br />
               <span className="text-muted">Takas hakkın azalınca ucuz ilanlar kapatılır, hak yenilenince (UTC gece yarısı) yeniden açılır.</span></span>
             <input type="checkbox" checked={reserveOf(config).enabled} className="size-4 shrink-0 accent-orokin"
-              onChange={e => onSave({ ...config, tradeReserve: { ...reserveOf(config), enabled: e.target.checked } })} />
+              onChange={e => { const { checked } = e.target; onSave(c => ({ ...c, tradeReserve: { ...reserveOf(c), enabled: checked } })); }} />
           </label>
           {config.dailyTrades === 0 && (
             <span className="text-warning">Devreye girmesi için yukarıda Günlük takas sınırı (&gt;0) belirleyin.</span>
@@ -435,7 +437,7 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
             <span className="flex-1"><span className="font-semibold">Hedefe ulaşınca WFM'de görünmez ol</span><br />
               <span className="text-muted">Canlı modda, çevrimiçi durumunu yönetme açıkken geçerli.</span></span>
             <input type="checkbox" checked={config.invisibleAtDailyGoal ?? false} className="size-4 shrink-0 accent-orokin"
-              onChange={e => onSave({ ...config, invisibleAtDailyGoal: e.target.checked })} />
+              onChange={e => { const { checked } = e.target; onSave(c => ({ ...c, invisibleAtDailyGoal: checked })); }} />
           </label>
         </Group>
         <Group title="Ayarları Yedekle / Geri Yükle">

@@ -5,11 +5,12 @@ import { ItemName, type InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
 import { useActiveInterval } from "../shared/useActiveInterval";
 import { useWindowActive } from "../shared/useWindowActive";
+import { formatCompact, formatPlat } from "./helpers";
 import {
-  DUCAT_BANDS, filterBaroItems, filterDucanator, filterSyndicateOffers, formatCompact, formatCountdown, formatPlat,
-  parseSyndicates, summarizeDucanator, summarizeSyndicateOffers, SYNDICATES,
+  DUCAT_BANDS, filterBaroItems, filterDucanator, filterSyndicateOffers, formatCountdown, parseSyndicates,
+  summarizeDucanator, summarizeSyndicateOffers, SYNDICATES,
   type DucanatorFilter, type DucanatorSort, type SyndicateFilter, type SyndicateSort,
-} from "./helpers";
+} from "./syndicateHelpers";
 import { LAZY, Search, Select } from "./templates";
 import type {
   BaroItemRow, BaroReport, BaroVerdict, DucanatorRow, LiquidityTier, MarketIntelReport, SyndicateKind, SyndicateOfferRow,

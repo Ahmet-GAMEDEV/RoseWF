@@ -49,6 +49,18 @@ export function chartPoints(stats: WfmStatPoint[], days: number, rank: number | 
   return { points: points.filter(p => newest - Date.parse(p.date) < days * 86_400_000), rank: shown };
 }
 
+/** What `rank` sold for on the last two days, by volume; null without statistics of that very rank. */
+export function recentMedian(stats: WfmStatPoint[], rank: number): number | null {
+  const { points, rank: shown } = chartPoints(stats, 2, rank);
+  if (points.length === 0 || (shown != null && shown !== rank)) return null;
+  const volume = points.reduce((sum, p) => sum + p.volume, 0);
+  return points.reduce((sum, p) => sum + p.price * p.volume, 0) / volume;
+}
+
+/** warframe.market takes whole numbers from 1 up only. */
+export const isListable = (platinum: number, quantity: number): boolean =>
+  [platinum, quantity].every(n => Number.isInteger(n) && n >= 1);
+
 /** The message to the owner of an order. Stays English: the other player reads it. */
 export function orderWhisper(o: WfmPublicOrder, type: "sell" | "buy", itemName: string): string {
   const action = type === "sell" ? "buy" : "sell";

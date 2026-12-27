@@ -3,10 +3,8 @@ import { memo, useCallback, useMemo, useState } from "react";
 import { Empty, Kpi, Panel } from "../seller/cards";
 import type { InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
-import {
-  filterRelicAdvisor, formatChance, formatCompact, formatPlat, RELIC_TIERS, summarizeOwnedRelics,
-  type RelicFilter, type RelicSort,
-} from "./helpers";
+import { formatChance, formatCompact, formatPlat, stillOffered } from "./helpers";
+import { filterRelicAdvisor, RELIC_TIERS, summarizeOwnedRelics, type RelicFilter, type RelicSort } from "./relicHelpers";
 import { LAZY, Search, Select } from "./templates";
 import type { MarketIntelReport, RelicAdvisorRow, RelicVerdict } from "./types";
 
@@ -135,9 +133,10 @@ export function RelicAdvisor({ report, onInspect }: { report: MarketIntelReport;
   const [open, setOpen] = useState<string | null>(null);
   const onlyOwned = summary.total > 0 && mode !== "all";
 
-  const shown = useMemo(() => filterRelicAdvisor(rows, { ...filter, onlyOwned }), [rows, filter, onlyOwned]);
   const tiers = useMemo(() => RELIC_TIERS.filter(t => rows.some(r => r.tier === t))
     .concat([...new Set(rows.map(r => r.tier))].filter(t => !RELIC_TIERS.includes(t))), [rows]);
+  const tier = stillOffered(filter.tier, tiers, "");
+  const shown = useMemo(() => filterRelicAdvisor(rows, { ...filter, tier, onlyOwned }), [rows, filter, tier, onlyOwned]);
   const toggle = useCallback((name: string) => setOpen(current => (current === name ? null : name)), []);
   /** A new filter starts from the first page again. */
   const change = (part: Partial<typeof filter>) => { setFilter({ ...filter, ...part }); setLimit(PAGE); };
@@ -169,7 +168,7 @@ export function RelicAdvisor({ report, onInspect }: { report: MarketIntelReport;
             );
           })}
         </div>
-        <Select value={filter.tier} onChange={tier => change({ tier })} label="Era"
+        <Select value={tier} onChange={next => change({ tier: next })} label="Era"
           options={[["", "Tüm Era'lar"], ...tiers.map((t): [string, string] => [t, t])]} />
         <Select value={filter.vaulted} onChange={vaulted => change({ vaulted })} label="Durum"
           options={[["all", "Tüm durumlar"], ["vaulted", "Vaulted"], ["open", "Açık"]]} />

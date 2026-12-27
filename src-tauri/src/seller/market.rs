@@ -133,7 +133,7 @@ impl LiveMarket {
 
     /// Forget the order books, so the next cycle sees fresh competition.
     pub fn forget_books(&mut self) {
-        self.books.clear();
+        self.books = HashMap::new();
     }
 
     /// Cache a book, dropping expired ones and, if still full, the oldest.
@@ -622,6 +622,7 @@ mod tests {
         market.cache_book(&listing_key("flow", None, None), cached.clone());
         assert_eq!(market.book(&item, None, None), Ok(cached));
         market.forget_books();
+        assert_eq!(market.books.capacity(), 0, "the table is given back too");
         assert!(market.book(&item, None, None).is_err());
     }
 

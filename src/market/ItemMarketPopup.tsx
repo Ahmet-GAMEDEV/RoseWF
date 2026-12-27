@@ -6,7 +6,7 @@ import type { WfmItemInfo, WfmItemOrders, WfmPublicOrder, WfmStatPoint } from ".
 import type { WfmCreateOrderArgs } from "../types/tauri";
 import { invokeWfm } from "../lib/wfm";
 import PriceVolumeChart from "../shared/PriceVolumeChart";
-import { bestIngame, chartPoints, orderWhisper, pickSubtype, statsFor, unitPrice } from "./popupLogic";
+import { bestIngame, chartPoints, isListable, orderWhisper, pickSubtype, recentMedian, statsFor, unitPrice } from "./popupLogic";
 import WatchForm from "./WatchForm";
 
 // ── Tailwind class constants (formerly ItemMarketPopup.css) ───────────────────
@@ -113,6 +113,9 @@ interface EditMode {
   onQtyChange: (v: number) => void;
   onVisibleChange: (v: boolean) => void;
   onSave: () => void;
+  saving: boolean;
+  /** Why the last save failed, if it did. */
+  error: string;
 }
 
 interface Props {
@@ -305,7 +308,7 @@ function CreateOrderForm({ urlName, itemInfo, onItemInfo, prefill, modRank, modM
           <>
             <label className={IMP_CREATE_LABEL}>Seviye</label>
             <input type="number" value={modRank} min={0} max={modMaxRank}
-              onChange={e => onModRankChange(Math.max(0, Math.min(modMaxRank, +e.target.value)))}
+              onChange={e => onModRankChange(Math.max(0, Math.min(modMaxRank, Math.round(+e.target.value))))}
               className={IMP_NUM_INPUT_SM} title={`Mod seviyesi (0–${modMaxRank})`} />
           </>
         )}
@@ -313,7 +316,9 @@ function CreateOrderForm({ urlName, itemInfo, onItemInfo, prefill, modRank, modM
           <button className={visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setVisible(true)} title="İlan warframe.market'te görünür">Görünür</button>
           <button className={!visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setVisible(false)} title="İlan kaydedilir ama diğer oyunculardan gizlenir">Gizli</button>
         </div>
-        <button className={IMP_POST_BTN} onClick={submit} disabled={loading || !price}>
+        <button className={IMP_POST_BTN} onClick={submit}
+          // Once posted, the form stays for a moment: a second click there would list the item twice.
+          disabled={loading || success || !isListable(price, qty)}>
           {loading ? "…" : "Yayınla"}
         </button>
       </div>
@@ -395,7 +400,7 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
   const lowestSell  = orders?.sell[0] && unitPrice(orders.sell[0]);
   const highestBuy  = orders?.buy[0] && unitPrice(orders.buy[0]);
   const shownStats  = statsFor(stats, subtype);
-  const median48h   = shownStats.slice(-2)[0]?.median;
+  const median48h   = useMemo(() => recentMedian(statsFor(stats, subtype), modRank), [stats, subtype, modRank]);
 
   const openForm = (type: "sell" | "buy", price?: number) => {
     const fallback = type === "sell" ? (lowestSell ?? median48h ?? 0) : (highestBuy ?? median48h ?? 0);
@@ -455,7 +460,7 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
             <span className={IMP_RANK_LABEL}>Gösterilen seviye</span>
             <input
               type="number" value={modRankInput} min={0} max={modMaxRank}
-              onChange={e => handleModRankChange(Math.max(0, Math.min(modMaxRank, +e.target.value)))}
+              onChange={e => handleModRankChange(Math.max(0, Math.min(modMaxRank, Math.round(+e.target.value))))}
               className={IMP_NUM_INPUT_SM}
             />
             <span className={IMP_RANK_LABEL}>/ {modMaxRank}</span>
@@ -512,7 +517,7 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
 
         {/* ── Action bar ── */}
         {editMode ? (
-          <div className={IMP_ACTION_BAR + " " + IMP_EDIT_BAR}>
+          <div className={IMP_ACTION_BAR + " " + IMP_EDIT_BAR + " flex-wrap"}>
             <span className={IMP_EDIT_LABEL}>Fiyat</span>
             <input className={IMP_EDIT_INPUT} type="number" min={1} value={editMode.pt}
               onChange={e => editMode.onPtChange(+e.target.value)} />
@@ -524,8 +529,10 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
               <button className={editMode.visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => editMode.onVisibleChange(true)}>Görünür</button>
               <button className={!editMode.visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => editMode.onVisibleChange(false)}>Gizli</button>
             </div>
-            <button className={IMP_ACTION_SELL + " ml-auto"} onClick={editMode.onSave}>Kaydet</button>
+            <button className={IMP_ACTION_SELL + " ml-auto disabled:cursor-default disabled:opacity-50"} onClick={editMode.onSave}
+              disabled={editMode.saving || !isListable(editMode.pt, editMode.qty)}>{editMode.saving ? "Kaydediliyor…" : "Kaydet"}</button>
             <button className={IMP_ACTION_BUY} onClick={onClose}>Vazgeç</button>
+            {editMode.error && <div className={IMP_CREATE_ERROR + " basis-full"} role="alert">{editMode.error}</div>}
           </div>
         ) : isLoggedIn ? (
           <div className={IMP_ACTION_BAR + " " + IMP_EDIT_BAR}>

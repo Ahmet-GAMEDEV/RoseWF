@@ -1813,6 +1813,133 @@ fn midnight_utc_brings_the_seller_back_without_waiting_for_the_next_cycle() {
     assert!(wakes(Config { daily_plat_goal: 100, ..uncounted }, day(30)));
 }
 
+#[test]
+fn quiet_hours_change_the_status_on_the_hour() {
+    let rig = Rig::new("quiet-status", "old");
+    let mut worker = offline_worker();
+    // The status goes by the real clock: windows around it, wide enough for an
+    // hour that turns during the test.
+    let hour = Local::now().hour() as u8;
+    let window = |from: u8, to: u8, go_invisible| {
+        let quiet_hours = planner::QuietHours {
+            enabled: true, start_hour: (hour + from) % 24, end_hour: (hour + to) % 24, mute_sounds: true, go_invisible,
+        };
+        rig.engine.set_config(Config { quiet_hours, ..Config::default() });
+        rig.engine.lock().run_now = false;
+    };
+    let mut look = |mode, hour: u8| {
+        rig.engine.watch_quiet(&mut worker, mode, hour % 24);
+        statuses(&rig)
+    };
+    rig.engine.lock().game_running = true;
+
+    window(0, 3, true);
+    assert!(look(Mode::Live, hour + 23).is_empty(), "the first look only takes note");
+    assert_eq!(look(Mode::Live, hour), ["invisible"]);
+    assert_eq!(look(Mode::Live, hour).len(), 1, "once");
+    window(6, 9, true);
+    assert_eq!(look(Mode::Live, hour), ["invisible", "ingame"]);
+
+    // A trial touches no status, nor do quiet hours that only mute.
+    window(0, 3, true);
+    assert_eq!(look(Mode::Trial, hour).len(), 2);
+    window(0, 3, false);
+    assert_eq!(look(Mode::Live, hour).len(), 2);
+    assert!(!rig.engine.lock().run_now);
+
+    // What could not be sent is left to a cycle, which is retried.
+    rig.engine.wfm.clear_session();
+    window(0, 3, true);
+    assert_eq!(look(Mode::Live, hour).len(), 2);
+    assert!(rig.engine.lock().run_now);
+}
+
+#[test]
+fn the_last_trade_of_the_day_starts_a_cycle_that_takes_the_buy_orders_down() {
+    let rig = Rig::new("last-trade", "old");
+    rig.engine.set_config(Config { daily_trades: 2, auto_buy: buying(), ..Config::default() });
+    rig.engine.lock().run_now = false;
+    let mut worker = offline_worker();
+    let mut buy = || {
+        rig.engine.on_trade(&mut worker, trade("purchase", &[], 1, 0), Mode::Trial);
+        std::mem::take(&mut rig.engine.lock().run_now)
+    };
+    assert_eq!([buy(), buy(), buy()], [false, true, false]);
+}
+
+// ── Bookkeeping at the edges ─────────────────────────────────────────────────
+
+#[test]
+fn copies_the_user_closed_on_the_site_do_not_turn_a_sale_into_a_deletion() {
+    let rig = Rig::new("site-closed", "old");
+    rig.apply(vec![line("flow", Some(0), 10, 3)]).unwrap();
+    rig.site.lock().unwrap().orders[0]["quantity"] = json!(2);
+    rig.engine.close_sold(&[(listing_key("flow", Some(0), None), 2)], &rig.orders(), &HashMap::new()).unwrap();
+    assert!(rig.listed().is_empty() && rig.engine.snapshot().managed.is_empty());
+    rig.apply(vec![line("flow", Some(0), 10, 1)]).unwrap();
+    assert_eq!(rig.listed(), vec![row("flow", 10, 1)], "sold out, so it may be listed again");
+}
+
+#[test]
+fn one_listing_that_cannot_be_closed_does_not_keep_the_others_open() {
+    let rig = Rig::new("close-rest", "old");
+    rig.apply(vec![line("flow", Some(0), 10, 1), line("part", None, 20, 1)]).unwrap();
+    let orders = rig.orders();
+    // The first one is gone by the time it is closed.
+    rig.site.lock().unwrap().orders.remove(0);
+    let sold = [(listing_key("flow", Some(0), None), 1), (listing_key("part", None, None), 1)];
+    assert!(rig.engine.close_sold(&sold, &orders, &HashMap::new()).unwrap_err().contains("HTTP 404"));
+    assert!(rig.listed().is_empty());
+}
+
+#[test]
+fn a_full_blocklist_drops_its_oldest_entry_and_unblocking_clears_the_strikes() {
+    let rig = Rig::new("blocklist", "old");
+    sell_flow(&rig);
+    let blocked_buyers: Vec<String> = (0..200).map(|i| format!("p{i}")).collect();
+    rig.engine.set_config(Config { blocked_buyers, auto_block_lowball_strikes: 2, ..Config::default() });
+    let blocked = || rig.engine.snapshot().config.blocked_buyers;
+
+    rig.engine.block_buyer("Manual");
+    offer_from(&rig, "Cheap", 5);
+    offer_from(&rig, "Cheap", 5);
+    let list = blocked();
+    assert_eq!((list.len(), list[0].as_str()), (200, "p2"));
+    assert_eq!(list[198..], ["Manual", "Cheap"]);
+
+    rig.engine.unblock_buyer("cheap");
+    assert_eq!(offer_from(&rig, "Cheap", 5).lowball_strikes, 1);
+    assert!(!blocked().contains(&"Cheap".to_string()), "one low offer is not two");
+}
+
+#[test]
+fn an_absurd_offer_does_not_wrap_around_to_a_small_one() {
+    let rig = Rig::new("huge-offer", "old");
+    sell_flow(&rig);
+    rig.engine.on_whisper(ParsedWfmWhisper {
+        incoming: true,
+        from: "Bob".into(),
+        direction: "sell",
+        item: Some("flow".into()),
+        price: Some((1 << 32) + 20),
+    });
+    assert_eq!(rig.engine.snapshot().offers[0].price, u32::MAX);
+}
+
+#[test]
+fn stock_under_two_game_names_is_added_up() {
+    let flow = MarketItem {
+        id: "flow".into(), slug: "flow".into(), name: "flow".into(), game_ref: "/L/flow".into(), max_rank: Some(5),
+        ..Default::default()
+    };
+    let catalog = Catalog::from_items(vec![flow]);
+    let owned = |amount| source::OwnedItem { name: "flow".into(), amount, ..Default::default() };
+    let items = HashMap::from([("/L/flow".to_string(), owned(3)), ("/L/beginner/flow".to_string(), owned(2))]);
+    let inventory = Inventory { items, saved_at: now() };
+    let stock = stock_by_key(&inventory, &GameData::default(), &catalog, &Config::default());
+    assert_eq!(stock, HashMap::from([("flow|0|".to_string(), 5)]));
+}
+
 // ── The contract with the frontend ───────────────────────────────────────────
 
 /// The field names of an interface in `src/seller/types.ts`.

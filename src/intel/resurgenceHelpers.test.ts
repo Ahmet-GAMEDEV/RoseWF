@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  ADVERSARY_ELEMENTS, filterVarziaRelics, formatDaysLeft, KUVA_WEAPONS, lichWhisper, summarizeVarzia, TENET_WEAPONS,
+  ADVERSARY_ELEMENTS, filterVarziaRelics, formatDaysLeft, KUVA_WEAPONS, lichWhisper, summarizeVarzia, TENET_WEAPONS, varziaTime,
   type VarziaRelicRow, type VarziaSort,
 } from "./resurgenceHelpers.ts";
 
@@ -75,6 +75,21 @@ test("the time left is in days and hours, rounded down", () => {
   assert.equal(formatDaysLeft(0.01), "< 1 sa");
   for (let h = 1; h < 24; h++) assert.equal(formatDaysLeft(3 + h / 24), `3 gün ${h} sa`);
   for (const none of [null, 0, -2, NaN]) assert.equal(formatDaysLeft(none), "—");
+});
+
+test("the time left of the rotation follows the clock, not the report", () => {
+  const day = 86_400_000;
+  const end = Date.parse("2026-01-31T18:00:00Z");
+  // Made nine days before the end.
+  const report = { active: true, expiry: "2026-01-31T18:00:00Z", days_left: 9, ending_soon: false };
+  assert.deepEqual(varziaTime(report, end - 9 * day), { active: true, daysLeft: 9, endingSoon: false });
+  assert.deepEqual(varziaTime(report, end - 7 * day), { active: true, daysLeft: 7, endingSoon: true });
+  assert.deepEqual(varziaTime(report, end), { active: false, daysLeft: 0, endingSoon: false });
+  assert.equal(varziaTime(report, end + day).active, false);
+  assert.equal(varziaTime({ ...report, active: false }, end - day).active, false);
+  // Without a readable end the report is all there is.
+  for (const expiry of [null, "yakında"])
+    assert.deepEqual(varziaTime({ ...report, expiry }, end + day), { active: true, daysLeft: 9, endingSoon: false });
 });
 
 test("the element and weapon lists have no duplicates", () => {

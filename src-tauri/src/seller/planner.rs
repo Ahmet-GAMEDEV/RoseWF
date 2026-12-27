@@ -133,10 +133,16 @@ pub fn effective_min_price(config: &Config, trades_today: u32) -> (u32, bool) {
     (config.min_price, false)
 }
 
+/// No trade is left today. Never the case without a daily limit.
+pub fn out_of_trades(config: &Config, trades_today: u32) -> bool {
+    config.daily_trades > 0 && trades_today >= config.daily_trades
+}
+
 /// The buyer's settings after `trades_today` trades: switched off while the trade
-/// reserve is active, so that a cheap purchase does not use up what it keeps.
+/// reserve is active, so that a cheap purchase does not use up what it keeps, and
+/// once no trade is left, when whoever answers an order could not be served.
 pub fn effective_auto_buy(config: &Config, trades_today: u32) -> BuyConfig {
-    let paused = effective_min_price(config, trades_today).1;
+    let paused = effective_min_price(config, trades_today).1 || out_of_trades(config, trades_today);
     BuyConfig { enabled: config.auto_buy.enabled && !paused, ..config.auto_buy.clone() }
 }
 
@@ -259,6 +265,14 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Add `name` to the blocked players. A full list drops its oldest entry:
+    /// `sanitized` cuts the end off, which would be the one just added.
+    pub(super) fn block_buyer(&mut self, name: String) {
+        let extra = (self.blocked_buyers.len() + 1).saturating_sub(MAX_BLOCKED_BUYERS);
+        self.blocked_buyers.drain(..extra);
+        self.blocked_buyers.push(name);
+    }
+
     /// Bring values typed in the UI back into a range that is safe to run with.
     pub fn sanitized(mut self) -> Self {
         self.max_listings = self.max_listings.clamp(1, 100);
@@ -787,8 +801,19 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
     let (min_price, reserve_active) = effective_min_price(cfg, input.trades_today);
     let sets = prime_sets(input.inventory, input.game, input.catalog);
     let mut held = holdings(input.inventory, input.game, input.catalog, &sets, cfg);
-    for h in held.values_mut() {
-        h.free -= input.sold.get(&h.key).copied().unwrap_or(0);
+    if !input.sold.is_empty() {
+        // Several game items can be one market item, found by its name: a sold
+        // copy comes off one of them, not off each.
+        let mut left: HashMap<&str, i64> = input.sold.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+        let mut stock: Vec<(&String, &mut Holding)> = held.iter_mut().collect();
+        stock.sort_by(|a, b| a.0.cmp(b.0));
+        for (_, h) in stock {
+            if let Some(n) = left.get_mut(h.key.as_str()) {
+                let taken = (*n).min(h.free).max(0);
+                h.free -= taken;
+                *n -= taken;
+            }
+        }
     }
     let locked: HashSet<&str> = cfg.locked.iter().map(String::as_str).collect();
     let mut unknown = HashSet::new();
@@ -840,6 +865,14 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         if count < 1 {
             continue;
         }
+        let key = listing_key(&item.slug, None, None);
+        let open = input.listed.contains_key(&key);
+        // A part that could not be priced keeps its open listing this round, so
+        // its copies must not be promised to a new set as well.
+        let promised = |p: &String| held.get(p).is_some_and(|h| unknown.contains(&h.key) && input.listed.contains_key(&h.key));
+        if !open && set.parts.iter().any(|(p, _)| promised(p)) {
+            continue;
+        }
         let as_parts: f64 = set
             .parts
             .iter()
@@ -849,12 +882,14 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
             })
             .sum();
         match market.sales(item, None, None) {
-            Ok(Some(s)) if s.value >= 10.0 && s.value >= 0.85 * as_parts => {
+            // A set under the user's own minimum is never listed: its parts must
+            // not be reserved for it, or neither would be sold.
+            Ok(Some(s)) if s.value >= (f64::from(cfg.min_price) * 0.8).max(10.0) && s.value >= 0.85 * as_parts => {
                 for (p, n) in &set.parts {
                     *used.entry(p.as_str()).or_insert(0) += n * count;
                 }
                 candidates.push(Candidate {
-                    key: listing_key(&item.slug, None, None),
+                    key,
                     item,
                     kind: Kind::Set,
                     rank: None,
@@ -871,7 +906,13 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
             }
             Ok(_) => {}
             Err(e) => {
-                unknown.insert(listing_key(&item.slug, None, None));
+                // An open set listing stays as it is, and so do its parts.
+                if open {
+                    for (p, n) in &set.parts {
+                        *used.entry(p.as_str()).or_insert(0) += n * count;
+                    }
+                }
+                unknown.insert(key);
                 failures.push(e);
             }
         }
@@ -922,6 +963,11 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
             _ => sales.value >= f64::from(min_price) * 0.8,
         };
         if worth {
+            // The same market item under another game name: one listing for both.
+            if let Some(same) = candidates.iter_mut().find(|c| c.key == h.key) {
+                same.quantity += quantity;
+                continue;
+            }
             candidates.push(Candidate {
                 key: h.key.clone(),
                 item: h.item,
@@ -1080,6 +1126,8 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         if cfg.auto_buy.enabled {
             notes.push("Son takas koruması aktif: otomatik alım emirleri duraklatıldı.".into());
         }
+    } else if cfg.auto_buy.enabled && out_of_trades(cfg, input.trades_today) {
+        notes.push("Bugünkü takas hakkın doldu: otomatik alım emirleri yenilenene kadar duraklatıldı.".into());
     }
     if let Some(first) = failures.first() {
         notes.push(format!("{} eşyanın fiyatı alınamadı, bu turda onlara dokunulmadı. İlk hata: {first}", failures.len()));

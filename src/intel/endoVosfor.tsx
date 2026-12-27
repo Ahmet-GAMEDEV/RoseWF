@@ -4,10 +4,10 @@ import { Empty, Kpi, Panel } from "../seller/cards";
 import type { InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
 import {
-  calcPackEv, filterArcaneArbitrage, filterModFlips, formatChance, formatCompact, PACK_VOSFOR, sellsPackItem, summarizeArcanes,
-  summarizeModFlips, summarizeVosforRoi, type ArcaneFilter, type ArcaneSort, type ModFlipFilter, type ModFlipSort,
-  type PackEv,
-} from "./helpers";
+  calcPackEv, filterArcaneArbitrage, filterModFlips, PACK_VOSFOR, sellsPackItem, summarizeArcanes, summarizeModFlips,
+  summarizeVosforRoi, type ArcaneFilter, type ArcaneSort, type ModFlipFilter, type ModFlipSort, type PackEv,
+} from "./endoHelpers";
+import { formatChance, formatCompact, stillOffered } from "./helpers";
 import { LAZY, Search, Segments, Select } from "./templates";
 import type {
   ArcaneArbitrageRow, ArcanePackItem, ArcanePackRow, ArcaneVerdict, LiquidityTier, MarketIntelReport, ModFlipRow, ModRarity,
@@ -221,9 +221,10 @@ function Arcanes({ report, onInspect }: Props) {
   const rows = report.arcane_arbitrage;
   const [filter, setFilter] = useState<ArcaneFilter>({ query: "", verdict: "all", maxRank: "all", sortBy: "vosforPerPlat" });
   const [limit, setLimit] = useState(PAGE);
-  const shown = useMemo(() => filterArcaneArbitrage(rows, filter), [rows, filter]);
-  const { bestMerge, bestSellR0, cheapestVosfor } = useMemo(() => summarizeArcanes(rows), [rows]);
   const ranks = useMemo(() => [...new Set(rows.map(r => r.max_rank))].sort((a, b) => b - a), [rows]);
+  const maxRank = filter.maxRank === "all" ? "all" : stillOffered(filter.maxRank, ranks, "all" as const);
+  const shown = useMemo(() => filterArcaneArbitrage(rows, { ...filter, maxRank }), [rows, filter, maxRank]);
+  const { bestMerge, bestSellR0, cheapestVosfor } = useMemo(() => summarizeArcanes(rows), [rows]);
   const change = (part: Partial<ArcaneFilter>) => { setFilter({ ...filter, ...part }); setLimit(PAGE); };
 
   return (
@@ -245,7 +246,7 @@ function Arcanes({ report, onInspect }: Props) {
           ["all", "Tüm kararlar"], ["mergeSell", VERDICTS.mergeSell[0]], ["sellR0", VERDICTS.sellR0[0]],
           ["fair", VERDICTS.fair[0]], ["partial", VERDICTS.partial[0]],
         ]} />
-        <Select value={String(filter.maxRank)} label="Max rank"
+        <Select value={String(maxRank)} label="Max rank"
           onChange={rank => change({ maxRank: rank === "all" ? "all" : Number(rank) })}
           options={[["all", "Tüm ranklar"], ...ranks.map((r): [string, string] => [String(r), `Max R${r}`])]} />
         <Search value={filter.query} onChange={query => change({ query })} label="Arcane ara…" />

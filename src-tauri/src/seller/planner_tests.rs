@@ -907,6 +907,92 @@ fn the_reserve_pauses_the_automatic_buyer_and_says_so() {
 }
 
 #[test]
+fn the_buyer_pauses_when_no_trade_is_left() {
+    let mut w = World::new();
+    w.add("flip", &["mod"], 100.0, 100.0).max_rank = Some(5);
+    w.cfg = Config { daily_trades: 18, ..Config::default() };
+    w.cfg.auto_buy.enabled = true;
+    for reserve in [false, true] {
+        w.cfg.trade_reserve.enabled = reserve;
+        for (used, buys) in [(0, true), (18, false), (19, false)] {
+            w.trades_today = used;
+            assert_eq!(!bought(&mut w).is_empty(), buys, "{used} trades, reserve {reserve}");
+            let noted = w.plan().notes.iter().any(|n| n.starts_with("Bugünkü takas hakkın doldu"));
+            assert_eq!(noted, !buys, "{used} trades, reserve {reserve}");
+        }
+    }
+    // 0 is no limit.
+    w.cfg.daily_trades = 0;
+    assert_eq!(bought(&mut w), ["flip"]);
+}
+
+// ── One copy, one promise ────────────────────────────────────────────────────
+
+#[test]
+fn an_open_set_that_cannot_be_priced_keeps_its_parts() {
+    let mut w = World::new();
+    w.prime(50.0, (20.0, 20.0), 45);
+    w.game.mastered.insert("/L/foo".into());
+    w.own("Foo_Prime_A", 2, None);
+    w.own("Foo_Prime_B", 1, None);
+    w.market.offline.insert("Foo_Prime_Set".into());
+    w.listed.insert("Foo_Prime_Set||".into(), Listed::default());
+    let p = w.plan();
+    // The set listing stays open, so only the extra A is free.
+    assert!(p.unknown.contains("Foo_Prime_Set||"));
+    assert_eq!(sold(&p), vec![("Foo_Prime_A", 1)]);
+    assert!(p.ducats.is_empty());
+    // Without that listing nothing holds the parts.
+    w.listed.clear();
+    assert_eq!(sold(&w.plan()), vec![("Foo_Prime_A", 2), ("Foo_Prime_B", 1)]);
+}
+
+#[test]
+fn an_open_part_that_cannot_be_priced_is_not_promised_to_a_new_set() {
+    let mut w = World::new();
+    w.prime(50.0, (20.0, 20.0), 45);
+    w.game.mastered.insert("/L/foo".into());
+    w.own("Foo_Prime_A", 1, None);
+    w.own("Foo_Prime_B", 1, None);
+    w.market.offline.insert("Foo_Prime_A".into());
+    w.listed.insert("Foo_Prime_A||".into(), Listed::default());
+    assert_eq!(sold(&w.plan()), vec![("Foo_Prime_B", 1)]);
+    w.listed.clear();
+    assert_eq!(sold(&w.plan()), vec![("Foo_Prime_Set", 1)]);
+}
+
+#[test]
+fn a_set_under_the_minimum_price_does_not_swallow_its_parts() {
+    let mut w = World::new();
+    w.prime(36.0, (20.0, 20.0), 45);
+    w.game.mastered.insert("/L/foo".into());
+    w.own("Foo_Prime_A", 1, None);
+    w.own("Foo_Prime_B", 1, None);
+    assert_eq!(sold(&w.plan()), vec![("Foo_Prime_Set", 1)]);
+    w.cfg.min_price = 50;
+    let p = w.plan();
+    assert_eq!(sold(&p), vec![("Foo_Prime_A", 1), ("Foo_Prime_B", 1)]);
+    assert!(p.ducats.is_empty());
+}
+
+#[test]
+fn two_game_items_with_one_market_item_share_a_listing() {
+    let mut w = World::new();
+    w.add("plain", &["mod"], 10.0, 100.0).max_rank = Some(5);
+    w.own("plain", 3, Some(&[("0", 3)]));
+    // Another path with the same name.
+    let twin = w.inv.items["/L/plain"].clone();
+    w.inv.items.insert("/L/beginner/plain".into(), twin);
+    // One of each is kept.
+    assert_eq!(sold(&w.plan()), vec![("plain", 4)]);
+    // Two sold copies are two, not two of each.
+    w.sold.insert("plain|0|".into(), 2);
+    assert_eq!(sold(&w.plan()), vec![("plain", 2)]);
+    w.sold.insert("plain|0|".into(), 99);
+    assert!(w.plan().sell.is_empty());
+}
+
+#[test]
 fn an_empty_config_is_the_default_config() {
     let empty: Config = serde_json::from_str("{}").unwrap();
     assert_eq!(empty, Config::default());

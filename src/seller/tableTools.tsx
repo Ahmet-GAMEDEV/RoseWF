@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
+import { useFlash } from "../shared/useFlash";
 import { filterAndSort, type Columns, type Sort, type View } from "./tableLogic";
 
 export { PLAIN_VIEW, type Columns, type Sort, type View } from "./tableLogic";
@@ -55,14 +56,7 @@ export function Toolbar({ view, onChange, kinds, children }: {
 
 /** Puts `text` on the clipboard and says for a moment how that went. */
 export function CopyButton({ text, label, title, disabled }: { text: string; label: string; title?: string; disabled?: boolean }) {
-  const [result, setResult] = useState<"Kopyalandı" | "Kopyalanamadı" | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const show = (next: typeof result) => {
-    clearTimeout(timer.current);
-    setResult(next);
-    timer.current = setTimeout(() => setResult(null), 1500);
-  };
+  const [result, show] = useFlash<"Kopyalandı" | "Kopyalanamadı">(1500);
   return (
     <button className={BTN} title={title ?? text} disabled={disabled}
       onClick={() => navigator.clipboard.writeText(text).then(() => show("Kopyalandı"), () => show("Kopyalanamadı"))}>

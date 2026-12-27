@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bestIngame, chartPoints, orderWhisper, pickSubtype, statsFor, unitPrice } from "./popupLogic.ts";
+import { bestIngame, chartPoints, isListable, orderWhisper, pickSubtype, recentMedian, statsFor, unitPrice } from "./popupLogic.ts";
 import type { WfmPublicOrder } from "../types/market.ts";
 
 const order = (over: Partial<WfmPublicOrder> = {}): WfmPublicOrder => ({
@@ -59,6 +59,23 @@ test("a chart never mixes ranks, and merges what else shares a day", () => {
   assert.deepEqual(chart(null), [0, 10, 11]);
   assert.deepEqual(chartPoints([stat("01", 10, 1), stat("01", 20, 3)], 30, null).points,
     [{ date: "2026-12-01", price: 17.5, volume: 4 }]);
+});
+
+test("the recent median is that of the chosen rank alone", () => {
+  const ranked = [stat("01", 1, 9, 0), stat("02", 10, 3, 0), stat("02", 90, 1, 5), stat("03", 20, 1, 0), stat("03", 100, 1, 5)];
+  assert.equal(recentMedian(ranked, 0), 12.5);
+  assert.equal(recentMedian(ranked, 5), 95);
+  // A rank between the two has no statistics of its own.
+  assert.equal(recentMedian(ranked, 3), null);
+  assert.equal(recentMedian([stat("02", 10, 1), stat("03", 20, 1)], 0), 15);
+  assert.equal(recentMedian([], 0), null);
+});
+
+test("only whole prices and quantities from 1 up can be listed", () => {
+  assert.equal(isListable(1, 1), true);
+  for (const [price, qty] of [[0, 1], [-5, 1], [10, 0], [10, 1.5], [2.5, 1], [NaN, 1]]) {
+    assert.equal(isListable(price, qty), false, `${price} ×${qty}`);
+  }
 });
 
 test("whisper names the order's rank or subtype", () => {

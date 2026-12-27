@@ -98,10 +98,14 @@ pub fn find_warframe_pid() -> Option<u32> {
                 if Process32First(snapshot, &mut entry) != 0 {
                     loop {
                         let name_len = entry.szExeFile.iter().position(|&b| b == 0).unwrap_or(260);
-                        let name = String::from_utf8_lossy(&entry.szExeFile[..name_len]).to_lowercase();
-                        if is_game_process(&name) {
-                            found = Some(entry.th32ProcessID);
-                            break;
+                        let raw_name = &entry.szExeFile[..name_len];
+                        // Fast zero-alloc check: skip 99%+ of unrelated Windows processes.
+                        if raw_name.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"warframe")) {
+                            let name = String::from_utf8_lossy(raw_name).to_lowercase();
+                            if is_game_process(&name) {
+                                found = Some(entry.th32ProcessID);
+                                break;
+                            }
                         }
                         if Process32Next(snapshot, &mut entry) == 0 { break; }
                     }

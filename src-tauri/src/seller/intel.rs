@@ -3207,17 +3207,45 @@ fn merge(into: &mut Aggregates, day: Aggregates) {
 /// there were. A day's file never changes, so a stored one is not downloaded again.
 fn load_history(wfm: &Wfm, dir: &Path, base: &str, window_days: u32, today: NaiveDate) -> (Aggregates, DailyPrices, u32) {
     prune_history(dir, today);
+    // A damaged file fails only after part of it has been added up. It is deleted
+    // and the sums started afresh; one that cannot be deleted is passed over.
+    let mut damaged = Vec::new();
+    loop {
+        match sum_history(wfm, dir, base, window_days, today, &damaged) {
+            Ok(history) => return history,
+            Err(date) => {
+                if std::fs::remove_file(dir.join(history_file(date))).is_err() {
+                    damaged.push(date);
+                }
+            }
+        }
+    }
+}
+
+/// One pass of [`load_history`] that does not read the stored files of the days
+/// in `skip`. `Err` is a day whose file turned out to be damaged.
+fn sum_history(
+    wfm: &Wfm,
+    dir: &Path,
+    base: &str,
+    window_days: u32,
+    today: NaiveDate,
+    skip: &[NaiveDate],
+) -> Result<(Aggregates, DailyPrices, u32), NaiveDate> {
     let (mut total, mut daily, mut days, mut failures) = (Aggregates::new(), DailyPrices::new(), 0, 0);
     for offset in sample_offsets(window_days) {
         let date = today - chrono::Duration::days(offset);
         let file = history_file(date);
         let path = dir.join(&file);
-        if let Ok(fh) = std::fs::File::open(&path) {
+        let stored = if skip.contains(&date) { None } else { std::fs::File::open(&path).ok() };
+        if let Some(fh) = stored {
             // Cached files were validated before atomic_write: stream straight in with zero temp map.
-            if parse_day_into_reader(BufReader::new(fh), &mut total, Some((&mut daily, date))).is_ok() {
-                days += 1;
-                continue;
+            if let Err(e) = parse_day_into_reader(BufReader::new(fh), &mut total, Some((&mut daily, date))) {
+                tracing::warn!("{file} bozuk, yeniden indirilecek: {e}");
+                return Err(date);
             }
+            days += 1;
+            continue;
         }
         if failures >= MAX_FAILURES_IN_A_ROW {
             continue; // Stored days are still read.
@@ -3243,7 +3271,7 @@ fn load_history(wfm: &Wfm, dir: &Path, base: &str, window_days: u32, today: Naiv
     }
     // The days were read newest first.
     daily.values_mut().for_each(|list| list.reverse());
-    (total, daily, days)
+    Ok((total, daily, days))
 }
 
 /// Everything public: price history, drop tables and riven statistics.
@@ -3963,6 +3991,36 @@ pub(crate) mod tests {
         // The server is gone: the stored days still count.
         let (_, stored, days) = load_history(&wfm, &dir, &base, 7, today());
         assert_eq!((days, stored), (6, daily));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_stored_day_is_not_counted_twice_or_by_half() {
+        const DAY: &str = r#"{"X":[{"order_type":"closed","median":10,"volume":1}]}"#;
+        let dir = scratch("damaged");
+        // The second and the fifth day break off after a complete item.
+        let write_days = || {
+            for offset in 1..=7 {
+                let file = dir.join(history_file(today() - chrono::Duration::days(offset)));
+                let text = if offset == 2 || offset == 5 { &DAY[..DAY.len() - 1] } else { DAY };
+                std::fs::write(file, text).unwrap();
+            }
+        };
+        // Without a network those two days are missing as a whole.
+        write_days();
+        let down = "http://127.0.0.1:9";
+        let (total, daily, days) = load_history(&Wfm::for_test(down.into()), &dir, down, 7, today());
+        assert_eq!((days, total["X"].volume, daily["X"].len()), (5, 5.0, 5));
+
+        // With one they are downloaded, once, and every day counts once.
+        write_days();
+        let (base, server) = crate::wfm::tests::answer_in_order(vec![(200, DAY); 2]);
+        let (total, daily, days) = load_history(&Wfm::for_test(base.clone()), &dir, &base, 7, today());
+        assert_eq!((days, total["X"].volume, daily["X"].len()), (7, 7.0, 7));
+        assert!(daily["X"].windows(2).all(|d| d[0].date < d[1].date));
+        assert_eq!(server.join().unwrap().len(), 2);
+        let (_, stored, days) = load_history(&Wfm::for_test(down.into()), &dir, down, 7, today());
+        assert_eq!((days, stored), (7, daily));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

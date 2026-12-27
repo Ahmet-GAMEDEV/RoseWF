@@ -80,7 +80,8 @@ impl LogTail {
         }
         let pos = if restarted { 0 } else { self.pos };
         file.seek(SeekFrom::Start(pos)).ok()?;
-        let mut bytes = Vec::new();
+        let to_read = meta.len().saturating_sub(pos).min(READ_MAX as u64) as usize;
+        let mut bytes = Vec::with_capacity(to_read);
         (&mut file)
             .take(READ_MAX as u64)
             .read_to_end(&mut bytes)
@@ -94,7 +95,7 @@ impl LogTail {
         // Reading may include bytes appended after the metadata snapshot.
         self.pos = pos + bytes.len() as u64;
 
-        let text = self.decode(&bytes);
+        let text = self.decode(bytes);
         if text.is_empty() {
             return None;
         }
@@ -108,11 +109,20 @@ impl LogTail {
     /// character at all. The first waits for the rest of its character; the
     /// second is dropped, because a cursor that refuses to pass one bad byte
     /// stops delivering the file for as long as the byte is in it.
-    fn decode(&mut self, bytes: &[u8]) -> String {
-        let mut buf = std::mem::take(&mut self.partial_char);
-        buf.extend_from_slice(bytes);
+    fn decode(&mut self, bytes: Vec<u8>) -> String {
+        let buf = if self.partial_char.is_empty() {
+            // Fast path: valid UTF-8 with no trailing partial bytes needs zero copies.
+            match String::from_utf8(bytes) {
+                Ok(text) => return text,
+                Err(e) => e.into_bytes(),
+            }
+        } else {
+            let mut buf = std::mem::take(&mut self.partial_char);
+            buf.extend_from_slice(&bytes);
+            buf
+        };
 
-        let mut text = String::new();
+        let mut text = String::with_capacity(buf.len());
         let mut at = 0;
         loop {
             match std::str::from_utf8(&buf[at..]) {
@@ -157,7 +167,7 @@ mod log_tail_tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = Path::new("tmp").join(format!("frameforge-tail-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rosewf-tail-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir is always writable");
         let path = dir.join(name);
         let _ = std::fs::remove_file(&path);

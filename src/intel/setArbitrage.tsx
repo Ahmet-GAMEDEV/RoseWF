@@ -3,9 +3,8 @@ import { memo, useCallback, useMemo, useState } from "react";
 import { Empty, Kpi, Panel } from "../seller/cards";
 import type { InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
-import {
-  filterSetArbitrage, formatCompact, formatPlat, summarizeSetArbitrage, type SetArbitrageFilter, type SetArbitrageSort,
-} from "./helpers";
+import { formatCompact, formatPlat } from "./helpers";
+import { filterSetArbitrage, summarizeSetArbitrage, type SetArbitrageFilter, type SetArbitrageSort } from "./setHelpers";
 import { LAZY, Search, Select } from "./templates";
 import type { LiquidityTier, MarketIntelReport, SetArbitrageRow, SetVerdict } from "./types";
 

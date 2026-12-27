@@ -34,7 +34,8 @@ function Toast({ tone, title, onClose, children }: {
   return (
     <li className={`orokin-card pointer-events-auto flex flex-col gap-1.5 border ${tone} bg-surface/95 p-3 text-12 shadow-xl backdrop-blur`}
       onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
-      onFocus={() => setInUse(true)} onBlur={e => !e.currentTarget.contains(e.relatedTarget) && setInUse(false)}>
+      // Keyboard focus only: a clicked button keeps the focus too, and its card would never close.
+      onFocus={e => setInUse(e.target.matches(":focus-visible"))} onBlur={e => !e.currentTarget.contains(e.relatedTarget) && setInUse(false)}>
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1 text-13 font-bold break-words">{title}</div>
         <button className={BTN} onClick={onClose}>Kapat</button>

@@ -312,7 +312,7 @@ fn reconcile_leaves_the_users_listings_alone_and_respects_the_limits() {
         for i in 0..r.below(12) {
             let order = LiveOrder {
                 id: format!("o{i}"), key: key(r), name: String::new(), platinum: r.range(1, 40) as u32,
-                quantity: r.range(1, 5) as u32, visible: r.chance(90),
+                quantity: r.range(1, 5) as u32, visible: r.chance(90), per_trade: 1,
             };
             let ours = r.chance(60);
             if ours {
@@ -426,7 +426,7 @@ fn a_sale_closes_no_more_than_is_listed_or_offered() {
         let orders: Vec<LiveOrder> = (0..r.below(8))
             .map(|i| LiveOrder {
                 id: format!("o{i}"), key: any_key(r), name: String::new(), platinum: 1,
-                quantity: r.below(5) as u32, visible: true,
+                quantity: r.below(5) as u32, visible: true, per_trade: 1,
             })
             .collect();
         let offered: Vec<(String, i64)> = (0..r.below(8)).map(|_| (any_key(r), r.range(1, 9))).collect();

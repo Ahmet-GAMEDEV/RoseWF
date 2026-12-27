@@ -37,6 +37,10 @@ export function targetPriceForMode(item: OrderAuditItem, mode: RepriceMode): num
 /** Units sold together. An order's `platinum` pays for all of them; audit prices are per unit. */
 export const bundleSize = (order: { perTrade?: number | null }) => Math.max(1, order.perTrade ?? 1);
 
+/** What a bulk "show" or "hide" has to touch: each listing costs a request of a tight limit. */
+export const needVisibility = <T extends { visible: boolean }>(listings: readonly T[], visible: boolean): T[] =>
+  listings.filter(l => l.visible !== visible);
+
 /** The unit price the backend compares; `unit_platinum` in wfm.rs must agree. */
 export const unitPrice = (order: { platinum: number; perTrade?: number | null }) =>
   Math.max(1, Math.round(order.platinum / bundleSize(order)));

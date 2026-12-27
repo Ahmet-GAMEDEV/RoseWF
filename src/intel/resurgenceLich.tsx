@@ -1,15 +1,17 @@
 // The ninth template of the market guide: what Varzia's relics return per Aya,
 // and what a Kuva Lich or Tenet Sister weapon goes for right now.
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Empty, Kpi, Panel } from "../seller/cards";
 import { ItemName, type InspectedItem } from "../seller/lines";
 import { BTN, CopyButton } from "../seller/tableTools";
+import { useActiveInterval } from "../shared/useActiveInterval";
+import { useWindowActive } from "../shared/useWindowActive";
 import { formatCompact, formatPlat } from "./helpers";
 import {
   ADVERSARY_ELEMENTS, elementLabel, filterVarziaRelics, formatDaysLeft, KUVA_WEAPONS, lichWhisper, summarizeVarzia,
-  TENET_WEAPONS, type AdversaryElement, type AdversaryKind, type AdversarySearchResult, type VarziaFilter,
-  type VarziaRelicRow, type VarziaReport, type VarziaSetRow, type VarziaSort,
+  TENET_WEAPONS, varziaTime, type AdversaryElement, type AdversaryKind, type AdversarySearchResult, type VarziaFilter,
+  type VarziaRelicRow, type VarziaReport, type VarziaSetRow, type VarziaSort, type VarziaTime,
 } from "./resurgenceHelpers";
 import { LAZY, Search, Select } from "./templates";
 
@@ -32,7 +34,7 @@ const RELIC_COLUMNS = "grid grid-cols-[minmax(8rem,1.2fr)_4rem_repeat(4,minmax(5
 
 const inspectedRelic = (row: VarziaRelicRow): InspectedItem => ({ slug: row.slug, name: row.name, subtype: "intact" });
 
-function FeaturedSets({ sets, onInspect }: { sets: VarziaSetRow[]; onInspect: Inspect }) {
+function FeaturedSets({ sets, endingSoon, onInspect }: { sets: VarziaSetRow[]; endingSoon: boolean; onInspect: Inspect }) {
   return (
     <section className="mb-3" aria-label="Öne Çıkan Prime Setler">
       <h3 className="orokin-eyebrow mb-1">Öne Çıkan Prime Setler</h3>
@@ -41,7 +43,7 @@ function FeaturedSets({ sets, onInspect }: { sets: VarziaSetRow[]; onInspect: In
           <li key={set.slug} className="rounded-6 border border-border/60 bg-white/3 px-2.5 py-1.5 text-12">
             <div className="flex flex-wrap items-center gap-1.5">
               <ItemName item={{ slug: set.slug, name: set.name }} onInspect={onInspect} />
-              {set.ending_soon && <span className="orokin-badge text-orokin-bright" title="Rotasyon bitince tekrar Vault'a döner">⏳ Yakında bitiyor</span>}
+              {endingSoon && <span className="orokin-badge text-orokin-bright" title="Rotasyon bitince tekrar Vault'a döner">⏳ Yakında bitiyor</span>}
             </div>
             <div className="mt-0.5 text-11 text-muted tabular-nums">
               <b className="text-price-platinum">{formatPlat(set.median)}</b>
@@ -60,7 +62,7 @@ function FeaturedSets({ sets, onInspect }: { sets: VarziaSetRow[]; onInspect: In
   );
 }
 
-function RelicRow({ row, onInspect }: { row: VarziaRelicRow; onInspect: Inspect }) {
+const RelicRow = memo(function RelicRow({ row, onInspect }: { row: VarziaRelicRow; onInspect: Inspect }) {
   return (
     <div role="row" className={`${RELIC_COLUMNS} border-t border-border/40 py-1.5 hover:bg-white/5 ${LAZY}`}>
       <span role="cell"><ItemName item={inspectedRelic(row)} onInspect={onInspect} /></span>
@@ -83,17 +85,17 @@ function RelicRow({ row, onInspect }: { row: VarziaRelicRow; onInspect: Inspect 
       </span>
     </div>
   );
-}
+});
 
-function VarziaView({ varzia, onInspect }: { varzia: VarziaReport; onInspect: Inspect }) {
+function VarziaView({ varzia, time, onInspect }: { varzia: VarziaReport; time: VarziaTime; onInspect: Inspect }) {
   const rows = varzia.relics;
   const [filter, setFilter] = useState<VarziaFilter>({ query: "", sortBy: "radshareAya" });
   const shown = useMemo(() => filterVarziaRelics(rows, filter), [rows, filter]);
   const { bestRadshare, bestSealed, totalOwned } = useMemo(() => summarizeVarzia(rows), [rows]);
 
   return (
-    <Panel title="Prime Resurgence · Varzia" hint={`${shown.length} relic · kalan süre ${formatDaysLeft(varzia.days_left)}`}>
-      {varzia.ending_soon && (
+    <Panel title="Prime Resurgence · Varzia" hint={`${shown.length} relic · kalan süre ${formatDaysLeft(time.daysLeft)}`}>
+      {time.endingSoon && (
         <p role="status" className="mb-2 rounded-6 border border-orokin/50 bg-orokin/12 px-3 py-1.5 text-12 font-semibold text-orokin-bright">
           ⏳ Prime Resurgence yakında bitiyor — bu setler tekrar Vault'a dönmeden stok fırsatı!
         </p>
@@ -106,7 +108,7 @@ function VarziaView({ varzia, onInspect }: { varzia: VarziaReport; onInspect: In
         <Kpi label="Toplam Varzia Relic'i" value={formatCompact(rows.length)} tone="text-owned" note={`elinde toplam ×${totalOwned}`} />
       </div>
 
-      {varzia.featured_sets.length > 0 && <FeaturedSets sets={varzia.featured_sets} onInspect={onInspect} />}
+      {varzia.featured_sets.length > 0 && <FeaturedSets sets={varzia.featured_sets} endingSoon={time.endingSoon} onInspect={onInspect} />}
 
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <Search value={filter.query} onChange={query => setFilter({ ...filter, query })} label="Relic veya ödül ara…" />
@@ -291,8 +293,13 @@ function AdversaryView() {
 
 // ─── Template ─────────────────────────────────────────────────────────────────
 
-export function ResurgenceLich({ varzia, onInspect }: { varzia: VarziaReport | null; onInspect: Inspect }) {
+export function ResurgenceLich({ varzia, onInspect, visible = true }: {
+  varzia: VarziaReport | null; onInspect: Inspect; visible?: boolean;
+}) {
   const [view, setView] = useState<SubView>("varzia");
+  const [now, setNow] = useState(Date.now);
+  useActiveInterval(() => setNow(Date.now()), 60_000, useWindowActive() && visible);
+  const time = varzia && varziaTime(varzia, now);
   return (
     <div className="space-y-2">
       <div role="group" aria-label="Alt görünüm" className="flex flex-wrap gap-1">
@@ -303,11 +310,11 @@ export function ResurgenceLich({ varzia, onInspect }: { varzia: VarziaReport | n
           </button>
         ))}
       </div>
-      {view === "varzia" && (varzia?.active ? <VarziaView varzia={varzia} onInspect={onInspect} /> : (
+      {view === "varzia" && (varzia && time?.active ? <VarziaView varzia={varzia} time={time} onInspect={onInspect} /> : (
         <Panel title="Prime Resurgence · Varzia">
           <Empty>
-            {varzia
-              ? "Şu an aktif bir Prime Resurgence rotasyonu yok. Varzia yeni relicler getirdiğinde Plat/Aya karşılaştırması burada görünecek."
+            {varzia?.active ? "Prime Resurgence rotasyonu sona erdi; yeni rotasyon için Yenile'ye basın."
+              : varzia ? "Şu an aktif bir Prime Resurgence rotasyonu yok. Varzia yeni relicler getirdiğinde Plat/Aya karşılaştırması burada görünecek."
               : "Prime Resurgence bilgisi şu an alınamıyor; Yenile ile tekrar deneyebilirsin."}
           </Empty>
         </Panel>

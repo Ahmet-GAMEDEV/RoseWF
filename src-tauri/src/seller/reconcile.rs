@@ -22,6 +22,9 @@ pub struct LiveOrder {
     pub platinum: u32,
     pub quantity: u32,
     pub visible: bool,
+    /// Units per trade; `platinum` pays for all of them. This app only opens
+    /// orders of one.
+    pub per_trade: u32,
 }
 
 /// A listing this app opened, as it last left it.
@@ -92,6 +95,7 @@ fn parse_orders(raw: &serde_json::Value, catalog: &Catalog, side: &str) -> Vec<L
                 platinum: o["platinum"].as_u64()? as u32,
                 quantity: o["quantity"].as_u64().unwrap_or(1) as u32,
                 visible: o["visible"].as_bool().unwrap_or(true),
+                per_trade: o["perTrade"].as_u64().map_or(1, |n| n.max(1) as u32),
             })
         })
         .collect()
@@ -122,7 +126,8 @@ pub fn reconcile(
             continue;
         };
         occupied.insert(&m.key);
-        if order.platinum != m.price || order.visible != m.visible {
+        // Sales on the site lower the quantity; only the user raises it.
+        if order.platinum != m.price || order.visible != m.visible || order.per_trade != 1 || order.quantity > m.quantity {
             out.released.push(order_id.clone());
             continue;
         }
@@ -178,7 +183,7 @@ pub fn reconcile(
 /// touched, one of ours edited by hand becomes the user's, and one the user
 /// deleted stays away for a day.
 ///
-/// Two differences, because these spend platinum: a changed quantity counts as
+/// Two differences, because these spend platinum: a lowered quantity counts as
 /// edited by hand too, and a bid above the line's `max_bid` always comes down,
 /// however small the step.
 pub fn reconcile_buys(
@@ -203,7 +208,7 @@ pub fn reconcile_buys(
             out.vanished.push(order_id.clone());
             continue;
         };
-        if (order.platinum, order.quantity, order.visible) != (m.price, m.quantity, m.visible) {
+        if (order.platinum, order.quantity, order.visible, order.per_trade) != (m.price, m.quantity, m.visible, 1) {
             out.released.push(order_id.clone());
             continue;
         }
@@ -325,7 +330,7 @@ mod tests {
         }
     }
     fn order(id: &str, key: &str, platinum: u32, quantity: u32) -> LiveOrder {
-        LiveOrder { id: id.into(), key: key.into(), name: key.into(), platinum, quantity, visible: true }
+        LiveOrder { id: id.into(), key: key.into(), name: key.into(), platinum, quantity, visible: true, per_trade: 1 }
     }
     fn ours(id: &str, key: &str, price: u32, quantity: u32) -> (String, Managed) {
         let m = Managed { key: key.into(), name: key.into(), slug: key.into(), price, quantity, visible: true, listed_at: now(), repriced_at: None };
@@ -356,6 +361,21 @@ mod tests {
         let out = run(&[line("a", 10, 1)], &[order("o1", "a", 25, 1)], vec![ours("o1", "a", 10, 1)], GROW);
         assert_eq!(out.released, vec!["o1".to_string()]);
         assert_eq!(out.actions, vec![]);
+    }
+
+    #[test]
+    fn a_raised_quantity_or_a_bundle_is_an_edit_by_hand_and_a_lowered_quantity_a_sale() {
+        let bundle = LiveOrder { per_trade: 6, ..order("o1", "a", 10, 3) };
+        for edited in [order("o1", "a", 10, 5), bundle.clone()] {
+            for sell in [vec![line("a", 20, 3)], vec![]] {
+                let out = run(&sell, std::slice::from_ref(&edited), vec![ours("o1", "a", 10, 3)], GROW);
+                assert_eq!((out.released, out.actions), (vec!["o1".to_string()], vec![]), "{edited:?}");
+            }
+        }
+        let out = run(&[line("a", 10, 2)], &[order("o1", "a", 10, 2)], vec![ours("o1", "a", 10, 3)], GROW);
+        assert_eq!(out, Outcome::default());
+        let out = run_buys(&[bid("a", 10, 60)], &[LiveOrder { quantity: 1, ..bundle }], vec![ours("o1", "a", 10, 1)]);
+        assert_eq!((out.released, out.actions), (vec!["o1".to_string()], vec![]));
     }
 
     #[test]
@@ -500,6 +520,12 @@ mod tests {
         let ids = |orders: Vec<LiveOrder>| orders.into_iter().map(|o| o.id).collect::<Vec<_>>();
         assert_eq!(ids(parse_my_buy_orders(&raw, &catalog)), ["b1"]);
         assert_eq!(ids(parse_my_orders(&raw, &catalog)), ["s1"]);
+
+        let raw = serde_json::json!([
+            { "id": "s2", "type": "sell", "itemId": "id-a", "platinum": 9, "quantity": 6, "perTrade": 6 },
+            { "id": "s3", "type": "sell", "itemId": "id-a", "platinum": 9, "quantity": 6, "perTrade": null },
+        ]);
+        assert_eq!(parse_my_orders(&raw, &catalog).iter().map(|o| o.per_trade).collect::<Vec<_>>(), [6, 1]);
     }
 
     #[test]

@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  afterReprice, auditStatusMeta, bundleSize, isCurrentAudit, summarizeAudit, targetPriceForMode, unitPrice,
+  afterReprice, auditStatusMeta, bundleSize, isCurrentAudit, needVisibility, summarizeAudit, targetPriceForMode, unitPrice,
 } from "./orderAudit.ts";
 import type { AuditStatus, OrderAuditItem } from "./orderAudit.ts";
 
 const item = (over: Partial<OrderAuditItem> = {}): OrderAuditItem => ({
   orderId: "o1", slug: "ash_prime_set", orderType: "sell", myPrice: 50, myQuantity: 1, rank: null, subtype: null,
   bestCompetitor: 45, secondCompetitor: 47, competitorCount: 2, status: "undercut", suggestedPrice: 44, delta: 5, ...over,
+});
+
+test("a bulk visibility change leaves alone what already is that way", () => {
+  const shown = { id: "a", visible: true }, hidden = { id: "b", visible: false };
+  assert.deepEqual(needVisibility([shown, hidden], true), [hidden]);
+  assert.deepEqual(needVisibility([shown, hidden], false), [shown]);
+  assert.deepEqual(needVisibility([shown], true), []);
 });
 
 test("an undercut sell order beats or matches the cheapest seller", () => {

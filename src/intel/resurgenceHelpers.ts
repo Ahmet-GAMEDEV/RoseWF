@@ -77,6 +77,22 @@ export function summarizeVarzia(rows: VarziaRelicRow[]): VarziaSummary {
   };
 }
 
+/** As `VARZIA_ENDING_DAYS` in intel.rs. */
+const ENDING_DAYS = 7;
+
+export type VarziaTime = { active: boolean; daysLeft: number | null; endingSoon: boolean };
+
+/** What the report says of the rotation is from when it was made; the guide may stay open for days after that. */
+export function varziaTime(
+  { active, expiry, days_left, ending_soon }: Pick<VarziaReport, "active" | "expiry" | "days_left" | "ending_soon">, nowMs: number,
+): VarziaTime {
+  const end = expiry == null ? NaN : Date.parse(expiry);
+  if (!Number.isFinite(end)) return { active, daysLeft: days_left, endingSoon: ending_soon };
+  const daysLeft = (end - nowMs) / 86_400_000;
+  const open = active && daysLeft > 0;
+  return { active: open, daysLeft, endingSoon: open && daysLeft <= ENDING_DAYS };
+}
+
 /** "4 gün 12 sa", "12 sa" on the last day, "—" when unknown or over. */
 export function formatDaysLeft(days: number | null): string {
   if (days == null || !Number.isFinite(days) || days <= 0) return "—";

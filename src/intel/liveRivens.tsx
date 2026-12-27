@@ -3,23 +3,22 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BTN, CopyButton } from "../seller/tableTools";
-import { formatPlat, rivenWhisper } from "./helpers";
+import { formatPlat } from "./helpers";
+import { createRequestCache } from "./requestCache";
+import { rivenWhisper } from "./rivenHelpers";
 import type { LiveRivenAuction } from "./types";
 
-const FRESH_MS = 60_000;
-/** One request per weapon and minute: the backend allows only 10 a minute. */
-const cache = new Map<string, { at: number; request: Promise<LiveRivenAuction[]> }>();
-
-function loadAuctions(slug: string): Promise<LiveRivenAuction[]> {
-  for (const [key, entry] of cache) if (Date.now() - entry.at >= FRESH_MS) cache.delete(key);
-  const hit = cache.get(slug);
-  if (hit) return hit.request;
-  // `at` stays in the future while the request waits for its turn.
-  const entry = { at: Infinity, request: invoke<LiveRivenAuction[]>("wfm_search_riven_auctions", { weaponUrlName: slug }) };
-  cache.set(slug, entry);
-  entry.request.then(() => { entry.at = Date.now(); }, () => { cache.delete(slug); });
-  return entry.request;
-}
+/**
+ * One request per weapon and minute: the backend allows only 10 a minute. It empties
+ * itself, so nothing is left of it a minute after the guide was closed.
+ */
+const loadAuctions = createRequestCache<LiveRivenAuction[]>({
+  load: slug => invoke<LiveRivenAuction[]>("wfm_search_riven_auctions", { weaponUrlName: slug }),
+  freshMs: 60_000,
+  max: 10,
+  now: Date.now,
+  later: (run, ms) => { setTimeout(run, ms); },
+});
 
 const STATUS: Record<string, { label: string; tone: string }> = {
   ingame: { label: "Oyunda", tone: "text-success" },
