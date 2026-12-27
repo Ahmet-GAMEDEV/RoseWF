@@ -326,7 +326,7 @@ impl Catalog {
 }
 
 /// "Meso K9 Radiant" → ("Meso K9 Relic", "radiant").
-fn split_relic_name(name: &str) -> Option<(String, &'static str)> {
+pub(super) fn split_relic_name(name: &str) -> Option<(String, &'static str)> {
     let name = name.trim();
     let (base, last) = name.rsplit_once(' ')?;
     if !["Lith ", "Meso ", "Neo ", "Axi ", "Requiem "].iter().any(|era| name.starts_with(era)) {

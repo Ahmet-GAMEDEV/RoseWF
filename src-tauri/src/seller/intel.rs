@@ -14,7 +14,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::catalog::{lenient, Catalog, MarketItem};
+use super::catalog::{lenient, split_relic_name, Catalog, MarketItem};
 use super::endo_vosfor_data::{
     calc_pack_ev, copies_needed, credit_cost, dissolve_endo, drop_chances, endo_cost, pack_rarity, vosfor_value, Drop, Rarity, PACKS,
 };
@@ -30,6 +30,7 @@ const DROPS_TTL: Duration = Duration::from_secs(24 * 3600);
 const WEEKLY_TTL: Duration = Duration::from_secs(24 * 3600);
 const MIRROR_TTL: Duration = Duration::from_secs(6 * 3600);
 const BARO_TTL: Duration = Duration::from_secs(15 * 60);
+const VARZIA_TTL: Duration = Duration::from_secs(30 * 60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// This many failures in a row (not counting missing days) and the host is
 /// taken to be down, so that a dead one does not cost a timeout per day.
@@ -83,6 +84,12 @@ const MIN_ARCANE_RANK: u32 = 3;
 const PACK_MIN_PRICE: f64 = 10.0;
 const PACK_MIN_DAILY: f64 = 1.0;
 
+// Varzia's rotation, see `build_varzia_report`.
+const VARZIA_ENDING_DAYS: f64 = 7.0;
+/// Days between the first and the last sale for a change to count as a month's.
+/// The samples of the 30-day window are 27 days apart, those of the 7-day one 6.
+const MONTH_MIN_SPAN_DAYS: i64 = 21;
+
 const CATEGORIES: [(&str, &str); 7] = [
     ("arcane", "Arcane"),
     ("primeSet", "Prime Set"),
@@ -130,6 +137,8 @@ pub struct MarketIntelReport {
     pub arcane_arbitrage: Vec<ArcaneArbitrageRow>,
     /// Loid's collections, most platinum per Vosfor first.
     pub arcane_packs: Vec<ArcanePackRow>,
+    /// `None` when Varzia's rotation could not be read.
+    pub varzia: Option<VarziaReport>,
     /// What is missing or out of date, for the user.
     pub notes: Vec<String>,
 }
@@ -552,6 +561,49 @@ pub struct ArcanePackRow {
     pub plat_per_1k_vosfor: f64,
     /// Most valuable first.
     pub items: Vec<ArcanePackItem>,
+}
+
+/// One of Varzia's relics against its price in Aya.
+#[derive(Clone, Debug, Serialize)]
+pub struct VarziaRelicRow {
+    /// "Lith G9", without " Relic".
+    pub name: String,
+    pub slug: String,
+    pub aya_cost: u32,
+    pub solo_intact_ev: f64,
+    pub radshare_ev: f64,
+    pub sealed_intact_price: Option<f64>,
+    pub plat_per_aya_radshare: f64,
+    pub plat_per_aya_sealed: Option<f64>,
+    pub top_reward: Option<String>,
+    pub top_reward_slug: Option<String>,
+    pub top_reward_price: Option<f64>,
+    pub owned_total: u32,
+}
+
+/// A prime set that Varzia's relics hold parts of.
+#[derive(Clone, Debug, Serialize)]
+pub struct VarziaSetRow {
+    pub name: String,
+    pub slug: String,
+    pub median: f64,
+    pub daily_volume: f64,
+    /// `None` when the window is too short to tell.
+    pub change_30d_pct: Option<f64>,
+    pub ending_soon: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct VarziaReport {
+    pub active: bool,
+    pub expiry: Option<DateTime<Utc>>,
+    /// Below 0 once the rotation is over.
+    pub days_left: Option<f64>,
+    pub ending_soon: bool,
+    /// Most platinum per Aya in a radshare first; empty while nothing is on sale.
+    pub relics: Vec<VarziaRelicRow>,
+    /// Most expensive first; empty while nothing is on sale.
+    pub featured_sets: Vec<VarziaSetRow>,
 }
 
 // ─── Price aggregation ────────────────────────────────────────────────────────
@@ -1700,7 +1752,7 @@ fn owned_mods(
 // ─── Dips and peaks ───────────────────────────────────────────────────────────
 
 /// Linear interpolation between the two nearest ranks; `p` from 0 to 1.
-fn percentile(sorted: &[f64], p: f64) -> f64 {
+pub(crate) fn percentile(sorted: &[f64], p: f64) -> f64 {
     let Some(last) = sorted.len().checked_sub(1) else { return 0.0 };
     let rank = p.clamp(0.0, 1.0) * last as f64;
     let low = rank.floor() as usize;
@@ -2144,6 +2196,157 @@ fn baro_report(
     }
 }
 
+// ─── Prime Resurgence ─────────────────────────────────────────────────────────
+
+/// Varzia's rotation and the relics in it.
+#[derive(Clone, Debug, Default)]
+pub struct VaultTrader {
+    /// As of the download, which the dates outlast.
+    active: Option<bool>,
+    activation: Option<DateTime<Utc>>,
+    expiry: Option<DateTime<Utc>>,
+    /// Name without " Relic" → price in Aya, each relic once.
+    relics: Vec<(String, u32)>,
+}
+
+/// "Lith G9 Relic" or "Lith G9 Intact" → "Lith G9"; `None` for anything else.
+fn vault_relic_name(item: &str) -> Option<String> {
+    let full = split_relic_name(item).map_or_else(|| item.trim().to_string(), |(relic, _)| relic);
+    full.strip_suffix(" Relic").map(str::to_string)
+}
+
+/// As lenient as [`parse_void_trader`]. Bundles and cosmetics, which cost Regal
+/// Aya, are left out.
+fn parse_vault_trader(bytes: &[u8]) -> Result<VaultTrader, String> {
+    #[derive(Deserialize)]
+    struct Raw {
+        #[serde(default, deserialize_with = "lenient")]
+        active: Option<bool>,
+        #[serde(default, deserialize_with = "lenient")]
+        activation: Option<DateTime<Utc>>,
+        #[serde(default, deserialize_with = "lenient")]
+        expiry: Option<DateTime<Utc>>,
+        #[serde(default, deserialize_with = "lenient")]
+        inventory: Option<Vec<serde_json::Value>>,
+    }
+    #[derive(Deserialize)]
+    struct RawItem {
+        item: String,
+        #[serde(default, deserialize_with = "lenient")]
+        aya: Option<u32>,
+        #[serde(default, deserialize_with = "lenient")]
+        cost: Option<u32>,
+        #[serde(default, deserialize_with = "lenient")]
+        ducats: Option<u32>,
+    }
+    let raw: Raw = parse_json(bytes)?;
+    if raw.active.is_none() && (raw.activation.is_none() || raw.expiry.is_none()) {
+        return Err("rotasyon bilgisi yok".into());
+    }
+    let mut seen = HashSet::new();
+    let relics = raw
+        .inventory
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<RawItem>(v).ok())
+        .filter_map(|i| {
+            let name = vault_relic_name(&i.item)?;
+            // A relic without a price costs the usual single Aya.
+            let aya = [i.aya, i.cost, i.ducats].into_iter().flatten().find(|c| *c > 0).unwrap_or(1);
+            seen.insert(name.clone()).then_some((name, aya))
+        })
+        .collect();
+    Ok(VaultTrader { active: raw.active, activation: raw.activation, expiry: raw.expiry, relics })
+}
+
+/// "Mesa Prime Systems Blueprint" → "Mesa Prime Set".
+fn set_of_part(part: &str) -> Option<String> {
+    part.split_once(" Prime ").map(|(product, _)| format!("{product} Prime Set"))
+}
+
+/// From the first two days with sales to the last two, by volume. `None` when
+/// they are too close together to call it a month.
+fn month_change_pct(days: &[DaySample]) -> Option<f64> {
+    let [first, second, .., before, last] = days else { return None };
+    if (last.date - first.date).num_days() < MONTH_MIN_SPAN_DAYS {
+        return None;
+    }
+    let mean = |a: &DaySample, b: &DaySample| (a.price * a.volume + b.price * b.volume) / (a.volume + b.volume);
+    let (then, now) = (mean(first, second), mean(before, last));
+    Some(percent(now - then, then))
+}
+
+/// What Varzia's relics return per Aya at `now`, and the sets they hold.
+fn build_varzia_report(
+    vault: &VaultTrader,
+    now: DateTime<Utc>,
+    advisor: &[RelicAdvisorRow],
+    catalog: &Catalog,
+    sales: &HashMap<&str, Sales>,
+    daily: &DailyPrices,
+) -> VarziaReport {
+    // The dates decide: the flag may be from before the rotation changed.
+    let active = match (vault.activation, vault.expiry) {
+        (Some(from), Some(to)) => from <= now && now < to,
+        (_, to) => vault.active.unwrap_or(false) && to.is_none_or(|to| now < to),
+    };
+    let days_left = vault.expiry.map(|to| (to - now).num_seconds() as f64 / 86_400.0);
+    let ending_soon = active && days_left.is_some_and(|d| d > 0.0 && d <= VARZIA_ENDING_DAYS);
+
+    let by_name: HashMap<&str, &RelicAdvisorRow> = advisor.iter().map(|r| (r.name.as_str(), r)).collect();
+    let on_sale: Vec<(&RelicAdvisorRow, u32)> = if active {
+        vault.relics.iter().filter_map(|(name, aya)| Some((*by_name.get(name.as_str())?, *aya))).collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut relics: Vec<VarziaRelicRow> = on_sale
+        .iter()
+        .map(|&(relic, aya_cost)| {
+            debug_assert!(aya_cost > 0, "{} is free", relic.name);
+            let aya = f64::from(aya_cost);
+            // The rewards come most valuable first.
+            let top = relic.rewards.first().filter(|r| r.price > 0.0);
+            VarziaRelicRow {
+                name: relic.name.clone(),
+                slug: relic.slug.clone(),
+                aya_cost,
+                solo_intact_ev: relic.solo_intact_ev,
+                radshare_ev: relic.radshare_ev,
+                sealed_intact_price: relic.sealed_intact_price,
+                plat_per_aya_radshare: relic.radshare_ev / aya,
+                plat_per_aya_sealed: relic.sealed_intact_price.map(|p| p / aya),
+                top_reward: top.map(|r| r.name.clone()),
+                top_reward_slug: top.and_then(|r| r.slug.clone()),
+                top_reward_price: top.map(|r| r.price),
+                owned_total: relic.owned.total,
+            }
+        })
+        .collect();
+    relics.sort_by(|a, b| b.plat_per_aya_radshare.total_cmp(&a.plat_per_aya_radshare).then_with(|| a.name.cmp(&b.name)));
+
+    let names: HashSet<String> =
+        on_sale.iter().flat_map(|(relic, _)| &relic.rewards).filter_map(|r| set_of_part(&r.name)).collect();
+    let mut featured_sets: Vec<VarziaSetRow> = names
+        .iter()
+        .filter_map(|name| {
+            let set = catalog.by_name(name)?;
+            let sold = sales.get(set.slug.as_str())?;
+            Some(VarziaSetRow {
+                name: set.name.clone(),
+                slug: set.slug.clone(),
+                median: sold.price,
+                daily_volume: sold.daily,
+                change_30d_pct: daily.get(&set.name).and_then(|days| month_change_pct(days)),
+                ending_soon,
+            })
+        })
+        .collect();
+    featured_sets.sort_by(|a, b| b.median.total_cmp(&a.median).then_with(|| a.name.cmp(&b.name)));
+
+    VarziaReport { active, expiry: vault.expiry, days_left, ending_soon, relics, featured_sets }
+}
+
 // ─── Endo and Vosfor ──────────────────────────────────────────────────────────
 
 /// The rarity FrameForge's item list has for a mod or an arcane.
@@ -2352,7 +2555,7 @@ fn parse_weekly(bytes: &[u8]) -> Result<Vec<WeeklyRiven>, String> {
 }
 
 /// "DUAL TOXOCYST" → "Dual Toxocyst".
-fn title_case(text: &str) -> String {
+pub(crate) fn title_case(text: &str) -> String {
     let mut start = true;
     text.chars()
         .flat_map(|c| {
@@ -2578,6 +2781,7 @@ pub struct Inputs {
     pub owned_parts: HashMap<String, u32>,
     pub owned_mods: HashMap<String, u32>,
     pub baro: Option<VoidTrader>,
+    pub varzia: Option<VaultTrader>,
     pub notes: Vec<String>,
 }
 
@@ -2595,8 +2799,12 @@ pub fn build_report(mut input: Inputs) -> MarketIntelReport {
     let mod_flips = build_mod_flips(&input, scale);
     let arcane_arbitrage = build_arcane_arbitrage(&input, scale);
     let arcane_packs = build_arcane_packs(&input, &sales);
-    let my_rivens = value_rivens(std::mem::take(&mut input.owned_rivens), &input.game_items, &riven_market, &veiled_rivens);
     let relic_advisor = relic_advisor(&input.drops, &all, &input.aggregates, scale, &input.catalog, &input.owned_relics);
+    let varzia = input
+        .varzia
+        .as_ref()
+        .map(|v| build_varzia_report(v, Utc::now(), &relic_advisor, &input.catalog, &sales, &input.daily));
+    let my_rivens = value_rivens(std::mem::take(&mut input.owned_rivens), &input.game_items, &riven_market, &veiled_rivens);
     MarketIntelReport {
         window_days: input.window_days,
         sampled_days: input.sampled_days,
@@ -2620,6 +2828,7 @@ pub fn build_report(mut input: Inputs) -> MarketIntelReport {
         mod_flips,
         arcane_arbitrage,
         arcane_packs,
+        varzia,
         notes: input.notes,
     }
 }
@@ -2632,6 +2841,7 @@ struct Urls {
     drops: String,
     weekly: String,
     baro: String,
+    varzia: String,
 }
 
 impl Default for Urls {
@@ -2642,6 +2852,7 @@ impl Default for Urls {
             drops: "https://drops.warframestat.us/data".into(),
             weekly: "https://www-static.warframe.com/repos/weeklyRivensPC.json".into(),
             baro: "https://api.warframestat.us/pc/voidTrader".into(),
+            varzia: "https://api.warframestat.us/pc/vaultTrader".into(),
         }
     }
 }
@@ -2839,6 +3050,14 @@ fn load_public(wfm: &Wfm, cache: &Path, urls: &Urls, window_days: u32, force: bo
         input.baro,
         "Baro Ki'Teer bilgisi"
     );
+    load!(
+        cache.join("vault_trader.json"),
+        urls.varzia,
+        VARZIA_TTL,
+        |bytes: &[u8]| parse_vault_trader(bytes).map(Some),
+        input.varzia,
+        "Prime Resurgence (Varzia) bilgisi"
+    );
     input
 }
 
@@ -2887,7 +3106,7 @@ pub(crate) fn load(wfm: &Wfm, window_days: u32, force_refresh: bool) -> Result<M
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -3341,10 +3560,12 @@ mod tests {
             drops: down.clone(),
             weekly: down.clone(),
             baro: down.clone(),
+            varzia: down.clone(),
         };
         let (cache, wfm) = (scratch("fallback"), Wfm::for_test(down));
         let nothing = load_public(&wfm, &cache, &urls, 7, false, today());
-        assert_eq!((nothing.price_source, nothing.sampled_days, nothing.notes.len()), ("none", 0, 6));
+        assert_eq!((nothing.price_source, nothing.sampled_days, nothing.notes.len()), ("none", 0, 7));
+        assert!(nothing.varzia.is_none() && nothing.notes[6].starts_with("Prime Resurgence (Varzia) bilgisi alınamadı"));
         assert!(nothing.baro.is_none() && nothing.notes[5].starts_with("Baro Ki'Teer bilgisi alınamadı"), "{:?}", nothing.notes);
 
         std::fs::write(cache.join("price_mirror.json"), r#"{"X":[{"order_type":"closed","median":10,"volume":2}]}"#).unwrap();
@@ -3982,11 +4203,161 @@ mod tests {
         assert!(rows[1..].iter().all(|r| r.total_ev == 0.0 && r.recycle_fraction > 0.0));
     }
 
-    /// The field names of `type name = { … }` in the frontend's types.ts.
-    fn ts_fields(name: &str) -> Vec<String> {
-        let types = include_str!("../../../src/intel/types.ts").replace("\r\n", "\n");
-        let start = types.find(&format!("export type {name} = {{\n")).unwrap_or_else(|| panic!("{name} is missing"));
-        let body = types[start..].split("\n};").next().unwrap();
+    fn vault(value: serde_json::Value) -> VaultTrader {
+        parse_vault_trader(value.to_string().as_bytes()).unwrap()
+    }
+
+    /// A rotation of four weeks with relics of `advisor_report`.
+    fn sample_vault() -> VaultTrader {
+        vault(json!({
+            "activation": "2026-12-01T18:00:00.000Z", "expiry": "2026-12-29T18:00:00.000Z", "active": false,
+            "inventory": [
+                { "item": "Axi S1 Relic", "ducats": 3, "credits": 0 },
+                { "item": "Axi A1 Intact", "aya": null, "cost": 2, "ducats": 9 },
+                { "item": "Axi O1 Relic", "ducats": 0 },
+                { "item": "Axi N1 Relic", "ducats": "?" },
+                // Listed again, not in the drop tables, and not relics.
+                { "item": "Axi S1 Relic", "ducats": 8 },
+                { "item": "Lith Z99 Relic", "ducats": 1 },
+                { "item": "Mesa Prime Dual Pack", "ducats": 10 },
+                { "item": 5 }, null, "junk",
+            ],
+        }))
+    }
+
+    fn varzia_at(vault: &VaultTrader, now: &str, daily: &DailyPrices) -> VarziaReport {
+        let items = vec![
+            item("ash_prime_set", "Ash Prime Set", &["prime", "set"]),
+            item("soma_prime_set", "Soma Prime Set", &["prime", "set"]),
+            item("braton_prime_set", "Braton Prime Set", &["prime", "set"]),
+            item("mesa_prime_set", "Mesa Prime Set", &["prime", "set"]),
+        ];
+        let input = Inputs {
+            sampled_days: 7,
+            catalog: Catalog::from_items(items),
+            aggregates: day(json!({
+                "Ash Prime Set": [closed(70.0, 14.0)],
+                "Soma Prime Set": [closed(90.0, 7.0)],
+                "Braton Prime Set": [closed(20.0, 7.0)],
+                "Mesa Prime Set": [closed(200.0, 7.0)],
+            })),
+            ..Default::default()
+        };
+        let advisor = advisor_report().relic_advisor;
+        build_varzia_report(vault, now.parse().unwrap(), &advisor, &input.catalog, &sales_by_slug(&input), daily)
+    }
+
+    #[test]
+    fn the_vault_trader_keeps_each_relic_once_with_its_aya_price() {
+        let got = sample_vault();
+        let relics: Vec<(&str, u32)> = got.relics.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+        assert_eq!(relics, [("Axi S1", 3), ("Axi A1", 2), ("Axi O1", 1), ("Axi N1", 1), ("Lith Z99", 1)]);
+        assert_eq!((got.active, got.expiry), (Some(false), Some("2026-12-29T18:00:00Z".parse().unwrap())));
+    }
+
+    #[test]
+    fn varzias_relics_are_ranked_by_platinum_per_aya() {
+        let varzia = varzia_at(&sample_vault(), "2026-12-20T18:00:00Z", &DailyPrices::new());
+        // The flag is out of date; the dates say that the rotation runs.
+        assert!(varzia.active && !varzia.ending_soon);
+        assert_eq!(varzia.days_left, Some(9.0));
+
+        let names: Vec<&str> = varzia.relics.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Axi O1", "Axi A1", "Axi S1", "Axi N1"]);
+        let (o, a, s, n) = (&varzia.relics[0], &varzia.relics[1], &varzia.relics[2], &varzia.relics[3]);
+        assert!((o.plat_per_aya_radshare - 20.0).abs() < 1e-9);
+        assert_eq!((a.slug.as_str(), a.aya_cost, a.owned_total), ("axi_a1_relic", 2, 7));
+        assert!((a.plat_per_aya_radshare - 100.0 * (1.0 - 0.9_f64.powi(4)) / 2.0).abs() < 1e-9);
+        assert_eq!((a.sealed_intact_price, a.plat_per_aya_sealed), (None, None));
+        assert_eq!(
+            (a.top_reward.as_deref(), a.top_reward_slug.as_deref(), a.top_reward_price),
+            (Some(RARE), Some("ash_prime_systems_blueprint"), Some(100.0))
+        );
+        assert_eq!((s.sealed_intact_price, s.plat_per_aya_sealed), (Some(15.0), Some(5.0)));
+        // Nothing in it sells.
+        assert_eq!((n.plat_per_aya_radshare, n.top_reward.as_ref(), n.top_reward_price), (0.0, None, None));
+    }
+
+    #[test]
+    fn featured_sets_come_from_the_rewards_of_the_relics_on_sale() {
+        let sample = |date: &str, price: f64| DaySample { date: date.parse().unwrap(), price, volume: 1.0 };
+        let daily = DailyPrices::from([
+            (
+                "Ash Prime Set".to_string(),
+                vec![sample("2026-11-22", 90.0), sample("2026-11-25", 110.0), sample("2026-12-16", 70.0), sample("2026-12-19", 80.0)],
+            ),
+            // A week says nothing about a month.
+            (
+                "Soma Prime Set".to_string(),
+                vec![sample("2026-12-13", 50.0), sample("2026-12-14", 50.0), sample("2026-12-18", 90.0), sample("2026-12-19", 90.0)],
+            ),
+        ]);
+        let varzia = varzia_at(&sample_vault(), "2026-12-22T18:00:00Z", &daily);
+        let sets: Vec<(&str, f64, f64, Option<f64>, bool)> = varzia
+            .featured_sets
+            .iter()
+            .map(|s| (s.slug.as_str(), s.median, s.daily_volume, s.change_30d_pct, s.ending_soon))
+            .collect();
+        // Soma is in two of the relics; Braton and Mesa are in none.
+        assert_eq!(sets, [("soma_prime_set", 90.0, 1.0, None, true), ("ash_prime_set", 70.0, 2.0, Some(-25.0), true)]);
+        assert_eq!((set_of_part("Mesa Prime Systems").as_deref(), set_of_part(FORMA)), (Some("Mesa Prime Set"), None));
+    }
+
+    #[test]
+    fn a_rotation_ends_soon_in_its_last_seven_days_only() {
+        let at = |now: &str| {
+            let v = varzia_at(&sample_vault(), now, &DailyPrices::new());
+            (v.active, v.ending_soon, v.relics.is_empty(), v.featured_sets.is_empty())
+        };
+        assert_eq!(at("2026-12-22T17:59:59Z"), (true, false, false, false));
+        assert_eq!(at("2026-12-22T18:00:00Z"), (true, true, false, false));
+        assert_eq!(at("2026-12-29T17:59:59Z"), (true, true, false, false));
+        for outside in ["2026-11-30T00:00:00Z", "2026-12-29T18:00:00Z"] {
+            assert_eq!(at(outside), (false, false, true, true), "{outside}");
+        }
+        // Without both dates the flag decides, until the end that is known.
+        let now = "2026-12-22T18:00:00Z";
+        let flagged = |value| varzia_at(&vault(value), now, &DailyPrices::new());
+        let open = flagged(json!({ "active": true }));
+        assert_eq!((open.active, open.days_left, open.ending_soon), (true, None, false));
+        assert!(!flagged(json!({ "active": true, "expiry": "2026-12-01T00:00:00Z" })).active);
+        assert!(!flagged(json!({ "active": false, "expiry": "2026-12-25T00:00:00Z" })).ending_soon);
+    }
+
+    #[test]
+    fn an_unusable_vault_answer_is_an_error_and_is_not_stored() {
+        for text in ["", "<html>", "[", "[]", "null", "{}", r#"{"error":"x"}"#, r#"{"activation":"soon","expiry":5}"#] {
+            assert!(parse_vault_trader(text.as_bytes()).is_err(), "{text:?}");
+        }
+        assert!(vault(json!({ "active": true, "inventory": "none" })).relics.is_empty());
+        let (base, server) = crate::wfm::tests::answer_in_order(vec![(200, r#"{"error":"x"}"#)]);
+        let (dir, wfm) = (scratch("varzia"), Wfm::for_test(base.clone()));
+        let path = dir.join("vault_trader.json");
+        assert!(cached(&wfm, &path, &base, VARZIA_TTL, false, parse_vault_trader).is_err());
+        assert!(!path.exists());
+        server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    pub(crate) fn json_fields(value: &serde_json::Value) -> Vec<String> {
+        let mut fields: Vec<String> = value.as_object().unwrap_or_else(|| panic!("{value}")).keys().cloned().collect();
+        fields.sort();
+        fields
+    }
+
+    /// The field names of `type name = { … }` in the frontend's types.ts, or of
+    /// `interface name { … }` in its resurgenceHelpers.ts.
+    pub(crate) fn ts_fields(name: &str) -> Vec<String> {
+        let types = concat!(
+            include_str!("../../../src/intel/types.ts"),
+            include_str!("../../../src/intel/resurgenceHelpers.ts")
+        )
+        .replace("\r\n", "\n");
+        let start = types
+            .find(&format!("export type {name} = {{\n"))
+            .or_else(|| types.find(&format!("export interface {name} {{\n")))
+            .unwrap_or_else(|| panic!("{name} is missing"));
+        let body = types[start..].split("\n}").next().unwrap();
         let mut fields: Vec<String> = body
             .lines()
             .skip(1)
@@ -4004,7 +4375,12 @@ mod tests {
         let report = serde_json::to_value(build_report(input)).unwrap();
         let baro = &report["baro"];
         let endo = serde_json::to_value(build_report(endo_inputs())).unwrap();
+        let varzia = serde_json::to_value(varzia_at(&sample_vault(), "2026-12-20T18:00:00Z", &DailyPrices::new())).unwrap();
+        assert_eq!(varzia["expiry"], "2026-12-29T18:00:00Z");
         for (name, value) in [
+            ("VarziaReport", &varzia),
+            ("VarziaRelicRow", &varzia["relics"][0]),
+            ("VarziaSetRow", &varzia["featured_sets"][0]),
             ("ModFlipRow", &endo["mod_flips"][0]),
             ("ArcaneArbitrageRow", &endo["arcane_arbitrage"][0]),
             ("ArcanePackRow", &endo["arcane_packs"][0]),
@@ -4015,9 +4391,7 @@ mod tests {
             ("DucanatorRow", &report["ducanator"][0]),
             ("SyndicateOfferRow", &report["syndicate_offers"][0]),
         ] {
-            let mut fields: Vec<String> = value.as_object().unwrap_or_else(|| panic!("{name}: {value}")).keys().cloned().collect();
-            fields.sort();
-            assert_eq!(fields, ts_fields(name), "{name}");
+            assert_eq!(json_fields(value), ts_fields(name), "{name}");
         }
         assert_eq!(baro["items"][0]["verdict"], "buyProfit");
         assert_eq!(baro["expiry"], "2026-12-27T14:00:00Z");

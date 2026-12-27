@@ -17,6 +17,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::seller::intel::{percentile, title_case};
+
 const API_BASE: &str = "https://api.warframe.market";
 /// warframe.market asks every client to identify itself and never to pose as a
 /// browser (wfm-docs, docs/rules/overview.md).
@@ -850,6 +852,52 @@ impl Wfm {
         Ok(compact_riven_auctions(read_json(response)?))
     }
 
+    /// The live direct-sale auctions of Kuva Lich (`"lich"`) or Tenet Sister
+    /// (`"sister"`) weapons, as [`compact_adversary_auctions`] sums them up. One
+    /// request, and none at all for a value warframe.market would not know.
+    pub fn search_adversary_auctions(
+        &self,
+        kind: &str,
+        weapon: Option<&str>,
+        element: Option<&str>,
+        has_ephemera: Option<bool>,
+        min_damage: Option<u32>,
+    ) -> Result<serde_json::Value, String> {
+        if !["lich", "sister"].contains(&kind) {
+            return Err("Invalid adversary kind".into());
+        }
+        let mut url = format!("{}/v1/auctions/search?type={kind}&sort_by=price_asc&buyout_policy=direct", self.base);
+        if let Some(w) = weapon {
+            validate_path_segment(w, "weapon name")?;
+            if w.contains('&') {
+                return Err("Invalid weapon name".into());
+            }
+            url.push_str(&format!("&weapon_url_name={w}"));
+        }
+        if let Some(e) = element {
+            if !ADVERSARY_ELEMENTS.contains(&e) {
+                return Err("Invalid element".into());
+            }
+            url.push_str(&format!("&element={e}"));
+        }
+        if let Some(has) = has_ephemera {
+            url.push_str(&format!("&having_ephemera={has}"));
+        }
+        if let Some(d) = min_damage {
+            url.push_str(&format!("&damage_min={}", d.clamp(25, 60)));
+        }
+        self.auction_wait();
+        let response = self
+            .agent
+            .get(&url)
+            .set("language", "en")
+            .set("platform", "pc")
+            .set("User-Agent", USER_AGENT)
+            .call()
+            .map_err(|e| format!("Lich/Sister search: {}", http_error(e)))?;
+        Ok(compact_adversary_auctions(kind, &read_json(response)?))
+    }
+
     /// Post a revealed riven as an auction. Returns the full response JSON; the
     /// caller extracts the new auction id for its own bookkeeping.
     #[allow(clippy::too_many_arguments)]
@@ -1348,6 +1396,57 @@ fn compact_riven_auctions(mut answer: serde_json::Value) -> serde_json::Value {
         .collect()
 }
 
+const ADVERSARY_ELEMENTS: [&str; 7] = ["toxin", "heat", "magnetic", "cold", "electricity", "radiation", "impact"];
+const MAX_ADVERSARY_RESULTS: usize = 25;
+
+/// The open auctions of sellers who are online, cheapest first. The figures are
+/// of all of them, the list holds the first [`MAX_ADVERSARY_RESULTS`]. The shape
+/// is `AdversarySearchResult` in the frontend's resurgenceHelpers.ts.
+fn compact_adversary_auctions(kind: &str, raw: &serde_json::Value) -> serde_json::Value {
+    let price = |v: &serde_json::Value| v.as_f64().filter(|p| *p > 0.0);
+    let mut open: Vec<(f64, &serde_json::Value)> = raw["payload"]["auctions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["closed"] != true && a["visible"] != false)
+        .filter(|a| matches!(a["owner"]["status"].as_str(), Some("ingame" | "online")))
+        .filter_map(|a| Some((price(&a["buyout_price"]).or_else(|| price(&a["starting_price"]))?, a)))
+        .collect();
+    open.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let prices: Vec<f64> = open.iter().map(|(p, _)| *p).collect();
+    let at = |p: f64| (!prices.is_empty()).then(|| percentile(&prices, p));
+    let auctions: Vec<serde_json::Value> = open
+        .iter()
+        .take(MAX_ADVERSARY_RESULTS)
+        .map(|(buyout, a)| {
+            let item = &a["item"];
+            let weapon = item["weapon_url_name"].as_str().unwrap_or_default();
+            serde_json::json!({
+                "id": a["id"].as_str().unwrap_or_default(),
+                "seller": a["owner"]["ingame_name"].as_str().unwrap_or_default(),
+                "status": a["owner"]["status"],
+                "weapon": weapon,
+                "weapon_name": title_case(&weapon.replace('_', " ")),
+                "element": item["element"].as_str().unwrap_or_default(),
+                "damage": item["damage"].as_f64().unwrap_or(0.0),
+                "has_ephemera": item["having_ephemera"] == true,
+                "ephemera": item["ephemera"].as_str(),
+                "buyout_price": buyout,
+                "starting_price": price(&a["starting_price"]).unwrap_or(*buyout),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "kind": kind,
+        "total_found": open.len(),
+        "min_price": at(0.0),
+        "median_price": at(0.5),
+        "p75_price": at(0.75),
+        "auctions": auctions,
+    })
+}
+
 /// The params to recreate `auction` exactly as it was, for when WFM rejects
 /// a riven type switch after the original has already been closed. Reads
 /// from the fetched auction JSON; a missing/wrong-typed field falls back to
@@ -1605,6 +1704,101 @@ pub(crate) mod tests {
         assert_eq!((found[0]["owner_name"].as_str(), found[0]["owner_status"].as_str()), (Some("Seller"), Some("ingame")));
         assert_eq!(found[0]["attributes"][0]["url_name"], "critical_chance");
         assert!(found[0].get("note").is_none());
+    }
+
+    #[test]
+    fn an_adversary_search_refuses_values_that_could_change_the_query() {
+        // Port 9 is never contacted: each call fails before any request.
+        let wfm = Wfm::for_test("http://127.0.0.1:9".into());
+        for bad in ["", "riven", "LICH", "lich&type=riven", "lich "] {
+            assert_eq!(wfm.search_adversary_auctions(bad, None, None, None, None), Err("Invalid adversary kind".into()), "{bad:?}");
+        }
+        for bad in ["", "..", "a/b", "kuva_nukor&type=riven", "kuva?x", "kuva nukor", "a%26b", "a#b"] {
+            let result = wfm.search_adversary_auctions("lich", Some(bad), None, None, None);
+            assert_eq!(result, Err("Invalid weapon name".into()), "{bad:?}");
+        }
+        for bad in ["", "void", "Toxin", "toxin&damage_min=60"] {
+            let result = wfm.search_adversary_auctions("sister", None, Some(bad), None, None);
+            assert_eq!(result, Err("Invalid element".into()), "{bad:?}");
+        }
+        assert!(wfm.auction_limiter.lock().unwrap().times.is_empty());
+    }
+
+    #[test]
+    fn an_adversary_search_sends_one_request_with_the_chosen_filters() {
+        let body = r#"{"payload":{"auctions":[]}}"#;
+        let (base, server) = answer_in_order(vec![(200, body), (200, body), (500, "oops")]);
+        let wfm = Wfm::for_test(base);
+        let none = wfm.search_adversary_auctions("lich", Some("kuva_nukor"), Some("toxin"), Some(true), Some(99)).unwrap();
+        assert_eq!(
+            none,
+            serde_json::json!({ "kind": "lich", "total_found": 0, "min_price": null, "median_price": null,
+                                "p75_price": null, "auctions": [] })
+        );
+        wfm.search_adversary_auctions("sister", None, None, Some(false), Some(0)).unwrap();
+        let failed = wfm.search_adversary_auctions("sister", None, None, None, None);
+        assert_eq!(failed, Err("Lich/Sister search: HTTP 500: oops".into()));
+        assert_eq!(wfm.auction_limiter.lock().unwrap().times.len(), 3);
+
+        let common = "sort_by=price_asc&buyout_policy=direct";
+        let expected = [
+            format!("type=lich&{common}&weapon_url_name=kuva_nukor&element=toxin&having_ephemera=true&damage_min=60"),
+            format!("type=sister&{common}&having_ephemera=false&damage_min=25"),
+            format!("type=sister&{common}"),
+        ];
+        for (request, query) in server.join().unwrap().iter().zip(expected) {
+            assert!(request.starts_with(&format!("GET /v1/auctions/search?{query} ")), "{request}");
+        }
+    }
+
+    #[test]
+    fn adversary_auctions_are_priced_over_all_online_sellers_and_cut_to_25() {
+        let auction = |id: &str, status: &str, buyout: Option<u32>, starting: u32| {
+            serde_json::json!({
+                "id": id, "closed": false, "visible": true, "buyout_price": buyout, "starting_price": starting,
+                "item": { "type": "lich", "weapon_url_name": "kuva_twin_stubbas", "element": "toxin", "damage": 52.5, "having_ephemera": true },
+                "owner": { "ingame_name": "Seller", "status": status },
+            })
+        };
+        let mut hidden = auction("hidden", "ingame", Some(1), 1);
+        hidden["visible"] = false.into();
+        let mut closed = auction("closed", "ingame", Some(1), 1);
+        closed["closed"] = true.into();
+        let mut list = vec![
+            hidden,
+            closed,
+            auction("offline", "offline", Some(1), 1),
+            auction("free", "ingame", Some(0), 0),
+            serde_json::Value::Null,
+            // No buyout: the starting price counts.
+            auction("bid", "online", None, 5),
+        ];
+        // Dearest first: 390, 380, …, 10.
+        list.extend((1..40).rev().map(|i| auction(&i.to_string(), "ingame", Some(i * 10), 1)));
+        let found = compact_adversary_auctions("lich", &serde_json::json!({ "payload": { "auctions": list } }));
+
+        // 5, 10, 20, …, 390.
+        assert_eq!((&found["kind"], &found["total_found"]), (&"lich".into(), &40.into()));
+        assert_eq!((&found["min_price"], &found["median_price"]), (&5.0.into(), &195.0.into()));
+        assert_eq!(found["p75_price"], 292.5);
+        let rows = found["auctions"].as_array().unwrap();
+        assert_eq!((rows.len(), &rows[0]["id"], &rows[24]["id"]), (25, &"bid".into(), &"24".into()));
+        assert_eq!((&rows[0]["buyout_price"], &rows[0]["starting_price"]), (&5.0.into(), &5.0.into()));
+        assert_eq!(
+            rows[1],
+            serde_json::json!({
+                "id": "1", "seller": "Seller", "status": "ingame", "weapon": "kuva_twin_stubbas",
+                "weapon_name": "Kuva Twin Stubbas", "element": "toxin", "damage": 52.5, "has_ephemera": true,
+                "ephemera": null, "buyout_price": 10.0, "starting_price": 1.0,
+            })
+        );
+        use crate::seller::intel::tests::{json_fields, ts_fields};
+        assert_eq!(json_fields(&found), ts_fields("AdversarySearchResult"));
+        assert_eq!(json_fields(&rows[0]), ts_fields("AdversaryAuctionRow"));
+
+        for odd in ["null", "[]", r#"{"payload":{"auctions":5}}"#] {
+            assert_eq!(compact_adversary_auctions("sister", &serde_json::from_str(odd).unwrap())["total_found"], 0, "{odd}");
+        }
     }
 
     #[test]

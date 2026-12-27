@@ -544,6 +544,7 @@ pub fn run() {
             wfm_commands::wfm_update_auction,
             wfm_commands::wfm_set_auction_visible,
             wfm_commands::wfm_search_riven_auctions,
+            wfm_commands::wfm_search_adversary_auctions,
         ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {

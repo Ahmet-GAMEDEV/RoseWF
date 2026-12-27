@@ -719,6 +719,30 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`80` modül, `462.93 kB` JS / `137.08 kB` gzip)
 
+---
+
+### [Product Director P14 · Öncelik #2] Canlı Prime Resurgence (Varzia · Plat/Aya ROI) & Canlı Kuva Lich / Tenet Sister Fiyatlandırıcısı
+- **Durum:** Tamamlandı
+- **Commit:** `feat(intel): add Prime Resurgence Varzia Plat/Aya ROI and live Kuva Lich/Tenet Sister pricer` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Varzia / Prime Resurgence Motoru (`src-tauri/src/seller/intel.rs`):**
+     - `api.warframestat.us/pc/vaultTrader` 30 dk önbellekli, tarih tabanlı aktiflik, `ending_soon` (`<= 7 gün`), mevcut `relic_advisor` EV sonuçlarıyla eşleşen `VarziaRelicRow` (`plat_per_aya_radshare`, `plat_per_aya_sealed`, en değerli ödül, envanterdeki adet) ve `featured_sets` (30g değişim + yakında vault uyarısı). Ağ hatasında güvenli fallback + JSON/TS alan sözleşme testi.
+  2. **Canlı Kuva Lich / Tenet Sister Açık Artırma Araması (`src-tauri/src/wfm.rs`, `wfm_commands.rs`, `lib.rs`):**
+     - Sıfır arka plan isteği; yalnızca kullanıcı aratınca `auction_wait()` üzerinden tek istek (`wfm_search_adversary_auctions`).
+     - Sıkı girdi doğrulama (`kind` ∈ `{"lich","sister"}`, `element` 7'li whitelist, `validate_path_segment` + `&` reddi, `min_damage` `25..=60` clamp).
+     - `compact_adversary_auctions`: yalnız açık + `ingame`/`online` ilanlardan `min_price`, `median_price`, `p75_price` ve en ucuz ilk 25 ilan.
+  3. **11. Şablon — "👑 Resurgence & Lich" (`src/intel/resurgenceLich.tsx`, `resurgenceHelpers.ts`, `resurgenceHelpers.test.ts`, `types.ts`, `MarketIntelView.tsx`):**
+     - 4 silah slug'ı gerçek WFM slug'larıyla düzeltildi (`tenet_arca_plasmor`, `kuva_seer`, `kuva_twin_stubbas`, `kuva_brakk`) ve slug-ad bütünlük testi eklendi.
+     - 2 alt görünüm: `👑 Varzia · Plat/Aya ROI` ve `☠️ Lich & Sister Fiyatlandırıcı` (tek tık fısıltı kopyalama).
+- **Supervisor Denetimi:**
+  - `search_adversary_auctions` güvenlik doğrulaması, `intel.rs` şema testi ve frontend bileşenleri incelendi; Linux + Windows çapraz derleme ilk turda 0 hata / 0 uyarıyla geçti.
+- **Doğrulama çıktıları:**
+  - `cargo test` → **333 passed, 0 failed** (+8 yeni Rust testi)
+  - `npm test` → **147 passed, 0 failed** (+7 yeni frontend testi; **toplam 480 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`82` modül, `477.33 kB` JS / `140.97 kB` gzip)
+
+
 
 
 

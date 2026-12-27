@@ -201,6 +201,22 @@ pub(crate) async fn wfm_search_riven_auctions(
     blocking(state.wfm.clone(), move |wfm| wfm.search_riven_auctions(&weapon_url_name)).await
 }
 
+/// What Kuva Lich or Tenet Sister weapons go for among sellers who are online.
+#[tauri::command]
+pub(crate) async fn wfm_search_adversary_auctions(
+    state: State<'_, AppState>,
+    kind: String,
+    weapon: Option<String>,
+    element: Option<String>,
+    has_ephemera: Option<bool>,
+    min_damage: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    blocking(state.wfm.clone(), move |wfm| {
+        wfm.search_adversary_auctions(&kind, weapon.as_deref(), element.as_deref(), has_ephemera, min_damage)
+    })
+    .await
+}
+
 /// Post a revealed riven as an auction on warframe.market.
 #[tauri::command]
 pub(crate) async fn wfm_create_riven_auction(
