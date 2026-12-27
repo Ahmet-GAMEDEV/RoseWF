@@ -716,17 +716,18 @@ impl ItemAgg {
 
     /// Price of the unranked, intact form, if it sold.
     pub fn base_price(&self) -> Option<f64> {
-        (self.base_volume > 0.0).then(|| self.base_turnover / self.base_volume)
+        (self.base_volume > 0.0).then_some(self.base_turnover / self.base_volume)
     }
 
     /// Price of a radiant relic, if one sold.
     pub fn radiant_price(&self) -> Option<f64> {
-        (self.radiant_volume > 0.0).then(|| self.radiant_turnover / self.radiant_volume)
+        (self.radiant_volume > 0.0).then_some(self.radiant_turnover / self.radiant_volume)
     }
 
     /// Price and volume at `rank`, if that is the highest rank and it sold.
     fn at_top_rank(&self, rank: u32) -> Option<(f64, f64)> {
-        (self.top_rank == Some(rank) && self.top_volume > 0.0).then(|| (self.top_turnover / self.top_volume, self.top_volume))
+        (self.top_rank == Some(rank) && self.top_volume > 0.0)
+            .then_some((self.top_turnover / self.top_volume, self.top_volume))
     }
 
     /// Volume-weighted median price, of the base form if it sold at all.
@@ -2021,7 +2022,7 @@ fn sales_by_slug(input: &Inputs) -> HashMap<&str, Sales> {
                 None if ranked => return None,
                 None => (sum.price(), sum.volume),
             };
-            (price.is_finite() && price > 0.0).then(|| (item.slug.as_str(), Sales { price, daily: volume / days }))
+            (price.is_finite() && price > 0.0).then_some((item.slug.as_str(), Sales { price, daily: volume / days }))
         })
         .collect()
 }

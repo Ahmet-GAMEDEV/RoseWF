@@ -418,7 +418,7 @@ fn weighted<'a>(rows: impl Iterator<Item = &'a StatBucket>) -> (Option<f64>, f64
             volume += v;
         }
     }
-    ((volume > 0.0).then(|| sum / volume), volume)
+    ((volume > 0.0).then_some(sum / volume), volume)
 }
 
 /// The realistic price at exactly this rank and refinement. Recent sales win when

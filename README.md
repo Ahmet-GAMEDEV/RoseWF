@@ -112,8 +112,8 @@ Settings, trade history, and caches are stored in `%LOCALAPPDATA%\RoseWF` (overr
 
 ```powershell
 # Prerequisites: Node.js 22+, Rust stable, MSVC Build Tools
-git clone https://github.com/Ahmet-GAMEDEV/frameforge-trader.git
-cd frameforge-trader
+git clone https://github.com/Ahmet-GAMEDEV/RoseWF.git
+cd RoseWF
 npm ci
 npx tauri build --bundles nsis
 ```
