@@ -126,3 +126,10 @@ test("the stats leave finished offers out", () => {
   ], NOW), { pending: 3, acceptable: 1, invited: 1, stale: 1, pendingPlat: 30 });
   assert.deepEqual(queueStats([], NOW), { pending: 0, acceptable: 0, invited: 0, stale: 0, pendingPlat: 0 });
 });
+
+test("in-game whisper entries without item or price summarize as whispers", () => {
+  const [group] = groupOffersByBuyer([offer(15, { from: "TennoBuyer", item: "", price: 0 })], NOW);
+  assert.equal(group.bundleSummary, "1 whisper");
+  assert.equal(group.hasAcceptable, true);
+});
+

@@ -1978,3 +1978,76 @@ fn the_snapshot_has_exactly_the_fields_the_frontend_knows() {
     assert!(snapshot["tradesToday"].is_u64() && snapshot["planVersion"].is_u64() && snapshot["managedBuys"].is_array());
 }
 
+#[test]
+fn chat_redux_add_tab_emits_incoming_whisper_offer_and_ignores_self_initiated_dm() {
+    let dir = std::env::temp_dir().join(format!("trader-test-{}-addtab", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let offered = Arc::new(Mutex::new(Vec::<Offer>::new()));
+    let seen = offered.clone();
+    let engine = Engine::new(
+        Arc::new(Wfm::new()),
+        dir.clone(),
+        Box::new(move |notice| {
+            if let Notice::Offer(o) = notice {
+                seen.lock().unwrap().push(o);
+            }
+        }),
+    );
+
+    let log_path = dir.join("EE.log");
+    std::fs::write(&log_path, "").unwrap();
+    let mut reader = GameLogReader::new(LogTail::from_end(log_path.clone()));
+    let t0 = Instant::now();
+
+    // Write a real incoming DM tab + a self-initiated DM tab (WHOIS + AddTab) + a public tab.
+    let mut file = std::fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+    writeln!(
+        file,
+        "10.000 Script [Info]: ChatRedux.lua: ChatRedux::AddTab: Adding tab with channel name: T_EN_EU to index 3\r\n\
+         11.000 Net [Info]: IRC out: WHOIS `SelfTarget\r\n\
+         11.200 Script [Info]: ChatRedux.lua: ChatRedux::AddTab: Adding tab with channel name: FSelfTarget\u{e000} to index 6\r\n\
+         12.000 Script [Info]: ChatRedux.lua: ChatRedux::AddTab: Adding tab with channel name: FRealBuyer\u{e006} to index 7\r"
+    )
+    .unwrap();
+
+    assert!(engine.read_game_log_at(&mut reader, t0));
+    assert!(reader.tabs.has_pending(), "incoming DM waits briefly to ensure no outgoing PRIVMSG follows");
+    assert!(engine.lock().events.is_empty());
+
+    // After 1 second with no outgoing PRIVMSG, the incoming buyer tab flushes even without new log lines.
+    assert!(!engine.read_game_log_at(&mut reader, t0 + Duration::from_secs(1)));
+    assert!(!reader.tabs.has_pending());
+
+    let events: Vec<Event> = engine.lock().events.drain(..).collect();
+    assert_eq!(events.len(), 1);
+    for event in events {
+        if let Event::Whisper(w) = event {
+            engine.on_whisper(w);
+        }
+    }
+
+    let got = offered.lock().unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].from, "RealBuyer");
+    assert!(got[0].item.is_empty());
+    assert_eq!(got[0].price, 0);
+    assert!(got[0].accept, "incoming whisper alert plays the accept chime");
+    assert_eq!(got[0].reply, "/w RealBuyer Hi! Sure, inviting you now.");
+
+    // Blocked buyers stay silent on AddTab whispers too.
+    drop(got);
+    engine.block_buyer("BlockedBuyer");
+    engine.on_whisper(ParsedWfmWhisper {
+        from: "BlockedBuyer".into(),
+        item: None,
+        price: None,
+        direction: "sell",
+        incoming: true,
+    });
+    assert_eq!(offered.lock().unwrap().len(), 1, "blocked buyer must not trigger Offer/sound");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+

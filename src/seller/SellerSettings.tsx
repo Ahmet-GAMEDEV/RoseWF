@@ -99,8 +99,8 @@ const SWITCHES: { key: SwitchKey; label: string; hint: string }[] = [
   { key: "resumeOnStart", label: "Resume live selling when the app starts", hint: "Only if it was live when the app was closed." },
   { key: "autoCopyThankYou", label: "Copy a thank-you message automatically after a trade", hint: "Never sends key presses to the game; it only copies to the clipboard, and you send it with Ctrl+V + Enter." },
   { key: "minimizeToTray", label: "Minimize to the system tray when closing the window", hint: "The close button sends the app to the tray instead of quitting; right-click the tray icon to quit." },
-  { key: "soundAlerts", label: "Play a sound for new offers", hint: "Lowball offers play a different tone. You also hear a short sound when a trade completes." },
-  { key: "flashTaskbar", label: "Flash the taskbar for new offers", hint: "Does not flash while the window is in front or in the tray." },
+  { key: "soundAlerts", label: "Play a sound for incoming whispers & offers", hint: "Plays a chime on incoming whispers and offers (lowball offers play a warning tone), plus a short chord when a trade completes." },
+  { key: "flashTaskbar", label: "Flash the taskbar for incoming whispers & offers", hint: "Does not flash while the window is in front or in the tray." },
   { key: "autoCloseBuyOrders", label: "Close the WFM buy order automatically after a purchase", hint: "In Live mode, the buy order matching the item you bought (including ones you posted by hand) is closed or its quantity reduced." },
 ];
 

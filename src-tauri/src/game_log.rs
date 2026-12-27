@@ -4,6 +4,7 @@
 //! the log is plain file I/O; nothing here touches the game process.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 // ── Trade dialog parser ───────────────────────────────────────────────────────
 
@@ -281,9 +282,14 @@ pub fn parse_wfm_whisper(raw: &str) -> ParsedWfmWhisper {
     let from = if incoming {
         privmsg_idx
             .and_then(|i| extract_irc_sender(&raw[..i]))
+            .map(|s| strip_pua_glyphs(&s))
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Unknown".to_string())
     } else {
-        privmsg_target.unwrap_or_else(|| "Unknown".to_string())
+        privmsg_target
+            .map(|s| strip_pua_glyphs(&s))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Unknown".to_string())
     };
 
     // The phrase always describes whoever SENT the whisper's own stated
@@ -315,14 +321,172 @@ pub fn parse_wfm_whisper(raw: &str) -> ParsedWfmWhisper {
     ParsedWfmWhisper { from, item, price, direction, incoming }
 }
 
-fn sanitize_chat_item_name(s: &str) -> String {
-    let rank = s.chars().filter(|&c| ('\u{E000}'..='\u{F8FF}').contains(&c)).count();
-    let clean = s.chars()
+/// Strip Warframe's Private Use Area platform/rank glyphs (`U+E000..=U+F8FF`)
+/// and control characters from a player name or IRC target.
+pub fn strip_pua_glyphs(s: &str) -> String {
+    s.chars()
         .filter(|&c| !('\u{E000}'..='\u{F8FF}').contains(&c) && !c.is_control())
         .collect::<String>()
         .trim()
-        .to_string();
+        .to_string()
+}
+
+fn sanitize_chat_item_name(s: &str) -> String {
+    let rank = s.chars().filter(|&c| ('\u{E000}'..='\u{F8FF}').contains(&c)).count();
+    let clean = strip_pua_glyphs(s);
     if rank > 0 { format!("{clean} (R{rank})") } else { clean }
+}
+
+// ── Real EE.log incoming whisper tab detection ────────────────────────────────
+//
+// Warframe's `EE.log` does NOT record incoming private message bodies for
+// player privacy. Whenever another player whispers you, Warframe opens a direct
+// message tab prefixed with `F`:
+//   `74.588 Script [Info]: ChatRedux.lua: ChatRedux::AddTab: Adding tab with channel name: FPlayer\u{e006} to index 6`
+// Because opening a tab yourself (`/w Seller ...`) also logs `AddTab` alongside
+// an outgoing `IRC out: WHOIS` / `WHO` / `PRIVMSG` within ~1 second,
+// `WhisperTabTracker` holds each `AddTab` briefly and cancels it if an outgoing
+// IRC line for the same player arrives.
+
+const ADD_TAB_MARKER: &str = "ChatRedux::AddTab: Adding tab with channel name: ";
+const OUTGOING_TTL: Duration = Duration::from_secs(5);
+const SELF_INIT_HOLD: Duration = Duration::from_secs(1);
+const EMIT_DEDUPE_TTL: Duration = Duration::from_secs(3);
+const MAX_TRACKED_TABS: usize = 64;
+
+/// Extract the player name when Warframe opens a private DM tab in `EE.log`.
+/// Public, squad, clan, alliance, and relay tabs (`Q_`, `R_`, `T_`, `S`, `C`,
+/// `A`, `D`, etc.) do not carry the `F` prefix and return `None`.
+pub fn parse_chat_tab_added(line: &str) -> Option<String> {
+    let start = line.find(ADD_TAB_MARKER)? + ADD_TAB_MARKER.len();
+    let rest = &line[start..];
+    let end = rest.find(" to index ")?;
+    let channel = rest[..end].strip_prefix('F')?;
+    let player = strip_pua_glyphs(channel);
+    (!player.is_empty()).then_some(player)
+}
+
+/// Extract the target player from an outgoing IRC DM/lookup line
+/// (`IRC out: PRIVMSG`, `IRC out: WHOIS`, or `IRC out: WHO`).
+/// Public channels starting with `#` are ignored.
+pub fn parse_outgoing_irc_target(line: &str) -> Option<String> {
+    let idx = find_ascii_ci(line, "irc out:")?;
+    let rest = line[idx + 8..].trim_start();
+    let raw_target = if let Some(after) = rest.strip_prefix("PRIVMSG ") {
+        after.split(" :").next()?.trim()
+    } else if let Some(after) = rest.strip_prefix("WHOIS ") {
+        after.trim_end_matches(['\r', '\n']).trim()
+    } else {
+        rest.strip_prefix("WHO ")?.trim_end_matches(['\r', '\n']).trim()
+    };
+    let cleaned = strip_pua_glyphs(raw_target.trim_start_matches('`'));
+    (!cleaned.is_empty() && !cleaned.starts_with('#')).then_some(cleaned)
+}
+
+struct PendingWhisperTab {
+    player: String,
+    key: String,
+    seen_at: Instant,
+}
+
+/// Distinguishes incoming player whispers (`ChatRedux::AddTab: ... F<player>`)
+/// from self-initiated DMs (`IRC out: WHOIS / WHO / PRIVMSG <player>`).
+#[derive(Default)]
+pub struct WhisperTabTracker {
+    recent_outgoing: HashMap<String, Instant>,
+    recent_emitted: HashMap<String, Instant>,
+    pending_tabs: Vec<PendingWhisperTab>,
+}
+
+impl WhisperTabTracker {
+    pub fn clear(&mut self) {
+        self.recent_outgoing.clear();
+        self.recent_emitted.clear();
+        self.pending_tabs.clear();
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.pending_tabs.is_empty()
+    }
+
+    /// Record an outgoing IRC target and cancel any matching pending tab.
+    pub fn note_outgoing(&mut self, target: &str, now: Instant) {
+        let key = target.to_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        self.prune(now);
+        cap_map(&mut self.recent_outgoing, MAX_TRACKED_TABS);
+        self.recent_outgoing.insert(key.clone(), now);
+        self.pending_tabs.retain(|t| t.key != key);
+    }
+
+    /// Record that a full incoming WFM whisper was already parsed for `from`,
+    /// suppressing a redundant generic `AddTab` alert for the same player.
+    pub fn note_incoming_full(&mut self, from: &str, now: Instant) {
+        let key = from.to_lowercase();
+        if key.is_empty() || key == "unknown" {
+            return;
+        }
+        self.prune(now);
+        cap_map(&mut self.recent_emitted, MAX_TRACKED_TABS);
+        self.pending_tabs.retain(|t| t.key != key);
+        self.recent_emitted.insert(key, now);
+    }
+
+    /// Queue a newly opened `F<player>` tab unless it matches a recent outgoing
+    /// DM or an alert just emitted for the same player.
+    pub fn note_tab_added(&mut self, player: String, now: Instant) {
+        let key = player.to_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        self.prune(now);
+        if self.recent_outgoing.contains_key(&key)
+            || self.recent_emitted.contains_key(&key)
+            || self.pending_tabs.iter().any(|t| t.key == key)
+        {
+            return;
+        }
+        if self.pending_tabs.len() >= MAX_TRACKED_TABS {
+            self.pending_tabs.remove(0);
+        }
+        self.pending_tabs.push(PendingWhisperTab { player, key, seen_at: now });
+    }
+
+    /// Release pending tabs whose self-initiation window has elapsed without a
+    /// matching outgoing IRC line.
+    pub fn flush_ready(&mut self, now: Instant) -> Vec<String> {
+        self.prune(now);
+        let mut ready = Vec::new();
+        let mut remaining = Vec::with_capacity(self.pending_tabs.len());
+        for tab in self.pending_tabs.drain(..) {
+            if now.saturating_duration_since(tab.seen_at) >= SELF_INIT_HOLD {
+                if !self.recent_outgoing.contains_key(&tab.key) && !self.recent_emitted.contains_key(&tab.key) {
+                    cap_map(&mut self.recent_emitted, MAX_TRACKED_TABS);
+                    self.recent_emitted.insert(tab.key, now);
+                    ready.push(tab.player);
+                }
+            } else {
+                remaining.push(tab);
+            }
+        }
+        self.pending_tabs = remaining;
+        ready
+    }
+
+    fn prune(&mut self, now: Instant) {
+        self.recent_outgoing.retain(|_, seen| now.saturating_duration_since(*seen) < OUTGOING_TTL);
+        self.recent_emitted.retain(|_, seen| now.saturating_duration_since(*seen) < EMIT_DEDUPE_TTL);
+    }
+}
+
+fn cap_map(map: &mut HashMap<String, Instant>, max: usize) {
+    if map.len() >= max {
+        if let Some(oldest) = map.iter().min_by_key(|(_, seen)| **seen).map(|(k, _)| k.clone()) {
+            map.remove(&oldest);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -620,5 +784,113 @@ mod trade_dialog_tests {
         assert_eq!(parsed.received_plat, 15);
         assert_eq!(parsed.offered_items, vec![("Saryn Prime Chassis Blueprint".to_string(), 1)]);
         assert!(trade_buffer.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod whisper_tab_tests {
+    use super::*;
+
+    #[test]
+    fn chat_tab_added_extracts_dm_player_and_strips_pua_glyphs() {
+        let samples = [
+            (
+                "74.588 Script [Info]: ChatRedux.lua: ChatRedux::AddTab: Adding tab with channel name: FGodDragon\u{e006} to index 6",
+                Some("GodDragon"),
+            ),
+            (
+                "88.906 Script [Info]: ChatRedux.lua: ChatRedux::AddTab: Adding tab with channel name: FMr.FaHai\u{e000} to index 10\r",
+                Some("Mr.FaHai"),
+            ),
+            (
+                "120.000 Script [Info]: ChatRedux.lua: ChatRedux::AddTab: Adding tab with channel name: FCross Play User\u{e002} to index 7",
+                Some("Cross Play User"),
+            ),
+            (
+                "19.752 Script [Info]: ChatRedux.lua: ChatRedux::AddTab: Adding tab with channel name: Q_EN_EU to index 1",
+                None,
+            ),
+            (
+                "127.237 Script [Info]: ChatRedux.lua: ChatRedux::AddTab: Adding tab with channel name: S429782ade9f4dc3a12feb9c0 to index 1",
+                None,
+            ),
+            (
+                "19.752 Script [Info]: ChatRedux.lua: ChatRedux::AddTab: Adding tab with channel name: T_EN_EU to index 3",
+                None,
+            ),
+            (
+                "19.752 Script [Info]: ChatRedux.lua: ChatRedux::AddTab: Adding tab with channel name: F\u{e000} to index 6",
+                None,
+            ),
+        ];
+        for (line, expected) in samples {
+            assert_eq!(parse_chat_tab_added(line).as_deref(), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn outgoing_irc_target_parses_privmsg_whois_who_and_ignores_channels() {
+        assert_eq!(
+            parse_outgoing_irc_target("88.663 Net [Info]: IRC out: WHOIS `TennoSeller\r").as_deref(),
+            Some("TennoSeller"),
+        );
+        assert_eq!(
+            parse_outgoing_irc_target("88.663 Net [Info]: IRC out: WHO TennoSeller\u{e000}").as_deref(),
+            Some("TennoSeller"),
+        );
+        assert_eq!(
+            parse_outgoing_irc_target("10.4 Net [Info]: IRC out: PRIVMSG Someone\u{e000} :Hi! I want to buy").as_deref(),
+            Some("Someone"),
+        );
+        assert_eq!(parse_outgoing_irc_target("10.4 Net [Info]: IRC out: PRIVMSG #T_EN_EU :WTS Flow"), None);
+        assert_eq!(parse_outgoing_irc_target("10.4 Net [Info]: IRC out: JOIN #429782"), None);
+    }
+
+    #[test]
+    fn tracker_emits_incoming_dm_after_hold_and_suppresses_self_initiated_dms() {
+        let mut tracker = WhisperTabTracker::default();
+        let t0 = Instant::now();
+
+        // 1. Real incoming buyer whisper: no outgoing IRC line.
+        tracker.note_tab_added("BuyerOne".into(), t0);
+        assert!(tracker.has_pending());
+        assert!(tracker.flush_ready(t0 + Duration::from_millis(500)).is_empty());
+        assert_eq!(tracker.flush_ready(t0 + Duration::from_secs(1)), vec!["BuyerOne".to_string()]);
+        assert!(!tracker.has_pending());
+
+        // 2. Self-initiated DM with preceding WHOIS is suppressed immediately.
+        let t1 = t0 + Duration::from_secs(10);
+        tracker.note_outgoing("SellerA", t1);
+        tracker.note_tab_added("SellerA".into(), t1 + Duration::from_millis(200));
+        assert!(!tracker.has_pending());
+        assert!(tracker.flush_ready(t1 + Duration::from_secs(2)).is_empty());
+
+        // 3. Self-initiated DM with trailing PRIVMSG within 1s is canceled.
+        let t2 = t1 + Duration::from_secs(10);
+        tracker.note_tab_added("SellerB".into(), t2);
+        tracker.note_outgoing("sellerb", t2 + Duration::from_millis(300));
+        assert!(!tracker.has_pending());
+        assert!(tracker.flush_ready(t2 + Duration::from_secs(2)).is_empty());
+
+        // 4. Outgoing message to SellerC does NOT suppress simultaneous incoming BuyerTwo.
+        let t3 = t2 + Duration::from_secs(10);
+        tracker.note_outgoing("SellerC", t3);
+        tracker.note_tab_added("BuyerTwo".into(), t3 + Duration::from_millis(100));
+        assert_eq!(tracker.flush_ready(t3 + Duration::from_millis(1200)), vec!["BuyerTwo".to_string()]);
+
+        // 5. Full IRC in: whisper cancels duplicate pending AddTab for the same player.
+        let t4 = t3 + Duration::from_secs(10);
+        tracker.note_tab_added("BuyerThree".into(), t4);
+        tracker.note_incoming_full("buyerthree", t4 + Duration::from_millis(100));
+        assert!(tracker.flush_ready(t4 + Duration::from_secs(2)).is_empty());
+
+        // 6. Duplicate AddTab within dedupe TTL is suppressed; after TTL it alerts again.
+        let t5 = t4 + Duration::from_secs(10);
+        tracker.note_tab_added("BuyerFour".into(), t5);
+        assert_eq!(tracker.flush_ready(t5 + Duration::from_secs(1)), vec!["BuyerFour".to_string()]);
+        tracker.note_tab_added("BuyerFour".into(), t5 + Duration::from_secs(2));
+        assert!(tracker.flush_ready(t5 + Duration::from_secs(3)).is_empty());
+        tracker.note_tab_added("BuyerFour".into(), t5 + Duration::from_secs(5));
+        assert_eq!(tracker.flush_ready(t5 + Duration::from_secs(6)), vec!["BuyerFour".to_string()]);
     }
 }

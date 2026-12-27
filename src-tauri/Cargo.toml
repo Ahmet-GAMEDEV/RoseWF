@@ -1,6 +1,6 @@
 [package]
 name = "rosewf"
-version = "1.0.0"
+version = "1.0.1"
 description = "RoseWF — Automated warframe.market trading companion & market intelligence suite (fork of FrameForge)"
 license = "GPL-3.0-only"
 edition = "2021"

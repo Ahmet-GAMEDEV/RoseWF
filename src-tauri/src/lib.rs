@@ -260,8 +260,11 @@ fn seller_test_notification(app: tauri::AppHandle, state: State<AppState>) -> Re
 
 // ─── Notifications ────────────────────────────────────────────────────────────
 
-/// Title and body of the desktop notification for a buyer.
+/// Title and body of the desktop notification for a buyer or incoming whisper.
 fn format_offer_notification(o: &Offer) -> (String, String) {
+    if o.item.is_empty() {
+        return (format!("New whisper from {}", o.from), o.verdict.clone());
+    }
     let title = format!("{} wants to buy: {} ({}p)", o.from, o.item, o.price);
     let trend = match (o.trend, o.trend_pct) {
         (Some(Trend::Rising), Some(pct)) => format!(" · 1-week trend: ↗ +{pct:.0}% (rising)"),
@@ -674,5 +677,18 @@ mod tests {
         assert_eq!(swapped, pair("Trade completed · Bob", "Flow"));
         let nameless = format_sale_notification(&sale(" ", &["Flow"], 5), "sale");
         assert_eq!(nameless, pair("Sold: +5p", "Flow"));
+    }
+
+    #[test]
+    fn an_incoming_whisper_without_item_text_formats_cleanly() {
+        let mut o = sample_offer();
+        o.from = "TennoBuyer".into();
+        o.item.clear();
+        o.price = 0;
+        o.verdict = "New in-game whisper — check Warframe chat.".into();
+        assert_eq!(
+            format_offer_notification(&o),
+            pair("New whisper from TennoBuyer", "New in-game whisper — check Warframe chat."),
+        );
     }
 }

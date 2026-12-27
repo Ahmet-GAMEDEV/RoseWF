@@ -49,8 +49,14 @@ function OfferBody({ offer }: { offer: Offer }) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="font-semibold break-words">{offer.item}</span>
-        <span className="font-bold text-price-platinum">{offer.price}p</span>
+        {offer.item ? (
+          <>
+            <span className="font-semibold break-words">{offer.item}</span>
+            <span className="font-bold text-price-platinum">{offer.price}p</span>
+          </>
+        ) : (
+          <span className="orokin-badge text-void-teal">In-game whisper</span>
+        )}
         {offer.listedPrice != null && offer.diffPct != null && (
           <span className={`orokin-badge ${offer.diffPct < 0 ? "text-warning" : "text-success"}`}>
             listed {offer.listedPrice}p · {offer.diffPct > 0 ? "+" : ""}{offer.diffPct}%
@@ -153,7 +159,9 @@ export default function ToastStack({ soundAlerts, onInspect }: {
     <ul className="pointer-events-none fixed top-16 right-3 z-50 flex max-h-[calc(100%-5rem)] w-80 flex-col gap-2 overflow-y-auto" aria-live="polite" aria-label="Notifications">
       {cards.map(card => "offer" in card ? (
         <Toast key={card.id} onClose={() => dismiss(card.id)} tone={card.offer.accept ? "border-success/60" : "border-warning/60"}
-          title={<><span className="text-orokin-bright">{card.offer.from}</span> wants to buy</>}>
+          title={card.offer.item
+            ? <><span className="text-orokin-bright">{card.offer.from}</span> wants to buy</>
+            : <><span className="text-orokin-bright">{card.offer.from}</span> whispered you</>}>
           <OfferBody offer={card.offer} />
         </Toast>
       ) : "alert" in card ? (

@@ -20,8 +20,8 @@ use super::planner::{self, Config, Inputs, Listed, MissionStatusMode, OfferAutoC
 use super::reconcile::{self, Action, Limits, LiveOrder, Managed};
 use super::source::{self, GameData, Inventory};
 use crate::game_log::{
-    collect_trade_completion, contains_ascii_ci, detect_game_activity, parse_wfm_whisper, GameActivity, ParsedTrade,
-    ParsedWfmWhisper,
+    collect_trade_completion, contains_ascii_ci, detect_game_activity, parse_chat_tab_added, parse_outgoing_irc_target,
+    parse_wfm_whisper, GameActivity, ParsedTrade, ParsedWfmWhisper, WhisperTabTracker,
 };
 use crate::log_tail::LogTail;
 use crate::wfm::{NewOrder, Wfm};
@@ -532,6 +532,8 @@ struct GameLogReader {
     trade: String,
     /// Last reported, so only changes are passed on.
     activity: GameActivity,
+    /// Tracks Warframe `ChatRedux::AddTab` DM tabs vs outgoing IRC lines.
+    tabs: WhisperTabTracker,
 }
 
 /// Capacity a log buffer is cut back to once a burst has passed.
@@ -555,7 +557,13 @@ fn log_poll_interval(game_running: bool, since_text: Option<Duration>) -> Durati
 
 impl GameLogReader {
     fn new(tail: LogTail) -> Self {
-        Self { tail, carry: String::new(), trade: String::new(), activity: GameActivity::InHub }
+        Self {
+            tail,
+            carry: String::new(),
+            trade: String::new(),
+            activity: GameActivity::InHub,
+            tabs: WhisperTabTracker::default(),
+        }
     }
 }
 
@@ -1620,14 +1628,24 @@ impl Engine {
             if self.read_game_log(&mut reader) {
                 last_text = Some(Instant::now());
             }
-            let game_running = self.lock().game_running;
-            std::thread::sleep(log_poll_interval(game_running, last_text.map(|t| t.elapsed())));
+            let wait = if reader.tabs.has_pending() {
+                Duration::from_millis(250)
+            } else {
+                let game_running = self.lock().game_running;
+                log_poll_interval(game_running, last_text.map(|t| t.elapsed()))
+            };
+            std::thread::sleep(wait);
         }
     }
 
     /// Returns whether the log had anything new.
     fn read_game_log(&self, reader: &mut GameLogReader) -> bool {
+        self.read_game_log_at(reader, Instant::now())
+    }
+
+    fn read_game_log_at(&self, reader: &mut GameLogReader, now: Instant) -> bool {
         let mut grew = false;
+        let mut events = Vec::new();
         while let Some(chunk) = reader.tail.read() {
             grew = true;
             if chunk.restarted {
@@ -1638,16 +1656,25 @@ impl Engine {
                 }
                 reader.trade.clear();
                 reader.carry.clear();
+                reader.tabs.clear();
                 reader.trade.shrink_to(IDLE_LOG_BUFFER_BYTES);
                 reader.carry.shrink_to(IDLE_LOG_BUFFER_BYTES);
             }
             reader.carry.push_str(&chunk.text);
             let Some(end) = reader.carry.rfind('\n') else { continue };
             let lines: String = reader.carry.drain(..=end).collect();
-            let mut events = Vec::new();
             for line in lines.lines() {
+                if let Some(target) = parse_outgoing_irc_target(line) {
+                    reader.tabs.note_outgoing(&target, now);
+                }
                 if contains_ascii_ci(line, "(warframe.market)") {
-                    events.push(Event::Whisper(parse_wfm_whisper(line)));
+                    let parsed = parse_wfm_whisper(line);
+                    if parsed.incoming {
+                        reader.tabs.note_incoming_full(&parsed.from, now);
+                    }
+                    events.push(Event::Whisper(parsed));
+                } else if let Some(player) = parse_chat_tab_added(line) {
+                    reader.tabs.note_tab_added(player, now);
                 } else if !line.contains("PRIVMSG ") {
                     // Chat is other people's text and says nothing about us.
                     if let Some(activity) = detect_game_activity(line).filter(|a| *a != reader.activity) {
@@ -1663,10 +1690,21 @@ impl Engine {
             }
             release_excess(&mut reader.carry);
             release_excess(&mut reader.trade);
-            if !events.is_empty() {
-                self.lock().events.extend(events);
-                self.wake.notify_all();
-            }
+        }
+        // Flush any incoming DM tabs whose self-initiation window elapsed,
+        // even when EE.log wrote no further lines after `ChatRedux::AddTab`.
+        for from in reader.tabs.flush_ready(now) {
+            events.push(Event::Whisper(ParsedWfmWhisper {
+                from,
+                item: None,
+                price: None,
+                direction: "sell",
+                incoming: true,
+            }));
+        }
+        if !events.is_empty() {
+            self.lock().events.extend(events);
+            self.wake.notify_all();
         }
         grew
     }
@@ -1868,19 +1906,25 @@ impl Engine {
 
     fn on_whisper(&self, w: ParsedWfmWhisper) {
         (self.notify)(Notice::Whisper(w.clone()));
-        // Only people who want to buy from us; our own messages are not offers.
-        let (true, "sell", Some(item)) = (w.incoming, w.direction, w.item) else { return };
+        // Only people who want to buy from us (or opened a new DM tab); our own messages are not offers.
+        if !w.incoming || w.direction != "sell" {
+            return;
+        }
+        let buyer_clean = planner::single_line(&w.from);
+        let buyer_key = buyer_clean.to_lowercase();
+        if w.item.is_none() && (buyer_clean.is_empty() || buyer_clean == "Unknown") {
+            return;
+        }
         let price = u32::try_from(w.price.unwrap_or(0)).unwrap_or(u32::MAX);
-        let buyer_key = planner::single_line(&w.from).to_lowercase();
         let (mut offer, blocked, auto_blocked_name, prepared) = {
             let mut inner = self.lock();
             if !buyer_key.is_empty()
                 && inner.store.config.blocked_buyers.iter().any(|b| b.eq_ignore_ascii_case(&buyer_key))
             {
                 (None, true, None, None)
-            } else {
-                let (asking, line) = our_price(&item, &inner.store.managed, inner.plan.as_deref());
-                let offer = judge_offer(&w.from, &item, price, asking, line.map(|l| l.value), Utc::now());
+            } else if let Some(item) = w.item.as_deref() {
+                let (asking, line) = our_price(item, &inner.store.managed, inner.plan.as_deref());
+                let offer = judge_offer(&w.from, item, price, asking, line.map(|l| l.value), Utc::now());
                 let mut offer = Offer { trend_pct: line.map(|l| l.trend_pct), trend: line.map(|l| l.trend), ..offer };
                 let mut auto_blocked = None;
                 let mut prepared = None;
@@ -1900,22 +1944,46 @@ impl Engine {
                     *strikes = strikes.saturating_add(1);
                     offer.lowball_strikes = *strikes;
                     let limit = u32::from(inner.store.config.auto_block_lowball_strikes);
-                    if limit > 0 && offer.lowball_strikes >= limit {
-                        let clean = planner::single_line(&w.from);
-                        if !clean.is_empty() {
-                            inner.store.config.block_buyer(clean.clone());
-                            inner.store.config = inner.store.config.clone().sanitized();
-                            auto_blocked = Some(clean);
-                        }
+                    if limit > 0 && offer.lowball_strikes >= limit && !buyer_clean.is_empty() {
+                        inner.store.config.block_buyer(buyer_clean.clone());
+                        inner.store.config = inner.store.config.clone().sanitized();
+                        auto_blocked = Some(buyer_clean.clone());
                     }
                     prepared = self.prepare_save(&mut inner);
                 }
                 (Some(offer), false, auto_blocked, prepared)
+            } else {
+                // Warframe's EE.log omits incoming whisper bodies; we know the player
+                // opened a new direct-message tab, so alert the user immediately.
+                let offer = Offer {
+                    id: 0,
+                    at: Utc::now(),
+                    from: buyer_clean.clone(),
+                    item: String::new(),
+                    price: 0,
+                    listed_price: None,
+                    market_value: None,
+                    diff_pct: None,
+                    accept: true,
+                    verdict: "New in-game whisper — check Warframe chat.".to_string(),
+                    reply: format!("/w {buyer_clean} Hi! Sure, inviting you now."),
+                    trend_pct: None,
+                    trend: None,
+                    auto_copied: None,
+                    stage: OfferStage::New,
+                    counter_reply: None,
+                    lowball_strikes: 0,
+                };
+                (Some(offer), false, None, None)
             }
         };
         self.flush_save(prepared);
         if blocked {
-            self.log("info", format!("Blocked buyer muted: {} ({}, {}p)", w.from, item, price));
+            let detail = match w.item.as_deref() {
+                Some(item) => format!("{item}, {price}p"),
+                None => "in-game whisper".to_string(),
+            };
+            self.log("info", format!("Blocked buyer muted: {} ({detail})", w.from));
             return;
         }
         let Some(mut offer) = offer.take() else { return };
@@ -1925,7 +1993,11 @@ impl Engine {
                 format!("{name} was blocklisted automatically after {} lowball offers.", offer.lowball_strikes),
             );
         }
-        self.log("offer", format!("{} → {}: offered {}p. {}", offer.from, offer.item, offer.price, offer.verdict));
+        if offer.item.is_empty() {
+            self.log("offer", format!("New in-game whisper from {}.", offer.from));
+        } else {
+            self.log("offer", format!("{} → {}: offered {}p. {}", offer.from, offer.item, offer.price, offer.verdict));
+        }
         offer.auto_copied = self.copy_for_offer(&offer);
         match offer.auto_copied.as_deref() {
             Some("invite") => offer.stage = OfferStage::Invited,

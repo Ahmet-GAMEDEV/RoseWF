@@ -234,7 +234,9 @@ function WhisperQueuePanel({ offers, visible, onStage, onDismiss, onNextInvite, 
     <section className="orokin-card p-3" aria-label="Buyer whisper queue">
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <h2 className="text-13 font-bold text-orokin-bright">Buyer Queue</h2>
-        <span className="orokin-badge text-foreground">{stats.pending} pending · {stats.pendingPlat}p</span>
+        <span className="orokin-badge text-foreground">
+          {stats.pending} pending{stats.pendingPlat > 0 ? ` · ${stats.pendingPlat}p` : ""}
+        </span>
         {stats.invited > 0 && <span className="orokin-badge text-void-teal">{stats.invited} invited</span>}
         {stats.stale > 0 && <span className="orokin-badge text-danger">{stats.stale} overdue (&gt;4 min)</span>}
         {copyFailed && <span className="text-11 text-danger" role="alert">Could not copy to the clipboard, try again</span>}
@@ -287,8 +289,14 @@ function WhisperQueuePanel({ offers, visible, onStage, onDismiss, onNextInvite, 
                     <div key={o.id} className="flex flex-wrap items-center gap-1.5 border-t border-border/30 pt-1 first:border-t-0 first:pt-0">
                       <span className="text-11 text-muted">{time(o.at)}</span>
                       <span className={`orokin-badge ${STAGE_TONE[stage]}`}>{OFFER_STAGE_LABEL[stage]}</span>
-                      <span className="font-semibold">{o.item}</span>
-                      <span className="font-bold text-price-platinum">{o.price}p</span>
+                      {o.item ? (
+                        <>
+                          <span className="font-semibold">{o.item}</span>
+                          <span className="font-bold text-price-platinum">{o.price}p</span>
+                        </>
+                      ) : (
+                        <span className="orokin-badge text-void-teal">In-game whisper</span>
+                      )}
                       {o.listedPrice != null && o.diffPct != null && (
                         <span className={`orokin-badge ${o.diffPct < 0 ? "text-warning" : "text-success"}`}>
                           listed {o.listedPrice}p · {o.diffPct > 0 ? "+" : ""}{o.diffPct}%

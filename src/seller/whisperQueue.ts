@@ -87,6 +87,8 @@ function buyerGroup(offers: Offer[], nowMs: number): BuyerGroup {
   const oldest = oldestOffer(pending);
   const maxAgeSec = oldest ? offerAgeSec(oldest, nowMs) : 0;
   const bundle = pending.length > 0 ? pending : offers;
+  const bundlePlat = sumPlat(bundle);
+  const whisperOnly = bundlePlat === 0 && bundle.every(o => !o.item);
   return {
     player,
     offers,
@@ -98,7 +100,7 @@ function buyerGroup(offers: Offer[], nowMs: number): BuyerGroup {
     urgency: ageUrgency(maxAgeSec),
     allDone: pending.length === 0,
     bundleInvite: inviteWhisper(player),
-    bundleSummary: `${plural(bundle.length, "item")} · ${sumPlat(bundle)}p`,
+    bundleSummary: whisperOnly ? plural(bundle.length, "whisper") : `${plural(bundle.length, "item")} · ${bundlePlat}p`,
   };
 }
 

@@ -264,7 +264,7 @@ export default function App() {
         </div>
       </main>
       <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-surface/60 px-3 py-1 text-10 text-muted">
-        <span>RoseWF v1.0.0 — Final release. No further updates are planned.</span>
+        <span>RoseWF v1.0.1 — Final release. No further updates are planned.</span>
         <span>Fork of FrameForge · Licensed under GNU General Public License v3.0 (GPL-3.0)</span>
       </footer>
       <ToastStack

@@ -2,7 +2,13 @@
 
 All notable changes to **RoseWF** (forked from [FrameForge](https://github.com/WyrmStudios/FrameForge)) are documented here.
 
-## v1.0.0 — Final Release (No Further Updates Planned)
+## v1.0.1 — Final Release Hotfix (No Further Updates Planned)
+
+### Bug Fix — Incoming In-Game Whisper Alerts & Sound Chime
+- **Fixed missing sound/notification on incoming buyer whispers:** Warframe's `EE.log` does not record incoming private message bodies (`IRC in: PRIVMSG ...`), only `ChatRedux::AddTab: Adding tab with channel name: F<Player><PUA> to index <N>` when another player opens a whisper tab. RoseWF now parses real `ChatRedux::AddTab` DM events, strips trailing Warframe PUA platform glyphs, suppresses self-initiated whispers (`IRC out: WHOIS / WHO / PRIVMSG`), respects blocked buyers and Quiet Hours, and immediately fires the notification chime, Windows taskbar flash, desktop notification, top-right Toast card, and Buyer Queue entry with one-click `/invite <Player>` & `"2 min"` buttons.
+- Preserves full item/price/lowball parsing whenever full WFM whisper lines are present, and prevents duplicate alerts.
+
+## v1.0.0 — Initial Public Release
 
 ### Rebrand, Identity & Distribution
 - Rebranded from *FrameForge Trader* to **RoseWF** (`v1.0.0`) with a custom glowing blue Warframe lotus-rose app icon (`32×32`, `128×128`, `256×256`, `512×512`, multi-size Windows `.ico`, macOS `.icns`).

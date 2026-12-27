@@ -7,14 +7,14 @@
   </p>
   <p>
     <a href="LICENSE"><img alt="License: GNU GPL v3.0" src="https://img.shields.io/badge/License-GNU%20GPL%20v3.0-blue.svg" /></a>
-    <img alt="Release: v1.0.0 Final" src="https://img.shields.io/badge/Release-v1.0.0%20Final-9ca3af.svg" />
+    <img alt="Release: v1.0.1 Final" src="https://img.shields.io/badge/Release-v1.0.1%20Final-9ca3af.svg" />
     <img alt="Platform: Windows" src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg" />
     <img alt="Stack: Rust + Tauri v2 + React 19" src="https://img.shields.io/badge/Stack-Rust%20%7C%20Tauri%20v2%20%7C%20React%2019-e0b454.svg" />
     <img alt="Warframe ToS Safe" src="https://img.shields.io/badge/Warframe%20ToS-Read--Only%20Safe-38d9c0.svg" />
   </p>
 </div>
 
-> **Final Release Notice:** **RoseWF v1.0.0** is the **final, complete version** of this project. **No further updates or maintenance are planned.** It is published publicly as-is under the **GNU General Public License v3.0 (GPL-3.0)** — anyone is welcome to fork, customize, or continue development (see the included AI contributor kit below).
+> **Final Release Notice:** **RoseWF v1.0.1** is the **final, complete version** of this project. **No further updates or maintenance are planned.** It is published publicly as-is under the **GNU General Public License v3.0 (GPL-3.0)** — anyone is welcome to fork, customize, or continue development (see the included AI contributor kit below).
 
 ---
 
@@ -101,7 +101,7 @@ RoseWF is built in Rust + React with aggressive, verified memory discipline:
 ### Option A — Download Ready-to-Run Windows `.exe` (End Users)
 1. Go to the repository's **[Releases](../../releases)** page (or the latest green **[GitHub Actions → CI & Windows Build](../../actions/workflows/ci.yml)** artifact `RoseWF-windows-x64`).
 2. Download either:
-   - **`RoseWF_1.0.0_x64-setup.exe`** (standard Windows installer), or
+   - **`RoseWF_1.0.1_x64-setup.exe`** (standard Windows installer), or
    - **`rosewf.exe`** (portable standalone executable — no install needed).
 3. Run **[FrameForge](https://github.com/WyrmStudios/FrameForge)** once so it refreshes your local inventory cache (`%LOCALAPPDATA%\FrameForge`).
 4. Launch **RoseWF**:
@@ -122,7 +122,7 @@ npx tauri build --bundles nsis
 ```
 
 Built executables:
-- Installer: `src-tauri/target/release/bundle/nsis/RoseWF_1.0.0_x64-setup.exe`
+- Installer: `src-tauri/target/release/bundle/nsis/RoseWF_1.0.1_x64-setup.exe`
 - Portable app: `src-tauri/target/release/rosewf.exe`
 - Dry-run CLI planner: `cargo run --manifest-path src-tauri/Cargo.toml --bin plan`
 
@@ -149,7 +149,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings  
 
 ## Project Status (Final Release)
 
-**RoseWF v1.0.0 is the final version of this application.** No further updates, bug fixes, or new features are planned. The full source code, build workflows, and AI development guides are released publicly so the community can freely fork and extend it under the GPL-3.0 license.
+**RoseWF v1.0.1 is the final version of this application.** No further updates, bug fixes, or new features are planned. The full source code, build workflows, and AI development guides are released publicly so the community can freely fork and extend it under the GPL-3.0 license.
 
 ---
 
