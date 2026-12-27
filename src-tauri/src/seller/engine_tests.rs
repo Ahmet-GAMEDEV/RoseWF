@@ -1634,5 +1634,87 @@ fn lowball_shield_tracks_strikes_auto_blocks_and_silences_blocked_buyers() {
     assert!(rig.engine.snapshot().config.blocked_buyers.is_empty());
 }
 
+// ── Trade reserve and daily goal ─────────────────────────────────────────────
 
+#[test]
+fn reaching_the_daily_goal_makes_the_seller_invisible_at_once() {
+    let rig = Rig::new("goal", "old");
+    rig.engine.set_config(Config { daily_plat_goal: 100, invisible_at_daily_goal: true, ..Config::default() });
+    rig.engine.lock().game_running = true;
+    let mut worker = offline_worker();
+    let ran = || std::mem::take(&mut rig.engine.lock().run_now);
+    ran();
+
+    rig.engine.on_trade(&mut worker, trade("sale", &[], 0, 99), Mode::Live);
+    assert!(!rig.engine.snapshot().daily_goal_reached && statuses(&rig).is_empty() && !ran());
+    rig.engine.on_trade(&mut worker, trade("sale", &[], 0, 1), Mode::Live);
+    let state = rig.engine.snapshot();
+    assert!(state.daily_goal_reached && ran());
+    assert_eq!(statuses(&rig), ["invisible"]);
+    assert!(state.log.iter().any(|l| l.text == "Günlük 100p hedefine ulaştın, görünmez oldun."));
+    // Crossed once: later sales neither resend the status nor start a cycle.
+    rig.engine.on_trade(&mut worker, trade("sale", &[], 0, 5), Mode::Live);
+    assert_eq!(statuses(&rig).len(), 1);
+    assert!(!ran());
+    // Net platinum: a purchase takes it back under the goal.
+    rig.engine.on_trade(&mut worker, trade("purchase", &[], 10, 0), Mode::Live);
+    assert!(!rig.engine.snapshot().daily_goal_reached);
+}
+
+#[test]
+fn the_status_only_hides_at_the_goal_when_asked_to() {
+    let at = |platinum| Today { trades: 1, platinum };
+    let cfg = Config { daily_plat_goal: 100, invisible_at_daily_goal: true, ..Config::default() };
+    assert_eq!(wanted_status(true, at(99), false, &cfg), "ingame");
+    assert_eq!(wanted_status(true, at(100), false, &cfg), "invisible");
+    let shown = Config { invisible_at_daily_goal: false, ..cfg.clone() };
+    assert_eq!(wanted_status(true, at(100), false, &shown), "ingame");
+    let no_goal = Config { daily_plat_goal: 0, ..cfg };
+    assert_eq!(wanted_status(true, at(100), false, &no_goal), "ingame");
+    assert!(!goal_reached(0, &no_goal));
+}
+
+#[test]
+fn a_trade_that_starts_the_reserve_starts_a_cycle() {
+    let rig = Rig::new("reserve", "old");
+    let trade_reserve = planner::TradeReserve { enabled: true, reserve_trades: 1, min_price: 50 };
+    rig.engine.set_config(Config { daily_trades: 3, trade_reserve, ..Config::default() });
+    let mut worker = offline_worker();
+    let ran = || std::mem::take(&mut rig.engine.lock().run_now);
+    ran();
+    // Purchases hand over no items, but use up a trade all the same.
+    let mut buy = || {
+        rig.engine.on_trade(&mut worker, trade("purchase", &[], 1, 0), Mode::Trial);
+        (rig.engine.snapshot().reserve_active, ran())
+    };
+    assert_eq!(buy(), (false, false));
+    assert_eq!(buy(), (true, true));
+    assert_eq!(buy(), (false, false), "none left to protect");
+}
+
+#[test]
+fn today_is_the_utc_day_and_net_of_purchases() {
+    let sales = [
+        traded("2026-12-24T23:59:59Z", &["yesterday"], 500),
+        traded("2026-12-25T00:00:00Z", &["today"], 40),
+        traded("2026-12-25T11:00:00Z", &[], -15),
+    ];
+    let today = Today::of(&sales, now());
+    assert_eq!(today, Today { trades: 2, platinum: 25 });
+    let summary = summarize_sales(&sales, now());
+    assert_eq!((summary.today_count, summary.today_plat), (today.trades, today.platinum));
+}
+
+#[test]
+fn a_state_file_from_before_the_reserve_loads_with_it_switched_off() {
+    let rig = Rig::new("old-reserve", "old");
+    let old = r#"{ "config": { "minPrice": 7, "dailyTrades": 12 }, "managed": {}, "sales": [], "was_live": true }"#;
+    std::fs::write(rig.dir.join(STATE_FILE), old).unwrap();
+    let store = load_store(&rig.dir);
+    assert_eq!((store.config.min_price, store.config.daily_trades, store.was_live), (7, 12, true));
+    assert_eq!(store.config.trade_reserve, planner::TradeReserve::default());
+    assert_eq!((store.config.daily_plat_goal, store.config.invisible_at_daily_goal), (0, false));
+    let snapshot = serde_json::to_value(rig.engine.snapshot()).unwrap();
+    assert_eq!((&snapshot["reserveActive"], &snapshot["dailyGoalReached"]), (&json!(false), &json!(false)));
+}
 

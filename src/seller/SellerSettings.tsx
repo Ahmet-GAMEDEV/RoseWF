@@ -1,11 +1,15 @@
-import { memo, useEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
 import { formatMemoryMb } from "../shared/memoryGuard";
+import {
+  backupFilename, DEFAULT_TRADE_RESERVE, exportConfigJson, MAX_BACKUP_BYTES, parseConfigImport,
+} from "./configBackup";
+import { downloadText } from "./exportCsv";
 import { parseSlugs, STRATEGIES } from "./format";
 import { BTN } from "./tableTools";
-import type { BuyConfig, MemoryInfo, MissionStatusMode, Offer, OfferAutoCopy, SellerConfig, Strategy } from "./types";
+import type { BuyConfig, MemoryInfo, MissionStatusMode, Offer, OfferAutoCopy, SellerConfig, Strategy, TradeReserve } from "./types";
 
 type NumberKey = "maxListings" | "minPrice" | "minWeeklySales" | "dailyTrades" | "cycleMinutes" | "risingMarginPct";
 type SwitchKey = "sellSingles" | "keepUnbuiltSets" | "autoStatus" | "resumeOnStart" | "autoCopyThankYou" | "minimizeToTray" | "soundAlerts" | "flashTaskbar" | "autoCloseBuyOrders";
@@ -43,6 +47,13 @@ const BUY_NUMBERS: NumberField[] = [
   buy("maxItemPrice", "En yüksek eşya fiyatı (p)", "Tek eşyaya bundan fazla teklif verilmez.", 10, 5000),
 ];
 
+const reserveOf = (c: SellerConfig): TradeReserve => c.tradeReserve ?? DEFAULT_TRADE_RESERVE;
+const reserve = (key: "reserveTrades" | "minPrice", label: string, hint: string, min: number, max: number): NumberField => ({
+  key: `reserve-${key}`, label, hint, min, max,
+  get: c => reserveOf(c)[key],
+  set: (c, value) => ({ ...c, tradeReserve: { ...reserveOf(c), [key]: value } }),
+});
+
 const NUMBERS: NumberField[] = [
   ...BUY_NUMBERS,
   plain("maxListings", "En çok açık ilan", "Kalanlar sırada bekler, yer açıldıkça ilana girer.", 1, 100),
@@ -54,6 +65,13 @@ const NUMBERS: NumberField[] = [
   ducat("low", "15–25d", "Bu dukat değerindeki prime parçalar en az bu fiyata satılır, altı dukata ayrılır."),
   ducat("mid", "45–65d", "Aynı kural, orta değerli parçalar için."),
   ducat("high", "100d", "Aynı kural, en değerli parçalar için."),
+  reserve("reserveTrades", "Son kaç takasta devreye girsin", "Bugün bu kadar veya daha az takas hakkın kalınca koruma başlar.", 1, 20),
+  reserve("minPrice", "Koruma taban fiyatı (p)", "Koruma sürerken bundan ucuz ilanlar (prime parçalar dahil) kapatılır.", 10, 5000),
+  {
+    key: "dailyPlatGoal", label: "Günlük platin hedefi (p)", hint: "Bugünkü net kazanç (UTC); alımlar düşülür. 0: kapalı.", min: 0, max: 50000,
+    get: c => c.dailyPlatGoal ?? 0,
+    set: (c, value) => ({ ...c, dailyPlatGoal: value }),
+  },
 ];
 
 const SWITCHES: { key: SwitchKey; label: string; hint: string }[] = [
@@ -128,8 +146,69 @@ function MemoryPanel({ onTrimUiMemory }: { onTrimUiMemory?: () => void }) {
   );
 }
 
+/** Resolves to whether the backend took the settings. */
+type SaveConfig = (c: SellerConfig) => Promise<boolean>;
+
+function BackupPanel({ config, onSave }: { config: SellerConfig; onSave: SaveConfig }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ text: string; warnings: string[]; failed: boolean } | null>(null);
+  const failed = (text: string) => setResult({ text, warnings: [], failed: true });
+
+  const save = () => {
+    try {
+      downloadText(backupFilename(), exportConfigJson(config), "application/json");
+      setResult(null);
+    } catch (e) {
+      failed(`Yedek indirilemedi: ${e}`);
+    }
+  };
+
+  const restore = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    // Otherwise choosing the same file again would not count as a change.
+    e.target.value = "";
+    if (!file) return;
+    // Checked before reading, so a huge file never gets into memory.
+    if (file.size > MAX_BACKUP_BYTES) return failed("Dosya çok büyük (en fazla 256 KB).");
+    setBusy(true);
+    setResult(null);
+    try {
+      const parsed = parseConfigImport(await file.text(), config);
+      if (!parsed.ok) failed(`Geri yüklenemedi: ${parsed.error}`);
+      else if (await onSave(parsed.config)) setResult({ text: "Ayarlar yedekten geri yüklendi.", warnings: parsed.warnings, failed: false });
+      else failed("Ayarlar kaydedilemedi, mevcut ayarların değişmedi.");
+    } catch (err) {
+      failed(`Dosya okunamadı: ${err}`);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <span className="text-muted">Yedekte parola, oturum veya token bulunmaz; yalnızca bu sayfadaki ayarlar, kilitli eşyalar ve engelli alıcı adları yer alır.</span>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={BTN} onClick={save}>Ayarları JSON İndir</button>
+        <button type="button" className={BTN} disabled={busy} onClick={() => input.current?.click()}>Yedekten Geri Yükle</button>
+        <input ref={input} type="file" accept=".json,application/json" className="hidden" aria-label="Ayar yedeği dosyası" onChange={restore} />
+      </div>
+      <span className="text-muted">Geri yükleme mevcut ayarların üzerine yazar ve hemen uygulanır. Dosyada olmayan ayarlar aynı kalır.</span>
+      {result && (
+        <div className={result.failed ? "text-danger" : "text-success"} role={result.failed ? "alert" : "status"}>
+          {result.text}
+          {result.warnings.length > 0 && (
+            <ul className="mt-1 list-disc pl-4 text-warning">
+              {result.warnings.map((warning, i) => <li key={i} className="break-words">{warning}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 function SellerSettings({ config, onSave, onTrimUiMemory }: {
-  config: SellerConfig; onSave: (c: SellerConfig) => void; onTrimUiMemory?: () => void;
+  config: SellerConfig; onSave: SaveConfig; onTrimUiMemory?: () => void;
 }) {
   const [draft, setDraft] = useState(() => numbers(config));
   // Values the backend clamped, or changed elsewhere, show up here again.
@@ -340,6 +419,27 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
               </>
             );
           })()}
+        </Group>
+        <Group title="Son Takas Koruması & Günlük Hedef">
+          <label className="flex cursor-pointer items-center gap-4">
+            <span className="flex-1"><span className="font-semibold">Son takas haklarını pahalı eşyalara sakla</span><br />
+              <span className="text-muted">Takas hakkın azalınca ucuz ilanlar kapatılır, hak yenilenince (UTC gece yarısı) yeniden açılır.</span></span>
+            <input type="checkbox" checked={reserveOf(config).enabled} className="size-4 shrink-0 accent-orokin"
+              onChange={e => onSave({ ...config, tradeReserve: { ...reserveOf(config), enabled: e.target.checked } })} />
+          </label>
+          {config.dailyTrades === 0 && (
+            <span className="text-warning">Devreye girmesi için yukarıda Günlük takas sınırı (&gt;0) belirleyin.</span>
+          )}
+          {["reserve-reserveTrades", "reserve-minPrice", "dailyPlatGoal"].map(numberRow)}
+          <label className="flex cursor-pointer items-center gap-4">
+            <span className="flex-1"><span className="font-semibold">Hedefe ulaşınca WFM'de görünmez ol</span><br />
+              <span className="text-muted">Canlı modda, çevrimiçi durumunu yönetme açıkken geçerli.</span></span>
+            <input type="checkbox" checked={config.invisibleAtDailyGoal ?? false} className="size-4 shrink-0 accent-orokin"
+              onChange={e => onSave({ ...config, invisibleAtDailyGoal: e.target.checked })} />
+          </label>
+        </Group>
+        <Group title="Ayarları Yedekle / Geri Yükle">
+          <BackupPanel config={config} onSave={onSave} />
         </Group>
       </div>
       <p className="text-muted">Kilitli eşya: {config.locked.length || "yok"}{config.locked.length > 0 && ". Kilidi Tutulan sekmesinden açabilirsin."}</p>

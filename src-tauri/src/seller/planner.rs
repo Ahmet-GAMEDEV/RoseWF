@@ -103,6 +103,36 @@ pub fn is_quiet_hour(hour: u8, q: &QuietHours) -> bool {
     }
 }
 
+/// Keeps the last trades of the day for items worth at least `min_price`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TradeReserve {
+    pub enabled: bool,
+    /// Active once this many trades, or fewer, are left today.
+    pub reserve_trades: u32,
+    pub min_price: u32,
+}
+
+impl Default for TradeReserve {
+    fn default() -> Self {
+        Self { enabled: false, reserve_trades: 5, min_price: 50 }
+    }
+}
+
+/// The price floor that applies after `trades_today` trades, and whether the
+/// trade reserve set it. Without a daily limit there is nothing to reserve, and
+/// with no trades left there is nothing to protect.
+pub fn effective_min_price(config: &Config, trades_today: u32) -> (u32, bool) {
+    let reserve = config.trade_reserve;
+    if reserve.enabled && config.daily_trades > 0 {
+        let left = config.daily_trades.saturating_sub(trades_today);
+        if left > 0 && left <= reserve.reserve_trades {
+            return (config.min_price.max(reserve.min_price), true);
+        }
+    }
+    (config.min_price, false)
+}
+
 const MAX_BLOCKED_BUYERS: usize = 200;
 
 fn yes() -> bool {
@@ -165,6 +195,14 @@ pub struct Config {
     /// Automatically block a player after this many lowball whispers (0 = badge only).
     #[serde(default)]
     pub auto_block_lowball_strikes: u8,
+    #[serde(default)]
+    pub trade_reserve: TradeReserve,
+    /// Net platinum to reach per UTC day. 0 = no goal.
+    #[serde(default)]
+    pub daily_plat_goal: u32,
+    /// Go invisible on warframe.market once the goal is reached.
+    #[serde(default)]
+    pub invisible_at_daily_goal: bool,
 }
 
 const THANK_YOU_MAX_CHARS: usize = 200;
@@ -206,6 +244,9 @@ impl Default for Config {
             quiet_hours: QuietHours::default(),
             blocked_buyers: Vec::new(),
             auto_block_lowball_strikes: 0,
+            trade_reserve: TradeReserve::default(),
+            daily_plat_goal: 0,
+            invisible_at_daily_goal: false,
         }
     }
 }
@@ -236,6 +277,9 @@ impl Config {
         self.quiet_hours.start_hour = self.quiet_hours.start_hour.min(23);
         self.quiet_hours.end_hour = self.quiet_hours.end_hour.min(23);
         self.auto_block_lowball_strikes = self.auto_block_lowball_strikes.min(10);
+        self.trade_reserve.reserve_trades = self.trade_reserve.reserve_trades.clamp(1, 20);
+        self.trade_reserve.min_price = self.trade_reserve.min_price.clamp(10, 5000);
+        self.daily_plat_goal = self.daily_plat_goal.min(50_000);
         let mut seen_buyers = HashSet::new();
         self.blocked_buyers.retain_mut(|name| {
             *name = single_line(name);
@@ -727,10 +771,13 @@ pub struct Inputs<'a> {
     pub listed: &'a HashMap<String, Listed>,
     /// Copies sold since FrameForge last updated the inventory, by key.
     pub sold: &'a HashMap<String, i64>,
+    /// Trades already made this UTC day.
+    pub trades_today: u32,
 }
 
 pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> Plan {
     let cfg = input.config;
+    let (min_price, reserve_active) = effective_min_price(cfg, input.trades_today);
     let sets = prime_sets(input.inventory, input.game, input.catalog);
     let mut held = holdings(input.inventory, input.game, input.catalog, &sets, cfg);
     for h in held.values_mut() {
@@ -848,7 +895,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         let sales = if h.kind == Kind::PrimePart {
             part_sales.get(unique.as_str()).copied()
         } else {
-            let floor = f64::from(cfg.min_price) * 0.7;
+            let floor = f64::from(min_price) * 0.7;
             if market.quick(h.item, h.rank, subtype).is_none_or(|q| q.median < floor) {
                 continue;
             }
@@ -865,7 +912,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         let worth = match h.kind {
             // Leave room for asks that sit above the sale value.
             Kind::PrimePart => beats_ducats_with((sales.value * 1.2).round() as u32, h.ducats, cfg.ducat_thresholds),
-            _ => sales.value >= f64::from(cfg.min_price) * 0.8,
+            _ => sales.value >= f64::from(min_price) * 0.8,
         };
         if worth {
             candidates.push(Candidate {
@@ -890,6 +937,9 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         score(b).total_cmp(&score(a)).then_with(|| a.item.slug.cmp(&b.item.slug))
     });
     let mut lines: Vec<SellLine> = Vec::new();
+    // Prime parts only the trade reserve keeps off the site today. They are worth
+    // selling tomorrow, so they must not be suggested for ducats.
+    let mut reserved: HashSet<&str> = HashSet::new();
     for c in &candidates {
         let key = &c.key;
         // Items far down the queue are shown with their sale value; asking for
@@ -909,9 +959,11 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         };
         let listed = input.listed.get(key).copied();
         // The least this item is listed for.
+        let ducat_floor = cfg.ducat_thresholds.for_part(c.ducats);
         let floor = match c.kind {
-            Kind::PrimePart => cfg.ducat_thresholds.for_part(c.ducats),
-            _ => cfg.min_price,
+            Kind::PrimePart if reserve_active => ducat_floor.max(min_price),
+            Kind::PrimePart => ducat_floor,
+            _ => min_price,
         };
         let base = match &book {
             Some(b) => floored_list_price(c.sales, b, listed, floor),
@@ -920,6 +972,10 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         // Judged without the margin: an item that only qualified thanks to it
         // would be removed after 48 hours and then listed afresh, again and again.
         if base < floor {
+            let usual = |b| floored_list_price(c.sales, b, listed, ducat_floor);
+            if reserve_active && c.kind == Kind::PrimePart && book.as_ref().map_or(base, usual) >= ducat_floor {
+                reserved.insert(key);
+            }
             continue;
         }
         let raised = book.as_ref().and_then(|b| rising_price(base, c.sales, b, listed, cfg.rising_margin_pct));
@@ -969,6 +1025,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         .iter()
         .filter(|(_, h)| h.kind == Kind::PrimePart && !locked.contains(h.item.slug.as_str()))
         .filter(|(_, h)| !selling.contains(h.key.as_str()) && !unknown.contains(&h.key))
+        .filter(|(_, h)| !reserved.contains(h.key.as_str()))
         .filter_map(|(unique, h)| {
             let quantity = h.spare() - used.get(unique.as_str()).copied().unwrap_or(0);
             let plat = part_sales
@@ -1009,6 +1066,10 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
     let near_sets = near_sets(&sets, input.catalog, &held, &used, &locked, &part_sales, market);
 
     let mut notes = Vec::new();
+    if reserve_active {
+        let left = cfg.daily_trades.saturating_sub(input.trades_today);
+        notes.push(format!("Son {left} takas hakkı kaldı: yalnızca ≥{min_price}p ilanlar açık tutuluyor."));
+    }
     if let Some(first) = failures.first() {
         notes.push(format!("{} eşyanın fiyatı alınamadı, bu turda onlara dokunulmadı. İlk hata: {first}", failures.len()));
     }

@@ -222,7 +222,7 @@ impl World {
     fn plan(&mut self, catalog: &Catalog, config: &Config) -> Plan {
         let inputs = Inputs {
             inventory: &self.inventory, game: &self.game, catalog, config,
-            listed: &HashMap::new(), sold: &HashMap::new(),
+            listed: &HashMap::new(), sold: &HashMap::new(), trades_today: 0,
         };
         plan(&inputs, &mut self.market, now())
     }

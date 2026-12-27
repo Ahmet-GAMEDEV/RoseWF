@@ -28,6 +28,17 @@ export interface SellerConfig {
   quietHours?: QuietHours;
   blockedBuyers?: string[];
   autoBlockLowballStrikes?: number;
+  tradeReserve?: TradeReserve;
+  /** Platinum to reach in a day; 0 = no goal. */
+  dailyPlatGoal?: number;
+  invisibleAtDailyGoal?: boolean;
+}
+
+/** Keeps the last trades of the day for offers worth at least `minPrice`. */
+export interface TradeReserve {
+  enabled: boolean;
+  reserveTrades: number;
+  minPrice: number;
 }
 
 /** Scheduled daily quiet window (local hour 0-23). */
@@ -196,6 +207,8 @@ export interface SellerState {
   gameRunning: boolean;
   inMission: boolean;
   inQuietHours?: boolean;
+  reserveActive?: boolean;
+  dailyGoalReached?: boolean;
   lastCycle: string | null;
   plan: Plan | null;
   planVersion: number;

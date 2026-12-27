@@ -40,6 +40,7 @@ struct World {
     cfg: Config,
     listed: HashMap<String, Listed>,
     sold: HashMap<String, i64>,
+    trades_today: u32,
 }
 
 impl World {
@@ -52,6 +53,7 @@ impl World {
             cfg: Config::default(),
             listed: HashMap::new(),
             sold: HashMap::new(),
+            trades_today: 0,
         }
     }
     fn add(&mut self, slug: &str, tags: &[&str], price: f64, weekly: f64) -> &mut MarketItem {
@@ -85,6 +87,7 @@ impl World {
         let catalog = Catalog::from_items(self.items.clone());
         let inputs = Inputs {
             inventory: &self.inv, game: &self.game, catalog: &catalog, config: &self.cfg, listed: &self.listed, sold: &self.sold,
+            trades_today: self.trades_today,
         };
         plan(&inputs, &mut self.market, now())
     }
@@ -762,4 +765,99 @@ fn the_strategy_is_balanced_for_old_settings_and_survives_saving() {
         assert_eq!(c.clone().sanitized().strategy, strategy);
         assert_eq!(serde_json::to_value(&c).unwrap()["strategy"], name);
     }
+}
+
+// ── Trade reserve ────────────────────────────────────────────────────────────
+
+fn reserve(daily_trades: u32, min_price: u32) -> Config {
+    let trade_reserve = TradeReserve { enabled: true, reserve_trades: 5, min_price: 50 };
+    Config { daily_trades, min_price, trade_reserve, ..Config::default() }
+}
+
+#[test]
+fn the_reserve_raises_the_floor_only_for_the_last_trades() {
+    let cfg = reserve(18, 5);
+    assert_eq!(effective_min_price(&cfg, 0), (5, false));
+    assert_eq!(effective_min_price(&cfg, 12), (5, false), "one more left than reserved");
+    assert_eq!(effective_min_price(&cfg, 13), (50, true), "exactly the reserve left");
+    assert_eq!(effective_min_price(&cfg, 17), (50, true));
+    for used in [18, 19, u32::MAX] {
+        assert_eq!(effective_min_price(&cfg, used), (5, false), "none left");
+    }
+    assert_eq!(effective_min_price(&reserve(0, 5), 13), (5, false), "no daily limit");
+    assert_eq!(effective_min_price(&reserve(18, 80), 13), (80, true), "never lowers the usual floor");
+    let off = Config { trade_reserve: TradeReserve { enabled: false, ..cfg.trade_reserve }, ..cfg };
+    assert_eq!(effective_min_price(&off, 13), (5, false));
+}
+
+#[test]
+fn only_dear_items_stay_listed_while_the_reserve_is_active() {
+    let mut w = World::new();
+    for (slug, price) in [("cheap", 20.0), ("dear", 60.0)] {
+        w.add(slug, &["mod"], price, 100.0).max_rank = Some(5);
+        w.own(slug, 2, Some(&[("0", 2)]));
+    }
+    w.cfg = reserve(18, 5);
+    w.trades_today = 12;
+    let p = w.plan();
+    assert_eq!(sold(&p), vec![("dear", 1), ("cheap", 1)]);
+    assert!(p.notes.is_empty());
+
+    w.trades_today = 13;
+    // Already open or not, the cheap one goes.
+    w.listed.insert("cheap|0|".into(), Listed { hours: 1.0, ..Default::default() });
+    let p = w.plan();
+    assert_eq!(sold(&p), vec![("dear", 1)]);
+    assert!(p.waiting.is_empty() && p.unknown.is_empty());
+    assert_eq!(p.notes, ["Son 5 takas hakkı kaldı: yalnızca ≥50p ilanlar açık tutuluyor."]);
+
+    // Midnight UTC: everything comes back.
+    w.trades_today = 0;
+    assert_eq!(w.plan().sell.len(), 2);
+}
+
+#[test]
+fn an_age_discount_stops_at_the_reserve_floor() {
+    let mut w = World::new();
+    w.add("dear", &["mod"], 55.0, 100.0).max_rank = Some(5);
+    w.own("dear", 2, Some(&[("0", 2)]));
+    w.market.asks.insert("dear".into(), vec![40.0, 55.0, 55.0]);
+    w.listed.insert("dear|0|".into(), Listed { hours: 100.0, ..Default::default() });
+    w.cfg = reserve(18, 5);
+    assert_eq!(w.plan().sell[0].price, 39);
+    w.trades_today = 15;
+    assert_eq!(w.plan().sell[0].price, 50);
+}
+
+#[test]
+fn prime_parts_held_back_by_the_reserve_are_not_sent_to_ducats() {
+    let mut w = World::new();
+    w.prime(5.0, (30.0, 2.0), 45);
+    w.game.mastered.insert("/L/foo".into());
+    w.own("Foo_Prime_A", 1, None);
+    w.own("Foo_Prime_B", 1, None);
+    w.cfg = reserve(18, 5);
+    let ducats = |p: &Plan| p.ducats.iter().map(|d| d.slug.clone()).collect::<Vec<_>>();
+    let p = w.plan();
+    assert_eq!(sold(&p), vec![("Foo_Prime_A", 1)]);
+    assert_eq!(ducats(&p), ["Foo_Prime_B"]);
+    w.trades_today = 13;
+    let p = w.plan();
+    assert!(p.sell.is_empty());
+    assert_eq!(ducats(&p), ["Foo_Prime_B"], "only what was worth ducats anyway");
+}
+
+#[test]
+fn reserve_and_goal_settings_are_optional_and_brought_into_range() {
+    let old: Config = serde_json::from_str(r#"{ "minPrice": 7 }"#).unwrap();
+    assert_eq!(old.trade_reserve, TradeReserve { enabled: false, reserve_trades: 5, min_price: 50 });
+    assert_eq!((old.daily_plat_goal, old.invisible_at_daily_goal), (0, false));
+    let clean = |reserve_trades, min_price, daily_plat_goal| {
+        let trade_reserve = TradeReserve { enabled: true, reserve_trades, min_price };
+        let c = Config { trade_reserve, daily_plat_goal, ..Config::default() }.sanitized();
+        (c.trade_reserve.reserve_trades, c.trade_reserve.min_price, c.daily_plat_goal)
+    };
+    assert_eq!(clean(0, 9, 0), (1, 10, 0));
+    assert_eq!(clean(20, 5000, 50_000), (20, 5000, 50_000));
+    assert_eq!(clean(21, 5001, 50_001), (20, 5000, 50_000));
 }

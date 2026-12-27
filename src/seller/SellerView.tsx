@@ -10,6 +10,7 @@ import { BTN, CopyButton, NUM, PLAIN_VIEW, SortHeader, TH, Toolbar, useRows, typ
 import {
   formatOfferAge, groupOffersByBuyer, nextActionableOffer, OFFER_STAGE_LABEL, offerStage, queueStats,
 } from "./whisperQueue";
+import { DEFAULT_TRADE_RESERVE } from "./configBackup";
 import { applyPreset, detectActivePreset, TRADE_PRESETS } from "./presets";
 
 const MODES: { id: Mode; label: string; hint: string; active: string }[] = [
@@ -107,6 +108,23 @@ function TradeAllowance({ used, limit }: { used: number; limit: number }) {
           <div className={`h-full rounded-r-3 ${full ? "bg-warning" : "bg-void-teal"}`} style={{ width: `${Math.min(100, (used / limit) * 100)}%` }} />
         </div>
       )}
+    </div>
+  );
+}
+
+/** Net platinum of the UTC day, which purchases can take below zero. */
+function DailyGoal({ plat, goal, reached }: { plat: number; goal: number; reached: boolean }) {
+  const shown = Math.min(goal, Math.max(0, plat));
+  return (
+    <div className="min-w-36" title="Bugünkü net platin / günlük hedef (UTC)">
+      <div className="flex justify-between gap-3 text-11">
+        <span className="font-semibold tabular-nums">Bugün: {plat}/{goal}p</span>
+        {reached && <span className="font-semibold text-success">✓ Hedef tamam!</span>}
+      </div>
+      <div className="mt-1 h-1.5 overflow-hidden rounded-3 bg-white/8" role="progressbar" aria-label="Günlük platin hedefi"
+        aria-valuemin={0} aria-valuemax={goal} aria-valuenow={shown}>
+        <div className={`h-full rounded-r-3 ${reached ? "bg-success" : "bg-orokin"}`} style={{ width: `${(shown / goal) * 100}%` }} />
+      </div>
     </div>
   );
 }
@@ -364,9 +382,11 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
   const run = useCallback((command: string, args?: Record<string, unknown>) => {
     setError(null);
     setConfirming(null);
-    return invoke(command, args).catch(e => setError(String(e))).finally(onChanged);
+    return invoke(command, args)
+      .then(() => true, e => { setError(String(e)); return false; })
+      .finally(onChanged);
   }, [onChanged]);
-  const saveConfig = useCallback((next: SellerConfig) => void run("seller_set_config", { config: next }), [run]);
+  const saveConfig = useCallback((next: SellerConfig) => run("seller_set_config", { config: next }), [run]);
   const toggleLock = (slug: string) => saveConfig({
     ...config,
     locked: config.locked.includes(slug) ? config.locked.filter(s => s !== slug) : [...config.locked, slug],
@@ -382,6 +402,9 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
   const shownError = error ?? state.error;
   const botOrders = state.managed.length + state.managedBuys.length;
   const buys = plan?.buy ?? [];
+  const dailyGoal = config.dailyPlatGoal ?? 0;
+  // As `effective_min_price` in planner.rs.
+  const reserveFloor = Math.max(config.minPrice, (config.tradeReserve ?? DEFAULT_TRADE_RESERVE).minPrice);
 
   const lockButton = (slug: string, name: string) => {
     const locked = config.locked.includes(slug);
@@ -460,6 +483,14 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
             ))}
           </div>
           <TradeAllowance used={state.tradesToday} limit={config.dailyTrades} />
+          {dailyGoal > 0 && (
+            <DailyGoal plat={state.salesSummary.todayPlat} goal={dailyGoal} reached={state.dailyGoalReached ?? false} />
+          )}
+          {state.reserveActive && (
+            <span className="orokin-badge text-orokin-bright" title="Son takas koruması aktif: ucuz ilanlar takas hakkın yenilenene kadar (UTC gece yarısı) kapalı">
+              🛡️ Son {Math.max(0, config.dailyTrades - state.tradesToday)} takas: ≥{reserveFloor}p
+            </span>
+          )}
           {state.gameRunning && (
             <span className={`orokin-badge ${state.inMission ? "text-warning" : "text-void-teal"}`} title="EE.log'a göre">
               {state.inMission ? "Görevde" : "Dojo · Orbiter"}

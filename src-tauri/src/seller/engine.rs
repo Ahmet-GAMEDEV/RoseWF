@@ -278,6 +278,10 @@ pub struct Snapshot {
     pub in_mission: bool,
     /// True while scheduled quiet hours are currently active.
     pub in_quiet_hours: bool,
+    /// Only the last trades of the day are left, and they are kept for dear items.
+    pub reserve_active: bool,
+    /// Today's net platinum has reached the daily goal.
+    pub daily_goal_reached: bool,
     pub last_cycle: Option<DateTime<Utc>>,
     #[serde(serialize_with = "shared_plan")]
     pub plan: Option<Arc<Plan>>,
@@ -394,6 +398,7 @@ impl Inner {
             all
         };
         let (username, trades_today, _) = self.seen.clone();
+        let sales_summary = summarize_sales(&self.store.sales, Utc::now());
         Snapshot {
             version: self.version,
             mode: self.mode,
@@ -403,6 +408,8 @@ impl Inner {
             game_running: self.game_running,
             in_mission: self.game_running && self.in_mission,
             in_quiet_hours: planner::is_quiet_hour(Local::now().hour() as u8, &self.store.config.quiet_hours),
+            reserve_active: planner::effective_min_price(&self.store.config, trades_today).1,
+            daily_goal_reached: goal_reached(sales_summary.today_plat, &self.store.config),
             last_cycle: self.last_cycle,
             plan: self.plan.clone(),
             plan_version: self.plan_version,
@@ -412,7 +419,7 @@ impl Inner {
             offers: self.offers.iter().cloned().collect(),
             sales: self.store.sales.iter().rev().take(50).cloned().collect(),
             trades_today,
-            sales_summary: summarize_sales(&self.store.sales, Utc::now()),
+            sales_summary,
             log: self.log.iter().cloned().collect(),
             config: self.store.config.clone(),
         }
@@ -1044,7 +1051,7 @@ impl Engine {
 
         let config = self.lock().store.config.clone();
         let amounts = stock_by_key(&inventory, &worker.game, &catalog, &config);
-        let (listed, sold) = {
+        let (listed, sold, trades_today) = {
             let mut inner = self.lock();
             let before = inner.store.pending.len();
             inner.store.pending.retain(|key, p| still_pending(p, amounts.get(key).copied(), now));
@@ -1056,13 +1063,22 @@ impl Engine {
                 .values()
                 .map(|m| (m.key.clone(), listed_state(m, now)))
                 .collect();
+            let trades_today = trades_on(&inner.store.sales, now);
             let prepared = if pruned { self.prepare_save(&mut inner) } else { None };
             drop(inner);
             self.flush_save(prepared);
-            (listed, sold)
+            (listed, sold, trades_today)
         };
         let mut plan = planner::plan(
-            &Inputs { inventory: &inventory, game: &worker.game, catalog: &catalog, config: &config, listed: &listed, sold: &sold },
+            &Inputs {
+                inventory: &inventory,
+                game: &worker.game,
+                catalog: &catalog,
+                config: &config,
+                listed: &listed,
+                sold: &sold,
+                trades_today,
+            },
             &mut worker.market,
             now,
         );
@@ -1414,10 +1430,10 @@ impl Engine {
         self.send_status(worker, want, game_running, today, config)
     }
 
-    /// Today's trade count and whether the player is on a mission.
-    fn trade_situation(&self) -> (u32, bool) {
+    /// Today's trades and whether the player is on a mission.
+    fn trade_situation(&self) -> (Today, bool) {
         let inner = self.lock();
-        (trades_on(&inner.store.sales, Utc::now()), inner.in_mission)
+        (Today::of(&inner.store.sales, Utc::now()), inner.in_mission)
     }
 
     /// Set the status, and say so when it is not what was set last.
@@ -1426,15 +1442,16 @@ impl Engine {
         worker: &mut Worker,
         want: &str,
         game_running: bool,
-        today: u32,
+        today: Today,
         config: &Config,
     ) -> Result<(), String> {
         self.wfm.set_status(want)?;
         if worker.status.as_ref().map(|s| s.0.as_str()) != Some(want) {
             let quiet = planner::is_quiet_hour(Local::now().hour() as u8, &config.quiet_hours) && config.quiet_hours.go_invisible;
             self.log("info", match want {
-                _ if out_of_trades(today, config) => format!("Bugünkü {today} takas hakkın doldu, görünmez oldun."),
+                _ if out_of_trades(today, config) => format!("Bugünkü {} takas hakkın doldu, görünmez oldun.", today.trades),
                 _ if quiet => "Sessiz saatler aktif, görünmez oldun.".to_string(),
+                _ if hides_at_goal(today, config) => format!("Günlük {}p hedefine ulaştın, görünmez oldun.", config.daily_plat_goal),
                 _ if !game_running => "Warframe kapalı, görünmez oldun.".to_string(),
                 "ingame" => "Durum: oyunda. Alıcılar sana yazabilir.".to_string(),
                 "online" => "Görevdesin, durum: çevrimiçi.".to_string(),
@@ -1593,17 +1610,18 @@ impl Engine {
         if trade.trade_type == "sale" {
             self.log("sale", format!("Satıldı: {} → {} ({}p)", sale.items.join(", "), sale.player, sale.platinum));
         }
-        let (auto_copy, prepared, config, today, next_buyer);
+        let (auto_copy, prepared, config, before, today, next_buyer);
         {
             // Purchases use up a daily trade too, so every trade is counted.
             let mut inner = self.lock();
             sale.thank_you = build_thank_you_whisper(&sale.player, &inner.store.config.thank_you_message);
             auto_copy = inner.store.config.auto_copy_thank_you;
+            before = Today::of(&inner.store.sales, sale.at);
             inner.store.sales.push(sale.clone());
             let extra = inner.store.sales.len().saturating_sub(SALES_KEPT);
             inner.store.sales.drain(..extra);
             config = inner.store.config.clone();
-            today = trades_on(&inner.store.sales, Utc::now());
+            today = Today::of(&inner.store.sales, sale.at);
             // Whoever was just served is no longer waiting.
             let partner = trade.with_player.trim();
             inner.offers.retain(|o| partner.is_empty() || !o.from.eq_ignore_ascii_case(partner));
@@ -1613,12 +1631,25 @@ impl Engine {
             prepared = self.prepare_save(&mut inner);
         }
         self.flush_save(prepared);
+        let reserving = |t: Today| planner::effective_min_price(&config, t.trades).1;
+        let at_goal = |t: Today| goal_reached(t.platinum, &config);
+        let crossed = (reserving(today) && !reserving(before)) || (at_goal(today) && !at_goal(before));
         // Do not wait for the next cycle: nobody should whisper any more.
-        if mode == Mode::Live && config.auto_status && out_of_trades(today, &config) {
-            let game_running = self.lock().game_running;
-            if let Err(e) = self.send_status(worker, "invisible", game_running, today, &config) {
-                self.log("error", format!("Durum güncellenemedi: {e}"));
+        if mode == Mode::Live && config.auto_status {
+            if out_of_trades(today, &config) {
+                let game_running = self.lock().game_running;
+                if let Err(e) = self.send_status(worker, "invisible", game_running, today, &config) {
+                    self.log("error", format!("Durum güncellenemedi: {e}"));
+                }
+            } else if crossed {
+                self.sync_status(worker, &config);
             }
+        }
+        // Cheap listings come down now. Set before the early return below: a
+        // purchase uses up a trade too. This is the worker's own thread, which
+        // looks at the flag before it sleeps again.
+        if crossed && mode != Mode::Stopped {
+            self.lock().run_now = true;
         }
         // Only said, never copied: the clipboard may hold the thank-you.
         if let Some(o) = next_buyer {
@@ -1914,14 +1945,38 @@ fn listed_state(m: &Managed, now: DateTime<Utc>) -> Listed {
     Listed { hours: hours(m.listed_at), hours_since_reprice: m.repriced_at.map(hours), current_price: Some(m.price) }
 }
 
-fn out_of_trades(today: u32, config: &Config) -> bool {
-    config.daily_trades > 0 && today >= config.daily_trades
+/// What was traded on one UTC day.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Today {
+    trades: u32,
+    /// Net: purchases subtract.
+    platinum: i64,
+}
+
+impl Today {
+    fn of(sales: &[Sale], now: DateTime<Utc>) -> Self {
+        let day = now.date_naive();
+        let platinum = sales.iter().filter(|s| s.at.date_naive() == day).map(|s| s.platinum).sum();
+        Self { trades: trades_on(sales, now), platinum }
+    }
+}
+
+fn out_of_trades(today: Today, config: &Config) -> bool {
+    config.daily_trades > 0 && today.trades >= config.daily_trades
+}
+
+fn goal_reached(today_plat: i64, config: &Config) -> bool {
+    config.daily_plat_goal > 0 && today_plat >= i64::from(config.daily_plat_goal)
+}
+
+fn hides_at_goal(today: Today, config: &Config) -> bool {
+    config.invisible_at_daily_goal && goal_reached(today.platinum, config)
 }
 
 /// The warframe.market status that fits the moment.
-fn wanted_status(game_running: bool, today: u32, in_mission: bool, config: &Config) -> &'static str {
+fn wanted_status(game_running: bool, today: Today, in_mission: bool, config: &Config) -> &'static str {
     let quiet = planner::is_quiet_hour(Local::now().hour() as u8, &config.quiet_hours) && config.quiet_hours.go_invisible;
-    if !game_running || out_of_trades(today, config) || quiet {
+    if !game_running || out_of_trades(today, config) || quiet || hides_at_goal(today, config) {
         return "invisible";
     }
     match config.mission_status_mode {

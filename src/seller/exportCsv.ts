@@ -50,8 +50,8 @@ export function planToCsv(plan: Plan): string {
 }
 
 /** Hands the text to the webview's download, without a dialog plugin. */
-export function downloadCsv(filename: string, content: string): void {
-  const url = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }));
+export function downloadText(filename: string, content: string, type: string): void {
+  const url = URL.createObjectURL(new Blob([content], { type: `${type};charset=utf-8` }));
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
@@ -61,3 +61,5 @@ export function downloadCsv(filename: string, content: string): void {
   // Not at once: the webview may still be reading it.
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+export const downloadCsv = (filename: string, content: string) => downloadText(filename, content, "text/csv");

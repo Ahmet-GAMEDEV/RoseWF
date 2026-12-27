@@ -840,3 +840,23 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `npm test` → **179 passed, 0 failed** (**toplam 540 otomatik test**)
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
 
+---
+
+### [Product Director P19 · Öncelik #1] Son Takas Hakkı Koruması (`Trade Reserve`), Günlük Platin Hedefi & Güvenli JSON Ayar Yedekle/Geri Yükle
+- **Durum:** Tamamlandı
+- **Commit:** `feat(seller): add Trade Reserve, Daily Plat Goal, and safe JSON config backup` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Son Takas Koruması & Günlük Hedef (`src-tauri/src/seller/planner.rs`, `engine.rs`, `lib.rs`):**
+     - `TradeReserve` (`enabled`, `reserve_trades` 1..=20, `min_price` 10..=5000), `daily_plat_goal` (0..=50_000) ve `invisible_at_daily_goal` geriye uyumlu `#[serde(default)]` olarak `Config`'e eklendi.
+     - `effective_min_price()` tek karar noktası olarak planlama, ön-filtre ve yaş indirim tabanını yönetir; koruma devredeyken geri çekilen Prime parçalar yanlışlıkla dukat önerisine düşmez.
+     - `engine.rs` içinde `Today` ile takas öncesi/sonrası geçiş yakalanır; eşik ilk aşıldığında anında durum güncellemesi/döngü tetiklenir, günlük hedef tuttuğunda `invisible_at_daily_goal` açıksa otomatik `invisible` olunur ve `Snapshot.reserveActive`/`dailyGoalReached` arayüze aktarılır.
+  2. **Güvenli JSON Ayar Yedekleme & UI (`src/seller/configBackup.ts`, `configBackup.test.ts`, `SellerSettings.tsx`, `SellerView.tsx`, `exportCsv.ts`):**
+     - Derleme zamanı zorunlu tek beyaz-liste şemasıyla (`Schema<SellerConfig>`) sıfır token/parola/gizli alan sızıntısı garantili JSON dışa aktarma ve 256 KB + prototype-pollution korumalı + Rust ile birebir aralık clamp'li geri yükleme eklendi (`downloadText` ortaklaştırıldı).
+     - `SellerSettings` içine iki yeni ayar kartı, `SellerView` komuta şeridine `🛡️ Son N takas: ≥Xp` rozeti ve günlük hedef ilerleme çubuğu eklendi.
+- **Supervisor Denetimi:** Tüm Rust/UI diff'leri, `configBackup.ts` sınır eşitlemeleri ve 26 yeni test (10 Rust + 16 frontend) bağımsız doğrulandı; `/tmp/p19` geçici klasörü temizlendi.
+- **Değişen dosyalar:** `src-tauri/src/lib.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/seller/contracts_tests.rs`, `src/seller/types.ts`, `src/seller/configBackup.ts` (yeni), `src/seller/configBackup.test.ts` (yeni), `src/seller/exportCsv.ts`, `src/seller/SellerSettings.tsx`, `src/seller/SellerView.tsx`
+- **Doğrulama çıktıları:**
+  - `cargo test` → **371 passed, 0 failed** (+10 yeni Rust testi)
+  - `npm test` → **195 passed, 0 failed** (+16 yeni frontend testi; **toplam 566 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`91` modül)

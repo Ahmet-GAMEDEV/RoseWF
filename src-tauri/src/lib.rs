@@ -613,6 +613,7 @@ pub fn plan_once() -> Result<seller::planner::Plan, String> {
         config: &config,
         listed: &listed,
         sold: &sold,
+        trades_today: 0,
     };
     Ok(seller::planner::plan(&inputs, &mut market, chrono::Utc::now()))
 }
