@@ -14,6 +14,7 @@ pub mod seller;
 mod watchlist;
 mod wfm;
 mod wfm_commands;
+mod world;
 
 use std::sync::{Arc, Mutex};
 
@@ -107,6 +108,15 @@ async fn market_intel_load(
         .map_err(|e| format!("Task: {e}"))?
 }
 
+/// The open void fissures and the open-world cycles, at most two minutes old.
+#[tauri::command]
+async fn live_world_load(state: State<'_, AppState>, force_refresh: Option<bool>) -> Result<world::LiveWorldState, String> {
+    let wfm = state.wfm.clone();
+    tauri::async_runtime::spawn_blocking(move || world::load(&wfm, force_refresh.unwrap_or(false)))
+        .await
+        .map_err(|e| format!("Task: {e}"))?
+}
+
 /// The whole sales history, for the CSV export.
 #[tauri::command]
 fn seller_all_sales(state: State<AppState>) -> Vec<Sale> {
@@ -163,6 +173,7 @@ fn app_memory_info(state: State<AppState>) -> MemoryInfo {
 #[tauri::command]
 fn app_trim_memory(app: tauri::AppHandle, state: State<AppState>) -> MemoryInfo {
     state.engine.trim_memory();
+    world::clear_memory_cache();
     if let Some(window) = app.get_webview_window("main") {
         if !window.is_visible().unwrap_or(true) {
             set_webview_low_memory(&window, true);
@@ -522,6 +533,7 @@ pub fn run() {
             watchlist_remove,
             watchlist_check_now,
             market_intel_load,
+            live_world_load,
             credentials::wfm_save_credentials,
             credentials::wfm_load_credentials,
             wfm_commands::fetch_wfm_items,
@@ -564,6 +576,7 @@ pub fn run() {
                     }
                     let _ = window.app_handle().emit("window-hidden", ());
                     window.state::<AppState>().engine.trim_memory();
+                    world::clear_memory_cache();
                     platform::trim_process_memory();
                 }
             }

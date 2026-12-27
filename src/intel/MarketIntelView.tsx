@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback,useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Empty, Panel } from "../seller/cards";
 import type { InspectedItem } from "../seller/lines";
@@ -14,7 +14,11 @@ import { StockpileAdvisor } from "./stockpileAdvisor";
 import { Leaders, ModFarms, MyRivens, PrimeFarms, RivenMarket, Segments } from "./templates";
 import type { CategoryShare, IntelCategory, MarketIntelReport } from "./types";
 
-type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics" | "sets" | "stockpile" | "baro" | "endo" | "resurgence" | "farm";
+// Its code, and with it its requests, only comes once the template is opened.
+const FissuresWorldTemplate = lazy(() => import("./fissuresWorld").then(m => ({ default: m.FissuresWorldTemplate })));
+
+type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics" | "sets" | "stockpile" | "baro" | "endo" | "resurgence" | "farm"
+  | "fissures";
 type WindowDays = 7 | 30;
 
 const TEMPLATES: [Template, string][] = [
@@ -30,6 +34,7 @@ const TEMPLATES: [Template, string][] = [
   ["endo", "⚡ Endo & Vosfor"],
   ["resurgence", "👑 Resurgence & Lich"],
   ["farm", "⏱️ Platin/Saat Farm"],
+  ["fissures", "🌀 Canlı Fissure & Döngüler"],
 ];
 
 function Shares({ shares, metric }: { shares: CategoryShare[]; metric: Metric }) {
@@ -174,6 +179,11 @@ function MarketIntelView({ onInspect }: { onInspect: (item: InspectedItem) => vo
           {template === "endo" && <EndoVosfor report={report} onInspect={onInspect} />}
           {template === "resurgence" && <ResurgenceLich varzia={report.varzia} onInspect={onInspect} />}
           {template === "farm" && <FarmPlanner rows={report.mission_farms} onInspect={onInspect} />}
+          {template === "fissures" && (
+            <Suspense fallback={<Empty>Yükleniyor…</Empty>}>
+              <FissuresWorldTemplate relics={report.relic_advisor} onInspect={onInspect} />
+            </Suspense>
+          )}
         </>
       )}
     </div>

@@ -860,3 +860,24 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `npm test` → **195 passed, 0 failed** (+16 yeni frontend testi; **toplam 566 otomatik test**)
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`91` modül)
+
+---
+
+### [Product Director P20 · Öncelik #2] Canlı Void Fissure × Envanter Relic Eşleştirici & Dünya Döngüleri Panosu (`🌀 Canlı Fissure & Döngüler`)
+- **Durum:** Tamamlandı
+- **Commit:** `feat(world): add Live Void Fissure x Relic Matcher and World Cycles template` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Bağımsız Canlı Dünya Modülü (`src-tauri/src/world.rs`, `src-tauri/src/lib.rs`):**
+     - `MarketIntelReport` önbelleğini kirletmeden 5 public WarframeStat endpoint'ini (`fissures`, `cetusCycle`, `vallisCycle`, `cambionCycle`, `zarimanCycle`) `std::thread::scope` ile paralel çeken, `fetched_at` tabanlı 2 dakikalık bellek+disk (`cache/world_live.json`) önbellekli `world::load` eklendi.
+     - Süresi dolmuş fissure'lar elenir, görev tipine + Railjack Storm (+2 dk) durumuna göre hız tahmini (`fast`/`medium`/`slow`) hesaplanır, kısmi/tam ağ kesintilerinde son kayıt veya kısmi veri notla gösterilir.
+     - `lib.rs` içine `live_world_load` komutu ve hem `app_trim_memory` hem tepsiye gizlenmede `world::clear_memory_cache()` eklendi.
+  2. **Relic Eşleştirici & 13. Şablon (`src/intel/fissureMatch.ts`, `fissureMatch.test.ts`, `fissuresWorld.tsx`, `MarketIntelView.tsx`):**
+     - `Omnia` fissure'ları `Lith/Meso/Neo/Axi` (Requiem hariç) ile eşleştirip envanterdeki en değerli 3 relic'e göre `Platin/Saat` veya `Dukat/Saat` sıralaması çıkarır; `FissuresWorldTemplate` `React.lazy` ile tembel (`13.44 kB`) yüklenir (açılmadan 0 HTTP).
+- **Supervisor Denetimi:** Tüm Rust/UI diff'leri, `fissureMatch.ts` ↔ `world.rs` JSON şema uyumu ve 24 yeni test (10 Rust + 14 frontend) bağımsız doğrulandı.
+- **Değişen dosyalar:** `src-tauri/src/world.rs` (yeni), `src-tauri/src/lib.rs`, `src/intel/fissureMatch.ts` (yeni), `src/intel/fissureMatch.test.ts` (yeni), `src/intel/fissuresWorld.tsx` (yeni), `src/intel/MarketIntelView.tsx`
+- **Doğrulama çıktıları:**
+  - `cargo test` → **381 passed, 0 failed** (+10 yeni Rust testi)
+  - `npm test` → **209 passed, 0 failed** (+14 yeni frontend testi; **toplam 590 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`93` modül, `fissuresWorld` ayrı `13.44 kB` tembel chunk)
+
