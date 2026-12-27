@@ -5,9 +5,9 @@
 //! it with warframe.market's items and DE's drop tables (needs the network):
 //! `cargo test syndicate_table_matches_the_live_data -- --ignored --nocapture`
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SyndicateKind {
     Augment,

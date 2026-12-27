@@ -7,9 +7,9 @@
 //! slugs with warframe.market (needs the network):
 //! `cargo test pack_arcanes_are_on_the_market -- --ignored --nocapture`
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Rarity {
     Common,
     Uncommon,

@@ -19,7 +19,8 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# "float_roundtrip": a stored market report reads back to the last bit.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "5"
 ureq = { version = "2", default-features = false, features = ["json", "native-tls"] }

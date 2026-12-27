@@ -800,20 +800,23 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`90` modül, açılış `index`: **66.78 kB** değişmeden korundu; 12 şablonlu `MarketIntelView`: `113.14 kB` tembel chunk)
 
+---
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+### [Product Director P18 · Öncelik #3] Parmak-İzli Hazır `MarketIntelReport` Disk Önbelleği (`<15 ms` Açılış) & Artık `.tmp` Temizliği
+- **Durum:** Tamamlandı
+- **Commit:** `perf(intel): add fingerprinted MarketIntelReport disk cache and stale tmp cleanup` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Parmak-İzli Ön-Hesaplanmış Rapor Önbelleği (`src-tauri/src/seller/intel.rs`, `endo_vosfor_data.rs`, `syndicate_data.rs`, `Cargo.toml`):**
+     - `MarketIntelReport` ve tüm alt struct/enum'larına (`Rarity`, `SyndicateKind`, `BaroVerdict`, `ArcaneVerdict` vb.) `Deserialize` eklendi; `&'static str` alanları `Cow<'static, str>` yapılarak `build_report` sırasında sıfır ekstra heap tahsisi korundu ve JSON çıktısı frontend `types.ts` ile %100 özdeş tutuldu.
+     - `serde_json` üzerinde `float_roundtrip` etkinleştirildi (**0 yeni crate**, `Cargo.lock` değişmedi) — böylece saklanan `f64` değerler bit-düzeyinde kayıpsız geri okunuyor.
+     - `compute_intel_fingerprint`: Dosya içeriği okumadan yalnızca `std::fs::metadata` (`exists` + `len` + `modified` nanosaniye) üzerinden 64-bit FNV-1a parmak izi hesaplar (`REPORT_SCHEMA_VERSION`, `window_days`, `today`, 7 kamu dosyası + `price_mirror.json` + günlük `history/price_history_*.json` + 4 FrameForge önbellek dosyası).
+     - `try_load_cached_report` / `save_cached_report`: `CachedIntelReport<&MarketIntelReport>` sıfır-klon serileştirme, `BufReader` streaming okuma, eksik gün/ayna raporları için 1 saatlik `INCOMPLETE_REPORT_TTL`, Baro/Varzia açılış-bitiş sınır geçişinde otomatik geçersiz kılma ve yükleme sırasında FrameForge envanter taraması değişirse bayat raporun yazılmasını önleyen `frameforge_fingerprint` TOCTOU koruması eklendi.
+  2. **Başlangıçta Artık `.tmp` Temizliği (`src-tauri/src/paths.rs`, `src-tauri/src/lib.rs`):**
+     - `paths::prune_stale_temp_files(dir, max_age)` eklendi: yalnızca uygulamanın kendi dizinlerinde (`""`, `cache`, `cache/stats`, `cache/drops`, `cache/history`) 1 saatten eski `.*.tmp` normal dosyalarını temizler (`file_type().is_file()` ile symlink/dizin dokunulmaz). `lib.rs::run()` başlangıcında çağrılır.
+- **Supervisor Denetimi:** Claude Opus tüm kodu eksiksiz yazıp `serde_json` yeniden derlemesi sırasında 10 dk zaman aşımına denk geldi; Supervisor olarak tüm diff'ler, `Cargo.lock` değişmediği, Baro/Varzia/TOCTOU korumaları ve 9 yeni Rust testi bağımsız doğrulandı.
+- **Değişen dosyalar:** `src-tauri/Cargo.toml`, `src-tauri/src/lib.rs`, `src-tauri/src/paths.rs`, `src-tauri/src/seller/endo_vosfor_data.rs`, `src-tauri/src/seller/intel.rs`, `src-tauri/src/seller/syndicate_data.rs`
+- **Doğrulama çıktıları:**
+  - `cargo test` → **353 passed, 0 failed** (+9 yeni Rust testi)
+  - `npm test` → **179 passed, 0 failed** (**toplam 532 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`90` modül, açılış `index`: **66.78 kB**)

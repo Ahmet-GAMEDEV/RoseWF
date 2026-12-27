@@ -121,10 +121,22 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
   - *Tamamlandı:* `wfm.rs`/`wfm_commands.rs`/`lib.rs` (yalnız GET istekli `wfm_audit_my_orders`, 30 varyant tavanı, `evaluate_order_health` kendi kullanıcı adı + ilan ID hariç tutma, yalnız `ingame` rakipler, `perTrade` paket birim fiyat koruması + JSON/TS sözleşme testi), `orderAudit.ts` + `quickPhrases.ts` (18 yeni frontend testi) ve `WfmTrading.tsx` ("🩺 İlanlarımı Tara", `Rakibi -1p geç`/`Rakiple eşitle`, `perTrade` çarpımlı tek-tık/toplu onaylı güncelleme, eskiyeni atlama, `ff_quick_phrases` hızlı fısıltı çubuğu) eklendi; 511 test (340 Rust + 171 frontend), Linux & Windows clippy 0 uyarı.
 - [x] **P17. [Öncelik #2] "Platin / Saat" Görev & Corrupted Vault Farm Planlayıcısı (`⏱️ Platin/Saat Farm`):**
   - *Tamamlandı:* Sıfır ek HTTP ile `intel.rs` (`MissionDropSummary`, `MissionFarmRow`, `mission_farm_planner` Capture/Disruption Rot C/Spy A+B+C/Endless AABC + 23 Deimos Corrupted Mod `1/23` EV, `is_event` dışlama, `<5p`/`<0.5/gün` çöp mod eleme, `debug_assert!` invaryantları + JSON/TS sözleşme testi) ve 12. şablon **"⏱️ Platin/Saat Farm"** (`farmPlanner.tsx`, `farmPlannerHelpers.ts`, Kapalı vs Radshare + `0.7× | 1.0× | 1.3×` kişisel hız çarpanı, 3 KPI, açılır ödül kırılımı) eklendi; 523 test (344 Rust + 179 frontend), Linux & Windows clippy 0 uyarı.
-- [ ] **P18. [Öncelik #3] Parmak-İzli Hazır `MarketIntelReport` Disk Önbelleği (`<15 ms` Açılış) & Artık `.tmp` Temizliği:**
-  - Metadata FNV-1a parmak-izli hazır rapor disk önbelleği (`~45 MB → <2 MB` pik RAM, `<15 ms` sekme yeniden açılışı) + açılışta eski `.tmp` dosya temizliği.
+- [x] **P18. [Öncelik #3] Parmak-İzli Hazır `MarketIntelReport` Disk Önbelleği (`<15 ms` Açılış) & Artık `.tmp` Temizliği:**
+  - *Tamamlandı:* `intel.rs` (`Cow<'static, str>` + `Deserialize` + sıfır yeni crate `serde_json` `float_roundtrip`, deterministik 64-bit FNV-1a metadata parmak izi, sıfır-klon `CachedIntelReport<&MarketIntelReport>`, Baro/Varzia sınır geçersiz kılması, FrameForge TOCTOU yarışı koruması ve eksik gün 1 saatlik TTL), `paths.rs::prune_stale_temp_files` (yalnız uygulama dizinlerindeki >1 saatlik `.*.tmp` dosyalarını güvenli temizleme, symlink/dizin korumalı) ve `lib.rs` açılış çağrısı eklendi; 532 test (353 Rust + 179 frontend), Linux & Windows clippy 0 uyarı.
+- [ ] **P21. [Öncelik #3 · RAM/CPU Optimizasyonu] Sıfır-DOM Streaming `wfm.rs` Emir Defteri Ayrıştırıcısı (`~20 MB → <200 KB` Pik RAM) & Bounded Streaming I/O:**
+  - `wfm.rs::item_orders_capped` `DeserializeSeed` streaming visitor (`CompactOrder`/`CompactUser`), 32 MB sınırlı `read_json_streaming`, `watchlist.rs`/`wfm_commands.rs` bellek sıkılaştırma.
+- [ ] **P19. [Öncelik #1 · Tamamlama] Son Takas Hakkı Koruması (`Trade Reserve`), Günlük Platin Hedefi & Güvenli JSON Ayar Yedekle/Geri Yükle:**
+  - `planner.rs`/`engine.rs` + hazır `configBackup.ts` entegrasyonu ve ayar/komuta çubuğu bağlantısı.
+- [ ] **P20. [Öncelik #2 · Tamamlama] Canlı Void Fissure × Envanter Relic Eşleştirici & Dünya Döngüleri Panosu:**
+  - `world.rs` + `live_world_load` + hazır `fissuresWorld.tsx` / `fissureMatch.ts` entegrasyonu.
 
+---
 
+## Final Sertleştirme, Tam Uyum & Ultra-Düşük RAM Optimizasyon Fazı (Yeni Özellik Yok)
 
-
-
+- [ ] **H1. Uçtan Uca Rust ↔ Frontend Sözleşme & Özellik Bütünlüğü Denetimi:**
+  - Tüm Tauri komutları, `invoke`/event adları, JSON alan sözleşmeleri, geriye uyumluluk, hata yönetimi ve tüm sekmelerin/şablonların birlikte kusursuz çalıştığının doğrulanması.
+- [ ] **H2. GUI Görsel Cilalama, Ultra-Düşük RAM & Sıfır Sızıntı Optimizasyonu:**
+  - Tüm React görünümlerinde render ağaçları, memoization, DOM/WebView2 bellek ayak izi, timer/listener/WebAudio temizliği ve responsive/Orokin görsel bütünlük optimizasyonu.
+- [ ] **H3. Satır Satır Rust Optimizasyonu, Güvenlik & Final Release Doğrulaması:**
+  - Kalan tahsis/klon temizliği, struct boyutları, Linux + Windows (`x86_64-pc-windows-gnu`) sıfır uyarı, tüm testler yeşil ve `[profile.release]` final ikili doğrulaması.

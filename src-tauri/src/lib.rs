@@ -476,6 +476,10 @@ fn notifier(app: tauri::AppHandle) -> Box<dyn Fn(Notice) + Send + Sync> {
 
 pub fn run() {
     init_logging();
+    let pruned = paths::prune_stale_temp_files(&paths::data_dir(), std::time::Duration::from_secs(3600));
+    if pruned > 0 {
+        tracing::info!("{pruned} eski geçici dosya silindi");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())

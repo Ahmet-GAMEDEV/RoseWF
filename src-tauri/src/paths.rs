@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// `%LOCALAPPDATA%\FrameForgeTrader`, or `FRAMEFORGE_TRADER_ROOT` when set.
 pub fn data_dir() -> PathBuf {
@@ -81,9 +81,90 @@ fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(from, to)
 }
 
+/// Delete what a crash during [`atomic_write`] left in `dir` and its cache
+/// directories: files named `.*.tmp`, last written more than `max_age` ago.
+/// A younger one may still be in use. Returns how many were deleted.
+pub fn prune_stale_temp_files(dir: &Path, max_age: Duration) -> usize {
+    let now = SystemTime::now();
+    let is_stale = |entry: &std::fs::DirEntry| {
+        let name = entry.file_name();
+        // `file_type` does not follow a symlink, so one is never a file here.
+        name.to_str().is_some_and(|n| n.starts_with('.') && n.ends_with(".tmp"))
+            && entry.file_type().is_ok_and(|t| t.is_file())
+            && entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > max_age))
+    };
+    ["", "cache", "cache/stats", "cache/drops", "cache/history"]
+        .iter()
+        .filter_map(|sub| std::fs::read_dir(dir.join(sub)).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter(|entry| is_stale(entry) && std::fs::remove_file(entry.path()).is_ok())
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    fn write_aged(path: &Path, age: Duration) {
+        std::fs::write(path, "x").unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() - age).unwrap();
+    }
+
+    #[test]
+    fn only_old_temporary_files_are_pruned() {
+        let dir = scratch("prune");
+        let subs = ["", "cache", "cache/stats", "cache/drops", "cache/history"].map(|s| dir.join(s));
+        let old = [".hidden", "notes.tmp", "state.json"];
+        for sub in &subs {
+            std::fs::create_dir_all(sub).unwrap();
+            write_aged(&sub.join(".state.json.123.0.tmp"), HOUR * 2);
+            write_aged(&sub.join(".fresh.123.1.tmp"), HOUR / 2);
+            for name in old {
+                write_aged(&sub.join(name), HOUR * 48);
+            }
+        }
+        // Not one of the directories this app writes to.
+        std::fs::create_dir(dir.join("other")).unwrap();
+        write_aged(&dir.join("other").join(".state.json.123.0.tmp"), HOUR * 2);
+
+        assert_eq!(prune_stale_temp_files(&dir, HOUR), subs.len());
+        assert_eq!(prune_stale_temp_files(&dir, HOUR), 0);
+        for sub in &subs {
+            assert!(!sub.join(".state.json.123.0.tmp").exists(), "{}", sub.display());
+            assert!(sub.join(".fresh.123.1.tmp").is_file(), "{}", sub.display());
+            assert!(old.iter().all(|name| sub.join(name).is_file()), "{}", sub.display());
+        }
+        assert_eq!(entries(&dir.join("other")), [".state.json.123.0.tmp"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directories_and_symlinks_are_not_pruned() {
+        let dir = scratch("prune-link");
+        write_aged(&dir.join("state.json"), HOUR * 48);
+        std::os::unix::fs::symlink(dir.join("state.json"), dir.join(".link.tmp")).unwrap();
+        std::fs::create_dir(dir.join(".dir.tmp")).unwrap();
+        // With no age allowed only their kind can save them.
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(prune_stale_temp_files(&dir, Duration::ZERO), 0);
+        assert_eq!(entries(&dir).len(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_directories_have_nothing_to_prune() {
+        let dir = scratch("prune-missing");
+        assert_eq!(prune_stale_temp_files(&dir, HOUR), 0);
+        assert_eq!(prune_stale_temp_files(&dir.join("nowhere"), HOUR), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// An empty directory of this test's own.
     fn scratch(name: &str) -> PathBuf {

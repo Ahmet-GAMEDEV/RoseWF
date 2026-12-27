@@ -4,13 +4,15 @@
 //! Loading ([`load`]) is separate from the pure analysis ([`build_report`]).
 //! Price files are read one at a time, straight into per-item sums.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::path::Path;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -136,14 +138,17 @@ const CATEGORIES: [(&str, &str); 7] = [
 
 // ─── Report ───────────────────────────────────────────────────────────────────
 
-#[derive(Clone, Debug, Default, Serialize)]
+/// A fixed text of the report: borrowed when built, owned when read back from disk.
+type Text = Cow<'static, str>;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MarketIntelReport {
     pub window_days: u32,
     /// Daily price files the figures rest on.
     pub sampled_days: u32,
     pub generated_at: DateTime<Utc>,
     /// `"relics.run"`, `"mirror"` or `"none"`.
-    pub price_source: &'static str,
+    pub price_source: Text,
     pub category_shares: Vec<CategoryShare>,
     pub top_by_volume: Vec<MarketMover>,
     pub top_by_turnover: Vec<MarketMover>,
@@ -179,10 +184,10 @@ pub struct MarketIntelReport {
     pub notes: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CategoryShare {
-    pub category: &'static str,
-    pub label: &'static str,
+    pub category: Text,
+    pub label: Text,
     pub volume: f64,
     pub volume_pct: f64,
     pub turnover: f64,
@@ -191,25 +196,25 @@ pub struct CategoryShare {
     pub avg_price: f64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MarketMover {
     pub name: String,
     pub slug: String,
-    pub category: &'static str,
+    pub category: Text,
     /// Price of the unranked (or intact) item where it has sold.
     pub median: f64,
     pub volume: f64,
     pub turnover: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DropSource {
     pub location: String,
     /// Percent.
     pub chance: f64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RelicSource {
     pub relic_name: String,
     pub rarity: String,
@@ -219,7 +224,7 @@ pub struct RelicSource {
     pub best_node: Option<DropSource>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PrimeFarmRow {
     pub name: String,
     pub slug: String,
@@ -230,7 +235,7 @@ pub struct PrimeFarmRow {
     pub relics: Vec<RelicSource>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModFarmRow {
     pub name: String,
     pub slug: String,
@@ -240,7 +245,7 @@ pub struct ModFarmRow {
     pub sources: Vec<DropSource>,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RivenMarketRow {
     pub weapon: String,
     pub weapon_slug: String,
@@ -257,7 +262,7 @@ pub struct RivenMarketRow {
     pub headline_price: f64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VeiledRivenRow {
     pub item_type: String,
     pub median: f64,
@@ -267,7 +272,7 @@ pub struct VeiledRivenRow {
     pub popularity: f64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OwnedRivenValuation {
     pub item_id: String,
     pub mod_name: String,
@@ -289,7 +294,7 @@ pub struct OwnedRivenValuation {
 }
 
 /// Copies of one relic in the inventory, by refinement.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OwnedRelicCounts {
     pub intact: u32,
     pub exceptional: u32,
@@ -298,7 +303,7 @@ pub struct OwnedRelicCounts {
     pub total: u32,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RelicRewardLine {
     pub name: String,
     /// `None` for what warframe.market does not list (Forma and the like).
@@ -310,7 +315,7 @@ pub struct RelicRewardLine {
     pub ducats: u32,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RelicAdvisorRow {
     /// "Axi A1", without " Relic".
     pub name: String,
@@ -337,14 +342,14 @@ pub struct RelicAdvisorRow {
     pub top_reward: Option<String>,
     pub top_reward_price: f64,
     /// "radshare", "sellSealed", "openIntact", "ducatFodder" or "noData".
-    pub verdict: &'static str,
+    pub verdict: Text,
     pub verdict_reason: String,
     /// Most valuable, then rarest, first.
     pub rewards: Vec<RelicRewardLine>,
 }
 
 /// One part a set needs.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SetPartLine {
     pub name: String,
     pub slug: String,
@@ -358,7 +363,7 @@ pub struct SetPartLine {
     pub owned: u32,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SetArbitrageRow {
     pub name: String,
     pub slug: String,
@@ -376,9 +381,9 @@ pub struct SetArbitrageRow {
     pub bottleneck_daily_vol: f64,
     pub bottleneck_part: String,
     /// "high", "medium" or "low".
-    pub liquidity: &'static str,
+    pub liquidity: Text,
     /// "assemble", "partOut" or "fair".
-    pub verdict: &'static str,
+    pub verdict: Text,
     pub vaulted: bool,
     /// From FrameForge's recipes; otherwise guessed from names, one of each part.
     pub exact_recipe: bool,
@@ -389,7 +394,7 @@ pub struct SetArbitrageRow {
     pub parts: Vec<SetPartLine>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HistoryPoint {
     /// "2026-12-25".
     pub date: String,
@@ -399,13 +404,13 @@ pub struct HistoryPoint {
 
 /// An item whose price is far from its average in the window. All figures are of
 /// the unranked, intact form.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StockpileRow {
     pub name: String,
     pub slug: String,
-    pub category: &'static str,
+    pub category: Text,
     /// "strongBuy", "buyDip", "sellPeak" or "watchRise".
-    pub signal: &'static str,
+    pub signal: Text,
     pub signal_reason: String,
     /// Volume-weighted price of the last two days with sales.
     pub latest_price: f64,
@@ -430,7 +435,7 @@ pub struct StockpileRow {
     pub history: Vec<HistoryPoint>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BaroVerdict {
     BuyProfit,
@@ -439,7 +444,7 @@ pub enum BaroVerdict {
     Untradable,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BaroItemRow {
     pub name: String,
     /// `None` for what warframe.market does not list.
@@ -459,7 +464,7 @@ pub struct BaroItemRow {
     pub verdict: BaroVerdict,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BaroReport {
     pub active: bool,
     pub location: String,
@@ -471,7 +476,7 @@ pub struct BaroReport {
 }
 
 /// A prime part as a source of ducats.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DucanatorRow {
     pub name: String,
     pub slug: String,
@@ -483,15 +488,15 @@ pub struct DucanatorRow {
     pub owned: u32,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SyndicateOfferRow {
     pub name: String,
     pub slug: String,
     pub kind: SyndicateKind,
     /// The warframe an augment is for.
-    pub warframe: Option<&'static str>,
+    pub warframe: Option<Text>,
     /// Everyone who sells it.
-    pub syndicates: &'static [&'static str],
+    pub syndicates: Vec<Text>,
     /// Kahl's prices are in Stock.
     pub standing_cost: u32,
     pub median: f64,
@@ -499,12 +504,12 @@ pub struct SyndicateOfferRow {
     /// 0 for what is not paid in standing.
     pub plat_per_25k: f64,
     /// "high", "medium" or "low".
-    pub liquidity: &'static str,
+    pub liquidity: Text,
 }
 
 /// A mod bought unranked, raised to its highest rank with Endo and sold. The
 /// `r10` fields are of `max_rank`, which is 10 for most.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModFlipRow {
     pub name: String,
     pub slug: String,
@@ -528,11 +533,11 @@ pub struct ModFlipRow {
     /// For the ranked copy, bought to be dissolved.
     pub endo_per_plat: f64,
     /// "high", "medium" or "low", of the ranked copy.
-    pub liquidity: &'static str,
+    pub liquidity: Text,
     pub value_score: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ArcaneVerdict {
     MergeSell,
@@ -542,7 +547,7 @@ pub enum ArcaneVerdict {
     Partial,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ArcaneArbitrageRow {
     pub name: String,
     pub slug: String,
@@ -568,7 +573,7 @@ pub struct ArcaneArbitrageRow {
     pub vosfor_per_plat: Option<f64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ArcanePackItem {
     pub name: String,
     pub slug: String,
@@ -583,10 +588,10 @@ pub struct ArcanePackItem {
 }
 
 /// One of Loid's collections: 200 Vosfor for three arcanes.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ArcanePackRow {
-    pub key: &'static str,
-    pub name: &'static str,
+    pub key: Text,
+    pub name: Text,
     pub arcane_count: usize,
     pub priced_count: usize,
     pub legendary_chance_pct: f64,
@@ -600,7 +605,7 @@ pub struct ArcanePackRow {
 }
 
 /// One of Varzia's relics against its price in Aya.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VarziaRelicRow {
     /// "Lith G9", without " Relic".
     pub name: String,
@@ -618,7 +623,7 @@ pub struct VarziaRelicRow {
 }
 
 /// A prime set that Varzia's relics hold parts of.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VarziaSetRow {
     pub name: String,
     pub slug: String,
@@ -629,7 +634,7 @@ pub struct VarziaSetRow {
     pub ending_soon: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VarziaReport {
     pub active: bool,
     pub expiry: Option<DateTime<Utc>>,
@@ -643,7 +648,7 @@ pub struct VarziaReport {
 }
 
 /// One valuable reward of a mission.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MissionDropSummary {
     pub name: String,
     pub slug: Option<String>,
@@ -656,7 +661,7 @@ pub struct MissionDropSummary {
 }
 
 /// What one cycle of a mission brings in on average, see `mission_farm_planner`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MissionFarmRow {
     /// "Lua / Apollo".
     pub node: String,
@@ -983,7 +988,7 @@ fn movers(aggregates: &Aggregates, scale: f64, catalog: &Catalog) -> Vec<MarketM
             MarketMover {
                 name: name.clone(),
                 slug: item.map_or_else(|| slugify(name), |i| i.slug.clone()),
-                category: category(name, item),
+                category: category(name, item).into(),
                 median: sum.price(),
                 volume: sum.volume * scale,
                 turnover: sum.turnover * scale,
@@ -1014,8 +1019,8 @@ fn category_shares(all: &[MarketMover]) -> Vec<CategoryShare> {
                 .filter(|m| m.category == category)
                 .fold((0.0, 0.0, 0), |(v, t, n), m| (v + m.volume, t + m.turnover, n + 1));
             CategoryShare {
-                category,
-                label,
+                category: category.into(),
+                label: label.into(),
                 volume: v,
                 volume_pct: percent(v, volume),
                 turnover: t,
@@ -1561,7 +1566,7 @@ fn relic_advisor(
                 sealed_volume,
                 top_reward: top.map(|l| l.name.clone()),
                 top_reward_price: top.map_or(0.0, |l| l.price),
-                verdict,
+                verdict: verdict.into(),
                 verdict_reason,
                 rewards: lines,
                 name,
@@ -1730,8 +1735,8 @@ fn set_row(
         set_daily_vol,
         bottleneck_daily_vol,
         bottleneck_part,
-        liquidity: liquidity(bottleneck_daily_vol),
-        verdict,
+        liquidity: liquidity(bottleneck_daily_vol).into(),
+        verdict: verdict.into(),
         vaulted: open.is_some_and(|open| !parts.iter().any(|p| open.contains(&p.slug))),
         exact_recipe,
         total_part_copies,
@@ -1909,7 +1914,7 @@ fn stockpile_signals(input: &Inputs, all: &[MarketMover]) -> Vec<StockpileRow> {
 
     let mut buys: Vec<StockpileRow> = Vec::new();
     let mut sells: Vec<StockpileRow> = Vec::new();
-    for item in all.iter().filter(|m| STOCKPILE_CATEGORIES.contains(&m.category)) {
+    for item in all.iter().filter(|m| STOCKPILE_CATEGORIES.contains(&m.category.as_ref())) {
         let Some(days) = input.daily.get(&item.name).filter(|d| d.len() >= MIN_SIGNAL_DAYS as usize) else { continue };
         let Some(stats) = price_stats(days) else { continue };
         // A sampled day without a sale counts as one of volume 0.
@@ -1920,7 +1925,7 @@ fn stockpile_signals(input: &Inputs, all: &[MarketMover]) -> Vec<StockpileRow> {
         let Some((signal, signal_reason)) = price_signal(&stats) else { continue };
 
         let slug = item.slug.as_str();
-        let (vaulted, owned) = match item.category {
+        let (vaulted, owned) = match item.category.as_ref() {
             "primeSet" => set_parts.get(slug).map_or((false, 0), |parts| {
                 let complete = parts.iter().map(|(p, qty)| count(&input.owned_parts, &p.slug) / (*qty).max(1)).min();
                 (!parts.iter().any(|(p, _)| is_open(&p.slug)), complete.unwrap_or(0))
@@ -1950,8 +1955,8 @@ fn stockpile_signals(input: &Inputs, all: &[MarketMover]) -> Vec<StockpileRow> {
         let row = StockpileRow {
             name: item.name.clone(),
             slug: item.slug.clone(),
-            category: item.category,
-            signal,
+            category: item.category.clone(),
+            signal: signal.into(),
             signal_reason,
             latest_price: stats.latest,
             sma_price: stats.mean,
@@ -2033,8 +2038,8 @@ fn syndicate_offers(catalog: &Catalog, sales: &HashMap<&str, Sales>) -> Vec<Synd
                 name: item.name.clone(),
                 slug: item.slug.clone(),
                 kind: offer.kind,
-                warframe: offer.warframe,
-                syndicates: offer.syndicates,
+                warframe: offer.warframe.map(Cow::Borrowed),
+                syndicates: offer.syndicates.iter().copied().map(Cow::Borrowed).collect(),
                 standing_cost: offer.standing_cost,
                 median: sold.price,
                 daily_volume: sold.daily,
@@ -2043,7 +2048,7 @@ fn syndicate_offers(catalog: &Catalog, sales: &HashMap<&str, Sales>) -> Vec<Synd
                 } else {
                     sold.price * 25_000.0 / f64::from(offer.standing_cost)
                 },
-                liquidity: liquidity(sold.daily),
+                liquidity: liquidity(sold.daily).into(),
             })
         })
         .collect();
@@ -2464,7 +2469,7 @@ fn build_mod_flips(input: &Inputs, scale: f64) -> Vec<ModFlipRow> {
                 roi_pct: percent(flip_profit, r0_price),
                 plat_per_1k_endo,
                 endo_per_plat: dissolve_endo / r10_price,
-                liquidity: liquidity(r10_daily_vol),
+                liquidity: liquidity(r10_daily_vol).into(),
                 value_score: plat_per_1k_endo * r10_daily_vol.sqrt(),
             })
         })
@@ -2571,8 +2576,8 @@ fn build_arcane_packs(input: &Inputs, sales: &HashMap<&str, Sales>) -> Vec<Arcan
                 .collect();
             let ev = calc_pack_ev(&drops, PACK_MIN_PRICE, PACK_MIN_DAILY);
             ArcanePackRow {
-                key: pack.key,
-                name: pack.name,
+                key: pack.key.into(),
+                name: pack.name.into(),
                 arcane_count: items.len(),
                 priced_count: items.iter().filter(|i| i.unit_price > 0.0).count(),
                 // From 0.0: an empty float sum is -0.0.
@@ -2588,7 +2593,7 @@ fn build_arcane_packs(input: &Inputs, sales: &HashMap<&str, Sales>) -> Vec<Arcan
             }
         })
         .collect();
-    rows.sort_by(|a, b| b.plat_per_1k_vosfor.total_cmp(&a.plat_per_1k_vosfor).then_with(|| a.name.cmp(b.name)));
+    rows.sort_by(|a, b| b.plat_per_1k_vosfor.total_cmp(&a.plat_per_1k_vosfor).then_with(|| a.name.cmp(&b.name)));
     rows
 }
 
@@ -3057,7 +3062,7 @@ pub fn build_report(mut input: Inputs) -> MarketIntelReport {
         window_days: input.window_days,
         sampled_days: input.sampled_days,
         generated_at: Utc::now(),
-        price_source: input.price_source,
+        price_source: input.price_source.into(),
         category_shares: category_shares(&all),
         top_by_volume: top(&all, |_| true, |m| m.volume),
         top_by_turnover: top(&all, |_| true, |m| m.turnover),
@@ -3156,6 +3161,10 @@ fn sample_offsets(window_days: u32) -> Vec<i64> {
     }
 }
 
+fn history_file(date: NaiveDate) -> String {
+    format!("price_history_{}.json", date.format("%Y-%m-%d"))
+}
+
 /// Delete daily price files from more than [`HISTORY_KEEP_DAYS`] ago.
 fn prune_history(dir: &Path, today: NaiveDate) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -3201,11 +3210,11 @@ fn load_history(wfm: &Wfm, dir: &Path, base: &str, window_days: u32, today: Naiv
     let (mut total, mut daily, mut days, mut failures) = (Aggregates::new(), DailyPrices::new(), 0, 0);
     for offset in sample_offsets(window_days) {
         let date = today - chrono::Duration::days(offset);
-        let file = format!("price_history_{}.json", date.format("%Y-%m-%d"));
+        let file = history_file(date);
         let path = dir.join(&file);
         if let Ok(fh) = std::fs::File::open(&path) {
             // Cached files were validated before atomic_write: stream straight in with zero temp map.
-            if parse_day_into_reader(std::io::BufReader::new(fh), &mut total, Some((&mut daily, date))).is_ok() {
+            if parse_day_into_reader(BufReader::new(fh), &mut total, Some((&mut daily, date))).is_ok() {
                 days += 1;
                 continue;
             }
@@ -3310,21 +3319,173 @@ fn load_public(wfm: &Wfm, cache: &Path, urls: &Urls, window_days: u32, force: bo
     input
 }
 
-/// Build the report. Blocks on the network and disk: call it off the UI thread.
+// ─── Report cache ─────────────────────────────────────────────────────────────
+
+/// Raise it when a field of the report or the way one is calculated changes:
+/// reports stored by an older version are then built anew.
+const REPORT_SCHEMA_VERSION: u32 = 1;
+const CATALOG_TTL: Duration = Duration::from_secs(24 * 3600);
+/// How long a report made without all of its price files is used: a day may have
+/// been published since, or relics.run be back.
+const INCOMPLETE_REPORT_TTL: Duration = Duration::from_secs(3600);
+
+/// The downloads every report needs, each with the age it is fetched again at.
+const PUBLIC_FILES: [(&str, Duration); 7] = [
+    ("drops/relics.json", DROPS_TTL),
+    ("drops/missionRewards.json", DROPS_TTL),
+    ("drops/modLocations.json", DROPS_TTL),
+    ("weekly_rivens_pc.json", WEEKLY_TTL),
+    ("void_trader.json", BARO_TTL),
+    ("vault_trader.json", VARZIA_TTL),
+    ("market_items.json", CATALOG_TTL),
+];
+const FRAMEFORGE_FILES: [&str; 4] =
+    ["inventory_state_cache.json", "items_cache.json", "recipes_cache.json", "riven_cache.json"];
+
+/// `cache/intel_report_{window_days}.json`. `R` is a reference when writing, so
+/// that the report is not copied for it.
+#[derive(Serialize, Deserialize)]
+struct CachedIntelReport<R = MarketIntelReport> {
+    schema_version: u32,
+    fingerprint: u64,
+    report: R,
+}
+
+/// 64-bit FNV-1a: unlike std's hasher, the same in every build.
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    /// Whether the file is there, its size and when it was written; not its contents.
+    fn write_file(&mut self, dir: &Path, name: &str) {
+        self.write(name.as_bytes());
+        let Ok(meta) = std::fs::metadata(dir.join(name)) else { return self.write(&[0]) };
+        let modified = meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+        self.write(&[1]);
+        self.write(&meta.len().to_le_bytes());
+        self.write(&modified.map_or(0, |d| d.as_nanos()).to_le_bytes());
+    }
+}
+
+/// Changes whenever a file the report is made from does, and with the day.
+fn compute_intel_fingerprint(cache: &Path, frameforge: &Path, window_days: u32, today: NaiveDate) -> u64 {
+    let mut hash = Fnv::new();
+    hash.write(&REPORT_SCHEMA_VERSION.to_le_bytes());
+    hash.write(&window_days.to_le_bytes());
+    hash.write(&today.num_days_from_ce().to_le_bytes());
+    for (name, _) in PUBLIC_FILES {
+        hash.write_file(cache, name);
+    }
+    hash.write_file(cache, "price_mirror.json");
+    let history = cache.join("history");
+    for offset in sample_offsets(window_days) {
+        hash.write_file(&history, &history_file(today - chrono::Duration::days(offset)));
+    }
+    hash.write(&frameforge_fingerprint(frameforge).to_le_bytes());
+    hash.0
+}
+
+/// The part of the fingerprint that FrameForge can change at any moment.
+fn frameforge_fingerprint(frameforge: &Path) -> u64 {
+    let mut hash = Fnv::new();
+    for name in FRAMEFORGE_FILES {
+        hash.write_file(frameforge, name);
+    }
+    hash.0
+}
+
+/// Whether the file exists and is younger than `ttl` at `now`.
+fn is_fresh(path: &Path, ttl: Duration, now: SystemTime) -> bool {
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    modified.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age < ttl)
+}
+
+/// Whether a full load would download nothing but missing price files.
+fn all_public_fresh(cache: &Path, now: SystemTime) -> bool {
+    PUBLIC_FILES.iter().all(|(name, ttl)| is_fresh(&cache.join(name), *ttl, now))
+}
+
+fn report_path(cache: &Path, window_days: u32) -> PathBuf {
+    cache.join(format!("intel_report_{window_days}.json"))
+}
+
+/// The stored report, if building it again would give the same one. Anything
+/// wrong with the file only means that it is not used.
+fn try_load_cached_report(
+    cache: &Path,
+    frameforge: &Path,
+    window_days: u32,
+    today: NaiveDate,
+    now: SystemTime,
+) -> Option<MarketIntelReport> {
+    if !all_public_fresh(cache, now) {
+        return None;
+    }
+    let path = report_path(cache, window_days);
+    let file = std::fs::File::open(&path).ok()?;
+    let cached: CachedIntelReport = serde_json::from_reader(BufReader::new(file)).ok()?;
+    if cached.schema_version != REPORT_SCHEMA_VERSION
+        || cached.fingerprint != compute_intel_fingerprint(cache, frameforge, window_days, today)
+    {
+        return None;
+    }
+    let report = cached.report;
+    let complete = report.price_source == "relics.run" && report.sampled_days >= sample_offsets(window_days).len() as u32;
+    if !complete && !is_fresh(&path, INCOMPLETE_REPORT_TTL, now) {
+        return None;
+    }
+    // Who is here was decided when the report was built: it is of no use once
+    // Baro or Varzia's rotation has come or gone since.
+    let baro = report.baro.iter().flat_map(|b| [b.activation, b.expiry]);
+    let mut turns = baro.chain(report.varzia.iter().map(|v| v.expiry)).flatten();
+    let now = DateTime::<Utc>::from(now);
+    if turns.any(|turn| report.generated_at < turn && turn <= now) {
+        return None;
+    }
+    Some(report)
+}
+
+/// Store `report` for [`try_load_cached_report`], with the files as they are now.
+fn save_cached_report(cache: &Path, frameforge: &Path, window_days: u32, today: NaiveDate, report: &MarketIntelReport) {
+    let fingerprint = compute_intel_fingerprint(cache, frameforge, window_days, today);
+    match serde_json::to_vec(&CachedIntelReport { schema_version: REPORT_SCHEMA_VERSION, fingerprint, report }) {
+        Ok(bytes) => store(&report_path(cache, window_days), &bytes),
+        Err(e) => tracing::warn!("piyasa raporu önbelleğe yazılamadı: {e}"),
+    }
+}
+
+/// The stored report while nothing it was made from has changed, else a new one.
+/// Blocks on the network and disk: call it off the UI thread.
 pub(crate) fn load(wfm: &Wfm, window_days: u32, force_refresh: bool) -> Result<MarketIntelReport, String> {
     // A second caller waits and then finds the files cached.
     static LOADING: Mutex<()> = Mutex::new(());
     let _loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
     let window_days = if window_days >= 30 { 30 } else { 7 };
     let cache = paths::data_dir().join("cache");
-    let mut input = load_public(wfm, &cache, &Urls::default(), window_days, force_refresh, Utc::now().date_naive());
+    let frameforge = paths::frameforge_dir();
+    let today = Utc::now().date_naive();
+    if !force_refresh {
+        if let Some(report) = try_load_cached_report(&cache, &frameforge, window_days, today, SystemTime::now()) {
+            return Ok(report);
+        }
+    }
+    let mut input = load_public(wfm, &cache, &Urls::default(), window_days, force_refresh, today);
 
     match load_market_items(wfm, Catalog::from_bytes) {
         Ok(catalog) => input.catalog = catalog,
         Err(e) => input.notes.push(format!("warframe.market eşya listesi alınamadı, kategoriler yaklaşık: {e}")),
     }
 
-    let frameforge = paths::frameforge_dir();
+    let frameforge_before = frameforge_fingerprint(&frameforge);
     input.owned_rivens = load_owned_rivens(&frameforge);
     let inventory = match load_inventory(&frameforge) {
         Ok(inventory) => inventory.items,
@@ -3351,7 +3512,13 @@ pub(crate) fn load(wfm: &Wfm, window_days: u32, force_refresh: bool) -> Result<M
     if let Some(trader) = &mut input.baro {
         count_owned(trader, &inventory, &input.game_items);
     }
-    Ok(build_report(input))
+    let report = build_report(input);
+    // A scan saved while its files were being read may not be in this report;
+    // stored under the new fingerprint, the report would hide it.
+    if frameforge_fingerprint(&frameforge) == frameforge_before {
+        save_cached_report(&cache, &frameforge, window_days, today, &report);
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -3425,7 +3592,7 @@ pub(crate) mod tests {
         for total in [shares.iter().map(|s| s.volume_pct).sum::<f64>(), shares.iter().map(|s| s.turnover_pct).sum()] {
             assert!((total - 100.0).abs() < 1e-9, "{total}");
         }
-        let counts: Vec<(&str, u32)> = shares.iter().map(|s| (s.category, s.item_count)).collect();
+        let counts: Vec<(&str, u32)> = shares.iter().map(|s| (s.category.as_ref(), s.item_count)).collect();
         assert_eq!(
             counts,
             [("arcane", 1), ("primeSet", 1), ("primePart", 2), ("mod", 1), ("relic", 1), ("riven", 1), ("other", 1)]
@@ -3915,7 +4082,7 @@ pub(crate) mod tests {
 
         let rows = build_report(Inputs { game_items, game_recipes, owned_parts: owned, ..set_inputs() }).set_arbitrage;
         // Nami has an unpriced part and Solo only one kind of part. Widest gap first.
-        let got: Vec<(&str, &str, f64)> = rows.iter().map(|r| (r.name.as_str(), r.verdict, r.diff)).collect();
+        let got: Vec<(&str, &str, f64)> = rows.iter().map(|r| (r.name.as_str(), r.verdict.as_ref(), r.diff)).collect();
         assert_eq!(
             got,
             [("Fang Prime Set", "assemble", 50.0), ("Bo Prime Set", "partOut", -40.0), ("Lex Prime Set", "fair", 2.0)]
@@ -3928,12 +4095,12 @@ pub(crate) mod tests {
         assert_eq!((blade.qty, blade.unit_price, blade.total_price, blade.daily_volume, blade.owned), (2, 20.0, 40.0, 2.0, 5));
         // Only the copies the set needs count.
         assert_eq!((fang.owned_copies, fang.missing_cost), (2, 10.0));
-        assert_eq!((fang.liquidity, fang.bottleneck_daily_vol, fang.bottleneck_part.as_str()), ("medium", 2.0, "Fang Prime Blade"));
+        assert_eq!((fang.liquidity.as_ref(), fang.bottleneck_daily_vol, fang.bottleneck_part.as_str()), ("medium", 2.0, "Fang Prime Blade"));
 
         let bo = &rows[1];
         assert_eq!((bo.margin_pct, bo.owned_copies, bo.missing_cost), (100.0, 0, 80.0));
         // Here the set itself is the slowest.
-        assert_eq!((bo.liquidity, bo.set_daily_vol, bo.bottleneck_part.as_str()), ("low", 1.0, "Bo Prime Set"));
+        assert_eq!((bo.liquidity.as_ref(), bo.set_daily_vol, bo.bottleneck_part.as_str()), ("low", 1.0, "Bo Prime Set"));
         assert_eq!(rows[2].liquidity, "high");
     }
 
@@ -4004,11 +4171,11 @@ pub(crate) mod tests {
     #[test]
     fn deep_dips_and_high_peaks_are_strong_signals() {
         let rows = signals(&[("Arcane Energize", DIP, 5.0), ("Ash Prime Set", PEAK, 5.0), ("Soma Prime Barrel", FLAT, 5.0)]);
-        let got: Vec<(&str, &str)> = rows.iter().map(|r| (r.name.as_str(), r.signal)).collect();
+        let got: Vec<(&str, &str)> = rows.iter().map(|r| (r.name.as_str(), r.signal.as_ref())).collect();
         assert_eq!(got, [("Arcane Energize", "strongBuy"), ("Ash Prime Set", "sellPeak")]);
 
         let dip = &rows[0];
-        assert_eq!((dip.slug.as_str(), dip.category), ("arcane_energize", "arcane"));
+        assert_eq!((dip.slug.as_str(), dip.category.as_ref()), ("arcane_energize", "arcane"));
         assert_eq!((dip.latest_price, dip.period_min, dip.period_max, dip.range_pos_pct), (60.0, 60.0, 100.0, 0.0));
         assert!((dip.sma_price - 620.0 / 7.0).abs() < 1e-9 && (dip.z_score + 1.5811).abs() < 1e-3, "{dip:?}");
         assert!((dip.dev_pct + 32.258).abs() < 1e-3 && dip.signal_reason.contains("%32 altında"), "{dip:?}");
@@ -4021,7 +4188,7 @@ pub(crate) mod tests {
     fn a_milder_dip_is_a_buy_dip() {
         // Mean 93.25, latest 86: 7.8% below, 30% up the range.
         let rows = signals(&[("Ash Prime Set", &[100.0, 100.0, 100.0, 100.0, 94.0, 80.0, 86.0, 86.0], 5.0)]);
-        assert_eq!(rows.iter().map(|r| r.signal).collect::<Vec<_>>(), ["buyDip"]);
+        assert_eq!(rows.iter().map(|r| r.signal.as_ref()).collect::<Vec<_>>(), ["buyDip"]);
         assert!((rows[0].range_pos_pct - 30.0).abs() < 1e-9 && rows[0].dev_pct > -12.0, "{:?}", rows[0]);
     }
 
@@ -4035,7 +4202,7 @@ pub(crate) mod tests {
             sample.volume = 10.0;
         }
         let rows = stockpile_signals(&input, &all);
-        assert_eq!((rows[0].signal, rows[0].vol_trend_pct), ("watchRise", 100.0));
+        assert_eq!((rows[0].signal.as_ref(), rows[0].vol_trend_pct), ("watchRise", 100.0));
         assert!(rows[0].signal_reason.contains("hacim %100 arttı"), "{}", rows[0].signal_reason);
     }
 
@@ -4219,10 +4386,10 @@ pub(crate) mod tests {
             [("vaykor_hek", 50.0, 10.0), ("archon_vitality", 40.0, 0.0), ("mesas_waltz", 20.0, 20.0), ("despoil", 20.0, 20.0)]
         );
         let (hek, archon, waltz) = (&rows[0], &rows[1], &rows[2]);
-        assert_eq!((hek.standing_cost, hek.liquidity, hek.warframe), (125_000, "medium", None));
-        assert_eq!((archon.standing_cost, archon.syndicates), (40, &["kahl"][..]));
+        assert_eq!((hek.standing_cost, hek.liquidity.as_ref(), hek.warframe.as_deref()), (125_000, "medium", None));
+        assert_eq!((archon.standing_cost, &archon.syndicates[..]), (40, &["kahl".into()][..]));
         // Ranked copies count neither for the price nor for the volume.
-        assert_eq!((waltz.daily_volume, waltz.liquidity, waltz.warframe), (10.0, "high", Some("Mesa")));
+        assert_eq!((waltz.daily_volume, waltz.liquidity.as_ref(), waltz.warframe.as_deref()), (10.0, "high", Some("Mesa")));
         assert_eq!(waltz.syndicates.len(), 2);
     }
 
@@ -4403,7 +4570,7 @@ pub(crate) mod tests {
         assert!((rows[0].plat_per_1k_endo - 10.0).abs() < 1e-9 && (rows[2].plat_per_1k_endo - 1.0).abs() < 1e-9);
         let flow = &rows[1];
         assert_eq!((flow.r0_price, flow.r10_price, flow.flip_profit, flow.roi_pct), (50.0, 150.0, 100.0, 200.0));
-        assert_eq!((flow.r0_volume, flow.r10_volume, flow.r10_daily_vol, flow.liquidity), (28.0, 140.0, 10.0, "high"));
+        assert_eq!((flow.r0_volume, flow.r10_volume, flow.r10_daily_vol, flow.liquidity.as_ref()), (28.0, 140.0, 10.0, "high"));
         assert_eq!((flow.credit_cost, flow.dissolve_endo), (1_976_436, 30_710.0));
         assert!((flow.endo_per_plat - 30_710.0 / 150.0).abs() < 1e-9);
         assert!(flow.high_credit_tax && !rows[2].high_credit_tax);
@@ -4442,7 +4609,7 @@ pub(crate) mod tests {
         }
         // Energize is the only arcane above both limits; Ice is priced, but dissolved.
         let eidolon = &rows[0];
-        assert_eq!((eidolon.key, eidolon.priced_count, eidolon.items[0].slug.as_str()), ("eidolon", 2, "arcane_energize"));
+        assert_eq!((eidolon.key.as_ref(), eidolon.priced_count, eidolon.items[0].slug.as_str()), ("eidolon", 2, "arcane_energize"));
         assert!((eidolon.legendary_chance_pct - 5.0).abs() < 1e-9);
         assert!((eidolon.direct_ev - 3.0 * 0.05 / 3.0 * 20.0).abs() < 1e-9);
         assert!((eidolon.total_ev - eidolon.direct_ev / (1.0 - eidolon.recycle_fraction)).abs() < 1e-9);
@@ -4826,6 +4993,238 @@ pub(crate) mod tests {
         use SyndicateKind::{ArchwingPart, Augment, Special, Weapon, WeaponAugment};
         let kinds = json!([Augment, WeaponAugment, Weapon, ArchwingPart, Special]);
         assert_eq!(kinds, json!(["augment", "weaponAugment", "weapon", "archwingPart", "special"]));
+    }
+
+    /// A report with at least one row in every section.
+    fn full_report() -> MarketIntelReport {
+        let mut input = trade_inputs();
+        input.baro = Some(VoidTrader { active: Some(true), ..trader() });
+        let (trade, endo) = (build_report(input), build_report(endo_inputs()));
+        let stat = |tag: &str, value| RivenStatEntry { tag: tag.into(), value };
+        let riven = OwnedRivenValuation {
+            item_id: "id".into(),
+            mod_name: "Acri-critacan".into(),
+            weapon: Some("Soma".into()),
+            weapon_slug: Some("soma".into()),
+            item_type: "Rifle Riven Mod".into(),
+            veiled: false,
+            polarity: None,
+            mod_rank: 8,
+            lvl_req: Some(12),
+            rerolls: 3,
+            count: 1,
+            buffs: vec![stat("crit", 120.5)],
+            curses: vec![stat("zoom", -30.1)],
+            est_min: Some(0.1 + 0.2),
+            est_typical: Some(200.0 / 3.0),
+            est_high: None,
+            basis: "\"taban\" fiyatı: şüpheli".into(),
+        };
+        MarketIntelReport {
+            window_days: 7,
+            sampled_days: 7,
+            price_source: "relics.run".into(),
+            riven_market: riven_market(&sample_weekly()),
+            veiled_rivens: veiled_rivens(&sample_weekly()),
+            my_rivens: vec![riven],
+            relic_advisor: advisor_report().relic_advisor,
+            set_arbitrage: build_report(set_inputs()).set_arbitrage,
+            stockpile_signals: signals(&[("Arcane Energize", &[100.0, 100.0, 100.0, 100.0, 100.0, 60.0, 60.0], 50.0)]),
+            baro: trade.baro,
+            ducanator: trade.ducanator,
+            syndicate_offers: trade.syndicate_offers,
+            mod_flips: endo.mod_flips,
+            arcane_arbitrage: endo.arcane_arbitrage,
+            arcane_packs: endo.arcane_packs,
+            varzia: Some(varzia_at(&sample_vault(), "2026-12-20T18:00:00Z", &DailyPrices::new())),
+            notes: vec!["not".into()],
+            ..farm_report()
+        }
+    }
+
+    #[test]
+    fn a_stored_report_reads_back_exactly() {
+        let report = full_report();
+        for (field, value) in serde_json::to_value(&report).unwrap().as_object().unwrap() {
+            assert!(!value.is_null() && value.as_array().is_none_or(|rows| !rows.is_empty()), "{field} is empty");
+        }
+        let bytes = serde_json::to_vec(&CachedIntelReport { schema_version: 3, fingerprint: u64::MAX, report: &report }).unwrap();
+        let read: CachedIntelReport = serde_json::from_reader(&bytes[..]).unwrap();
+        assert_eq!((read.schema_version, read.fingerprint), (3, u64::MAX));
+        // Debug output shows every field, and floats to the last bit.
+        let (before, after) = (format!("{report:#?}"), format!("{:#?}", read.report));
+        for (a, b) in before.lines().zip(after.lines()) {
+            assert_eq!(a, b);
+        }
+        assert_eq!(before.len(), after.len());
+        assert_eq!(serde_json::to_string(&read.report).unwrap(), serde_json::to_string(&report).unwrap());
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    fn set_modified(path: &Path, to: SystemTime) {
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(to).unwrap();
+    }
+
+    /// Every file a 7-day report is made from.
+    fn source_files(cache: &Path, frameforge: &Path) -> Vec<PathBuf> {
+        let days = sample_offsets(7).into_iter().map(|o| history_file(today() - chrono::Duration::days(o)));
+        let mut files: Vec<PathBuf> = PUBLIC_FILES.iter().map(|(name, _)| cache.join(name)).collect();
+        files.push(cache.join("price_mirror.json"));
+        files.extend(days.map(|name| cache.join("history").join(name)));
+        files.extend(FRAMEFORGE_FILES.iter().map(|name| frameforge.join(name)));
+        files
+    }
+
+    /// A cache and a FrameForge directory with all of [`source_files`], written at `now`.
+    fn source_dirs(name: &str, now: SystemTime) -> (PathBuf, PathBuf, PathBuf) {
+        let root = scratch(name);
+        let (cache, frameforge) = (root.join("cache"), root.join("frameforge"));
+        for path in source_files(&cache, &frameforge) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "{}").unwrap();
+            set_modified(&path, now);
+        }
+        (root, cache, frameforge)
+    }
+
+    /// [`full_report`] made at `now`, with no trader coming or going.
+    fn report_at(now: SystemTime) -> MarketIntelReport {
+        let mut report = MarketIntelReport { generated_at: now.into(), ..full_report() };
+        let baro = report.baro.as_mut().unwrap();
+        (baro.activation, baro.expiry) = (None, None);
+        report.varzia.as_mut().unwrap().expiry = None;
+        report
+    }
+
+    fn save(cache: &Path, frameforge: &Path, report: &MarketIntelReport, at: SystemTime) {
+        save_cached_report(cache, frameforge, 7, today(), report);
+        set_modified(&report_path(cache, 7), at);
+    }
+
+    #[test]
+    fn the_fingerprint_changes_with_every_source_the_window_and_the_day() {
+        let now = SystemTime::now();
+        let (root, cache, frameforge) = source_dirs("fingerprint", now);
+        let print = || compute_intel_fingerprint(&cache, &frameforge, 7, today());
+        let first = print();
+        assert_eq!(print(), first);
+        assert_ne!(compute_intel_fingerprint(&cache, &frameforge, 30, today()), first);
+        assert_ne!(compute_intel_fingerprint(&cache, &frameforge, 7, today().succ_opt().unwrap()), first);
+
+        for path in source_files(&cache, &frameforge) {
+            let shown = path.display();
+            set_modified(&path, now + Duration::from_millis(5));
+            assert_ne!(print(), first, "{shown}: time");
+            std::fs::write(&path, "{ }").unwrap();
+            set_modified(&path, now);
+            assert_ne!(print(), first, "{shown}: size");
+            std::fs::remove_file(&path).unwrap();
+            assert_ne!(print(), first, "{shown}: missing");
+            std::fs::write(&path, "{}").unwrap();
+            set_modified(&path, now);
+            assert_eq!(print(), first, "{shown}: as before");
+        }
+        // The report itself is no source.
+        save(&cache, &frameforge, &report_at(now), now);
+        assert_eq!(print(), first);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_stored_report_is_used_until_something_changes() {
+        let now = SystemTime::now();
+        let (root, cache, frameforge) = source_dirs("report-cache", now);
+        let load_for = |window, day| try_load_cached_report(&cache, &frameforge, window, day, now + MINUTE);
+        let load = || load_for(7, today());
+        assert!(load().is_none(), "nothing stored");
+        let report = report_at(now);
+        save(&cache, &frameforge, &report, now);
+        let json = |r: &MarketIntelReport| serde_json::to_string(r).unwrap();
+        assert_eq!(json(&load().expect("nothing changed")), json(&report));
+        assert!(load_for(30, today()).is_none());
+        assert!(load_for(7, today().succ_opt().unwrap()).is_none());
+
+        // A new scan.
+        std::fs::write(frameforge.join("inventory_state_cache.json"), r#"{"items":{}}"#).unwrap();
+        assert!(load().is_none());
+        save(&cache, &frameforge, &report, now);
+        assert!(load().is_some());
+
+        // Another version's file and half a file.
+        let path = report_path(&cache, 7);
+        let good = std::fs::read(&path).unwrap();
+        let mut other: serde_json::Value = serde_json::from_slice(&good).unwrap();
+        other["schema_version"] = json!(REPORT_SCHEMA_VERSION + 1);
+        std::fs::write(&path, other.to_string()).unwrap();
+        assert!(load().is_none());
+        std::fs::write(&path, &good[..good.len() / 2]).unwrap();
+        assert!(load().is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_stored_report_is_not_used_once_a_download_is_due() {
+        let now = SystemTime::now();
+        let (root, cache, frameforge) = source_dirs("report-ttl", now);
+        let report = report_at(now);
+        // Stored again each time, so that only the age can be what is wrong.
+        let used = || {
+            save(&cache, &frameforge, &report, now);
+            try_load_cached_report(&cache, &frameforge, 7, today(), now).is_some()
+        };
+        for (name, ttl) in PUBLIC_FILES {
+            set_modified(&cache.join(name), now - ttl);
+            assert!(!used(), "{name}: due");
+            set_modified(&cache.join(name), now - ttl + MINUTE);
+            assert!(used(), "{name}: fresh");
+        }
+        std::fs::remove_file(cache.join("weekly_rivens_pc.json")).unwrap();
+        assert!(!used(), "missing");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_incomplete_report_is_used_for_an_hour_only() {
+        let now = SystemTime::now();
+        let (root, cache, frameforge) = source_dirs("report-incomplete", now);
+        let used = |report: &MarketIntelReport, age: Duration| {
+            save(&cache, &frameforge, report, now - age);
+            try_load_cached_report(&cache, &frameforge, 7, today(), now).is_some()
+        };
+        let whole = report_at(now);
+        assert!(used(&whole, MINUTE * 120));
+        let missing_day = MarketIntelReport { sampled_days: 6, ..whole.clone() };
+        let mirror = MarketIntelReport { price_source: "mirror".into(), ..whole };
+        for report in [missing_day, mirror] {
+            assert!(used(&report, MINUTE * 59));
+            assert!(!used(&report, MINUTE * 120));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_report_from_before_a_trader_came_or_left_is_not_used() {
+        type Turn = fn(&mut MarketIntelReport) -> &mut Option<DateTime<Utc>>;
+        let now = SystemTime::now();
+        let (root, cache, frameforge) = source_dirs("report-traders", now);
+        let used = |field: Turn, turn: SystemTime| {
+            let mut report = report_at(now);
+            *field(&mut report) = Some(turn.into());
+            save(&cache, &frameforge, &report, now);
+            try_load_cached_report(&cache, &frameforge, 7, today(), now + MINUTE * 5).is_some()
+        };
+        let fields: [Turn; 3] = [
+            |r| &mut r.baro.as_mut().unwrap().activation,
+            |r| &mut r.baro.as_mut().unwrap().expiry,
+            |r| &mut r.varzia.as_mut().unwrap().expiry,
+        ];
+        for field in fields {
+            assert!(used(field, now - MINUTE), "known when it was built");
+            assert!(!used(field, now + MINUTE), "since then");
+            assert!(used(field, now + MINUTE * 10), "still to come");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
