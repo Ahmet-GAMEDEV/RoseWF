@@ -2,7 +2,7 @@
 
 All notable changes to **RoseWF** (forked from [FrameForge](https://github.com/WyrmStudios/FrameForge)) are documented here.
 
-## v1.0.0 — RoseWF Release
+## v1.0.0 — Final Release (No Further Updates Planned)
 
 ### Rebrand, Identity & Distribution
 - Rebranded from *FrameForge Trader* to **RoseWF** (`v1.0.0`) with a custom glowing blue Warframe lotus-rose app icon (`32×32`, `128×128`, `256×256`, `512×512`, multi-size Windows `.ico`, macOS `.icns`).
