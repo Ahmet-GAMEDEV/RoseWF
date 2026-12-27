@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useMemo, memo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import ItemMarketPopup from "./ItemMarketPopup";
+import ItemMarketPopup from "./LazyItemMarketPopup";
+import { useActiveInterval } from "../shared/useActiveInterval";
 import { useClickOutside } from "../shared/useClickOutside";
 import { TAURI_COMMANDS, TAURI_EVENTS } from "../constants/tauri";
 import type { WfmAuction, WfmItem, WfmManagedOrder, WfmWhisper } from "../types/market";
@@ -22,6 +23,8 @@ interface Props {
   refreshKey: number;
   /** The seller sets the online status itself; do not fight over it. */
   autoStatus: boolean;
+  /** Nobody can see the window: the status is not polled until it is back. */
+  windowHidden: boolean;
 }
 
 function fmt(n: number) { return n.toLocaleString("tr-TR"); }
@@ -709,7 +712,7 @@ function MessagesPanel() {
 
 // ── Main export ───────────────────────────────────────────────────────────────
 
-function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKey, autoStatus }: Props) {
+function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKey, autoStatus, windowHidden }: Props) {
   const [tab, setTab]           = useState<"listings" | "messages">("listings");
   const [username, setUsername]         = useState<string | null>(null);
   const [checking, setChecking]         = useState(true);
@@ -795,12 +798,9 @@ function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKe
     })();
   }, []); // eslint-disable-line
 
-  // Poll every 2 minutes — WFM can drop status to offline; syncStatus auto-reapplies
-  useEffect(() => {
-    if (!username) return;
-    const id = setInterval(syncStatus, 2 * 60 * 1000);
-    return () => clearInterval(id);
-  }, [username]); // eslint-disable-line
+  // Poll every 2 minutes — WFM can drop status to offline; syncStatus auto-reapplies.
+  // Not while hidden: then it checks once as soon as the window is back.
+  useActiveInterval(syncStatus, 2 * 60 * 1000, !windowHidden, username !== null);
 
   // Listen for whispers to increment badge
   useEffect(() => {

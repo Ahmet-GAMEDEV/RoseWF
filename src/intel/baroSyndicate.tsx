@@ -1,8 +1,10 @@
 // The ninth template of the market guide: what standing buys, and what ducats buy.
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Empty, Kpi, Panel } from "../seller/cards";
 import { ItemName, type InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
+import { useActiveInterval } from "../shared/useActiveInterval";
+import { useWindowActive } from "../shared/useWindowActive";
 import {
   DUCAT_BANDS, filterBaroItems, filterDucanator, filterSyndicateOffers, formatCompact, formatCountdown, formatPlat,
   parseSyndicates, summarizeDucanator, summarizeSyndicateOffers, SYNDICATES,
@@ -220,10 +222,7 @@ const localTime = (iso: string | null) =>
 /** The report is a snapshot; the clock may since have passed Baro's arrival or departure. */
 function BaroStatus({ baro }: { baro: BaroReport }) {
   const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
+  useActiveInterval(() => setNow(Date.now()), 30_000, useWindowActive());
   const next = baro.active ? baro.expiry : baro.activation;
   const outdated = next != null && Date.parse(next) <= now;
   const place = baro.location || "konum bilinmiyor";

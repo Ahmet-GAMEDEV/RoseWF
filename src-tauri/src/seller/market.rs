@@ -71,14 +71,14 @@ pub trait MarketData {
 struct MirrorRecord {
     quick: Quick,
     rank: Option<u32>,
-    subtype: Option<String>,
+    subtype: Option<Box<str>>,
 }
 
 pub struct LiveMarket {
     wfm: Arc<Wfm>,
     /// Our own name, so we never undercut ourselves.
     pub me: Option<String>,
-    mirror: HashMap<String, Vec<MirrorRecord>>,
+    mirror: HashMap<Box<str>, Box<[MirrorRecord]>>,
     mirror_at: Option<Instant>,
     books: HashMap<String, (Instant, Book)>,
 }
@@ -119,13 +119,16 @@ impl LiveMarket {
 
     /// Whether there is anything [`Self::release_idle_memory`] would free.
     pub fn holds_idle_memory(&self) -> bool {
-        self.books.capacity() > 0
+        self.books.capacity() > 0 || self.mirror.capacity() > 0
     }
 
-    /// Drop the order books and their table, for when the seller is stopped.
+    /// Drop the order books and bulk price mirror when the seller is stopped.
     pub fn release_idle_memory(&mut self) {
         self.books.clear();
         self.books.shrink_to_fit();
+        self.mirror.clear();
+        self.mirror.shrink_to_fit();
+        self.mirror_at = None;
     }
 
     /// Forget the order books, so the next cycle sees fresh competition.
@@ -158,7 +161,7 @@ impl LiveMarket {
 impl MarketData for LiveMarket {
     fn quick(&self, item: &MarketItem, rank: Option<u32>, subtype: Option<&str>) -> Option<Quick> {
         self.mirror
-            .get(&item.name.to_lowercase())?
+            .get(item.name.to_lowercase().as_str())?
             .iter()
             .find(|r| (rank.is_none() || r.rank == rank) && (subtype.is_none() || r.subtype.as_deref() == subtype))
             .map(|r| r.quick)
@@ -361,7 +364,7 @@ impl<'de> Deserialize<'de> for Records {
                     list.push(MirrorRecord {
                         quick: Quick { median, volume: r.volume.unwrap_or(0.0) },
                         rank: r.mod_rank.map(|n| n as u32),
-                        subtype: r.subtype,
+                        subtype: r.subtype.map(String::into_boxed_str),
                     });
                 }
                 list.shrink_to_fit();
@@ -372,8 +375,8 @@ impl<'de> Deserialize<'de> for Records {
     }
 }
 
-fn parse_mirror_bytes(bytes: &[u8]) -> Result<HashMap<String, Vec<MirrorRecord>>, String> {
-    struct Mirror(HashMap<String, Vec<MirrorRecord>>);
+fn parse_mirror_bytes(bytes: &[u8]) -> Result<HashMap<Box<str>, Box<[MirrorRecord]>>, String> {
+    struct Mirror(HashMap<Box<str>, Box<[MirrorRecord]>>);
 
     impl<'de> Deserialize<'de> for Mirror {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -390,7 +393,7 @@ fn parse_mirror_bytes(bytes: &[u8]) -> Result<HashMap<String, Vec<MirrorRecord>>
                     while let Some(name) = map.next_key::<String>()? {
                         match map.next_value::<Option<Records>>()? {
                             Some(Records(list)) if !list.is_empty() => {
-                                out.insert(name.to_lowercase(), list);
+                                out.insert(name.to_lowercase().into_boxed_str(), list.into_boxed_slice());
                             }
                             _ => {}
                         }
@@ -737,7 +740,7 @@ mod tests {
         let mirror = parse_mirror_bytes(raw.to_string().as_bytes()).unwrap();
         assert_eq!(mirror.len(), 1);
         assert_eq!(mirror["arcane reaper"].len(), 1);
-        assert_eq!(mirror["arcane reaper"].capacity(), 1);
+        assert_eq!(mirror["arcane reaper"].len(), 1);
     }
 
     #[test]
@@ -795,13 +798,21 @@ mod tests {
     }
 
     #[test]
-    fn releasing_idle_memory_frees_the_book_table() {
+    fn releasing_idle_memory_frees_books_and_mirror() {
+        assert!(
+            std::mem::size_of::<MirrorRecord>() <= 40,
+            "MirrorRecord grew to {} bytes",
+            std::mem::size_of::<MirrorRecord>()
+        );
         let mut market = LiveMarket::new(Arc::new(Wfm::for_test("http://127.0.0.1:9".into())));
         assert!(!market.holds_idle_memory());
         market.cache_book("k", Book::default());
+        market.mirror = parse_mirror_bytes(br#"{"A":[{"order_type":"closed","median":10.0,"volume":2.0}]}"#).unwrap();
+        market.mirror_at = Some(Instant::now());
         assert!(market.holds_idle_memory());
         market.release_idle_memory();
         assert_eq!(market.cached_books(), 0);
+        assert!(market.mirror.is_empty() && market.mirror_at.is_none());
         assert!(!market.holds_idle_memory());
     }
 }

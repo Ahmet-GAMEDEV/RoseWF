@@ -1,23 +1,30 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "./constants/tauri";
-import MarketIntelView from "./intel/MarketIntelView";
-import ItemMarketPopup from "./market/ItemMarketPopup";
-import WfmTrading from "./market/WfmTrading";
+import ItemMarketPopup from "./market/LazyItemMarketPopup";
 import { keepSame } from "./shared/keepSame";
 import { createPollSchedule } from "./shared/pollSchedule";
 import { useIdleEvictor } from "./shared/useIdleEvictor";
 import { useWindowActive } from "./shared/useWindowActive";
 import { useWindowHidden } from "./shared/useWindowHidden";
 import type { InspectedItem } from "./seller/lines";
-import AnalyticsView from "./seller/AnalyticsView";
 import { opportunityCount } from "./seller/insights";
-import OpportunitiesView from "./seller/OpportunitiesView";
 import SellerView from "./seller/SellerView";
 import ToastStack from "./seller/ToastStack";
 import type { Mode, SellerState } from "./seller/types";
 import type { WfmItem } from "./types/market";
+
+// The seller page is what opens first, so only that one is part of the start-up code.
+const AnalyticsView = lazy(() => import("./seller/AnalyticsView"));
+const MarketIntelView = lazy(() => import("./intel/MarketIntelView"));
+const OpportunitiesView = lazy(() => import("./seller/OpportunitiesView"));
+const WfmTrading = lazy(() => import("./market/WfmTrading"));
+
+const LOADING = <div className="p-4 text-12 text-muted" role="status">Yükleniyor…</div>;
+
+/** This module runs at launch, so the session starts with the app. */
+const SESSION_START = Date.now();
 
 type Page = "seller" | "opportunities" | "analytics" | "intel" | "trading";
 
@@ -192,20 +199,32 @@ export default function App() {
         <div className={page === "seller" ? "h-full" : "hidden"}>
           {state && <SellerView state={state} onChanged={refresh} onInspect={setInspected} onTrimUiMemory={trimUiMemory} />}
         </div>
+        {/* A boundary each: one page still loading never hides another. */}
         {page === "opportunities" && state && (
-          <OpportunitiesView plan={state.plan} managed={state.managed} mode={state.mode} busy={state.busy} error={state.error}
-            onChanged={refresh} onInspect={setInspected} wfmItems={items} onItemSearch={setSearchingItems} />
+          <Suspense fallback={LOADING}>
+            <OpportunitiesView plan={state.plan} managed={state.managed} mode={state.mode} busy={state.busy} error={state.error}
+              onChanged={refresh} onInspect={setInspected} wfmItems={items} onItemSearch={setSearchingItems} />
+          </Suspense>
         )}
-        {page === "analytics" && state && <AnalyticsView plan={state.plan} salesSummary={state.salesSummary} />}
+        {page === "analytics" && state && (
+          <Suspense fallback={LOADING}>
+            <AnalyticsView plan={state.plan} salesSummary={state.salesSummary} sessionStart={SESSION_START} />
+          </Suspense>
+        )}
         {intelOpened && (
           <div className={page === "intel" ? "h-full" : "hidden"}>
-            <MarketIntelView onInspect={setInspected} />
+            <Suspense fallback={LOADING}>
+              <MarketIntelView onInspect={setInspected} />
+            </Suspense>
           </div>
         )}
-        {/* Stays mounted: it restores the session and collects whispers. */}
+        {/* Mounted at launch and for good: it restores the session and collects
+            whispers. Being lazy only lets the seller page paint before it. */}
         <div className={page === "trading" ? "h-full overflow-y-auto" : "hidden"}>
-          <WfmTrading wfmItems={items} imageMap={imageMap} onNewWhisper={onNewWhisper} onLoginChange={onLoginChange}
-            refreshKey={refreshKey} autoStatus={state?.mode === "live" && state.config.autoStatus} />
+          <Suspense fallback={LOADING}>
+            <WfmTrading wfmItems={items} imageMap={imageMap} onNewWhisper={onNewWhisper} onLoginChange={onLoginChange}
+              refreshKey={refreshKey} autoStatus={state?.mode === "live" && state.config.autoStatus} windowHidden={windowHidden} />
+          </Suspense>
         </div>
       </main>
       <ToastStack

@@ -9,9 +9,6 @@ import { planLines } from "./insights";
 import { KINDS, lineValue, signed, totalValue } from "./lines";
 import type { DailyStat, Plan, Sale, SalesSummary, SellLine, TopSoldItem } from "./types";
 
-/** App.tsx imports this module at launch, so the session starts with the app. */
-const SESSION_START = Date.now();
-
 const tone = (platinum: number) => (platinum >= 0 ? "text-price-platinum" : "text-danger");
 
 /** Unit costs can be fractions; one decimal is plenty. */
@@ -164,7 +161,7 @@ function TradeSummary({ summary: s }: { summary: SalesSummary }) {
 }
 
 /** The clock runs here alone, so that a new minute redraws one line and not the tables. */
-function SessionStrip({ sales }: { sales: Sale[] }) {
+function SessionStrip({ sales, start }: { sales: Sale[]; start: number }) {
   const active = useWindowActive();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -173,7 +170,7 @@ function SessionStrip({ sales }: { sales: Sale[] }) {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, [active, sales]);
-  const session = useMemo(() => computeSessionStats(sales, SESSION_START, now), [sales, now]);
+  const session = useMemo(() => computeSessionStats(sales, start, now), [sales, start, now]);
   return (
     <p className="text-12 text-muted tabular-nums" title="Uygulama açıldığından beri. Saatlik hız, ilk 5 dakikadan sonra ve en az bir takasla hesaplanır.">
       Bu oturum: <strong className={tone(session.netPlat)}>{signed(session.netPlat)}</strong> · {session.tradeCount} takas
@@ -315,7 +312,11 @@ function FlipLedger({ sales }: { sales: Sale[] }) {
   );
 }
 
-function AnalyticsView({ plan, salesSummary: s }: { plan: Plan | null; salesSummary: SalesSummary }) {
+function AnalyticsView({ plan, salesSummary: s, sessionStart }: {
+  plan: Plan | null; salesSummary: SalesSummary;
+  /** When the app was launched. This module loads later, so it cannot tell. */
+  sessionStart: number;
+}) {
   const lines = useMemo(() => planLines(plan), [plan]);
   const [sales, setSales] = useState<Sale[] | null>(null);
   const [salesError, setSalesError] = useState<string | null>(null);
@@ -345,7 +346,7 @@ function AnalyticsView({ plan, salesSummary: s }: { plan: Plan | null; salesSumm
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="flex flex-col gap-0.5">
-          {sales && <SessionStrip sales={sales} />}
+          {sales && <SessionStrip sales={sales} start={sessionStart} />}
           <TradeSummary summary={s} />
         </div>
         <div className="flex flex-wrap gap-2">

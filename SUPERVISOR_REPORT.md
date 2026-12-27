@@ -742,6 +742,28 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`82` modül, `477.33 kB` JS / `140.97 kB` gzip)
 
+---
+
+### [Product Director P15 · Öncelik #3] `React.lazy` Chunk Splitting, `LiveMarket` Idle Mirror Tahliyesi & Zero-Wakeup Timer'lar
+- **Durum:** Tamamlandı
+- **Commit:** `perf(bundle,rust): add React.lazy chunk splitting (-86% startup JS), idle mirror eviction and zero-wakeup timers` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **WebView2 Açılış JS/RAM Küçültmesi (`vite.config.ts`, `src/App.tsx`, `src/market/LazyItemMarketPopup.tsx`):**
+     - `vite.config.ts`: `target: "es2022"` + `manualChunks` (`vendor-react` 221.84 kB, `vendor-tauri` 1.20 kB).
+     - `App.tsx`: `MarketIntelView` (105.71 kB), `WfmTrading` (24.37 kB), `ItemMarketPopup` (20.04 kB), `AnalyticsView` (18.99 kB), `OpportunitiesView` (11.38 kB) ve `PriceVolumeChart` (7.80 kB) `React.lazy` + `Suspense` ile tembel yükleniyor; ilk açılan ana uygulama chunk'ı **477.33 kB → 66.78 kB (-%86)** küçüldü (P13 sessiz saat ses susturma korundu).
+  2. **Zero-Wakeup Timer Disiplini (`src/shared/activeInterval.ts`, `activeInterval.test.ts`, `useActiveInterval.ts`, `baroSyndicate.tsx`, `WfmTrading.tsx`, `AnalyticsView.tsx`):**
+     - Gizli pencerede / tepside 0 timer uyanması sağlayan saf `createActiveInterval` (+6 birim testi) ve `useActiveInterval` hook'u tüm periyodik UI sayaçlarına uygulandı.
+  3. **Rust `LiveMarket` Idle Mirror Tahliyesi & 40B `MirrorRecord` (`src-tauri/src/seller/market.rs`):**
+     - `MirrorRecord.subtype`: `Option<String>` → `Option<Box<str>>` (`size_of::<MirrorRecord>() <= 40` sözleşme testi!).
+     - `LiveMarket.mirror`: `HashMap<Box<str>, Box<[MirrorRecord]>>` (sıfır boş kapasite).
+     - `LiveMarket::release_idle_memory()` ve `holds_idle_memory()` artık `books` yanında ~2–4 MB'lık `mirror` tablosunu da durdurulduğunda/tepside tamamen boşaltır.
+- **Doğrulama çıktıları:**
+  - `cargo test` → **333 passed, 0 failed** (40B `MirrorRecord` & idle mirror tahliye testi dahil)
+  - `npm test` → **153 passed, 0 failed** (+6 yeni `activeInterval` testi; **toplam 486 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`86` modül, açılış `index`: **66.78 kB** / 21.46 kB gzip; 11 şablonlu `MarketIntelView`: 105.71 kB tembel chunk)
+
+
 
 
 
