@@ -783,6 +783,24 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`88` modül, açılış `index`: **66.78 kB** değişmeden korundu; `WfmTrading` tembel chunk: `33.32 kB`)
 
+---
+
+### [Product Director P17 · Öncelik #2] "Platin / Saat" Görev & Corrupted Vault Farm Planlayıcısı (`⏱️ Platin/Saat Farm`)
+- **Durum:** Tamamlandı
+- **Commit:** `feat(intel): add Plat/Hour Mission & Deimos Corrupted Vault Farm Planner` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Sıfır Ek HTTP Görev EV Motoru (`src-tauri/src/seller/intel.rs`):**
+     - `MissionDropSummary`, `MissionFarmRow` ve `mission_farm_planner()`: Mevcut DE `missionRewards.json`, `relic_advisor` EV'leri ve `sales_by_slug` üzerinden Capture (Flat), Disruption (sürekli Rot C), Spy (3 Kasa A+B+C), Endless (AABC 4 tur) ve **Deimos / Orokin Vault (23 Corrupted Mod · 1/23)** için hem `Kapalı Sat` hem `4'lü Radshare` saatlik platin tahmini hesaplar.
+     - `is_event == Some(true)` etkinlik görevleri hariç tutulur; illikit/ucuz çöp modlar (`<5p` veya `<0.5/gün`) 0p sayılır; `debug_assert!` ve Rust JSON ↔ `farmPlannerHelpers.ts` şema testi eklendi.
+  2. **12. Şablon — "⏱️ Platin/Saat Farm" (`src/intel/farmPlanner.tsx`, `farmPlannerHelpers.ts`, `farmPlannerHelpers.test.ts`, `types.ts`, `MarketIntelView.tsx`):**
+     - 3 KPI (`#1 En Yüksek Platin/Saat`, `Corrupted Vault`, `En İyi Kısa Koşu ≤ 3 dk`), anlık **Kapalı Sat / Radshare** seçici, **Kişisel Hız Çarpanı (`0.7× | 1.0× | 1.3×`)**, oyun modu filtresi, Türkçe `İ`/`ı` nod+ödül arama, 50'şerli sayfalama ve tıklayınca açılan ödül kırılımı (`_relic` ödülleri otomatik `intact` emir defteriyle açılır).
+- **Doğrulama çıktıları:**
+  - `cargo test` → **344 passed, 0 failed** (+4 yeni Rust testi)
+  - `npm test` → **179 passed, 0 failed** (+8 yeni frontend testi; **toplam 523 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`90` modül, açılış `index`: **66.78 kB** değişmeden korundu; 12 şablonlu `MarketIntelView`: `113.14 kB` tembel chunk)
+
+
 
 
 

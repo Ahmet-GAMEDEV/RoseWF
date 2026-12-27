@@ -1,6 +1,9 @@
 // Mirrors `src-tauri/src/seller/intel.rs`. The report is serialized with the
 // Rust field names (snake_case); `Option` arrives as `null`.
+import type { MissionFarmRow } from "./farmPlannerHelpers";
 import type { VarziaReport } from "./resurgenceHelpers";
+
+export type { MissionFarmRow };
 
 export type IntelCategory = "arcane" | "primeSet" | "primePart" | "mod" | "relic" | "riven" | "other";
 
@@ -389,6 +392,7 @@ export type MarketIntelReport = {
   arcane_arbitrage: ArcaneArbitrageRow[];
   arcane_packs: ArcanePackRow[];
   varzia: VarziaReport | null;
+  mission_farms: MissionFarmRow[];
   notes: string[];
 };
 

@@ -90,6 +90,40 @@ const VARZIA_ENDING_DAYS: f64 = 7.0;
 /// The samples of the 30-day window are 27 days apart, those of the 7-day one 6.
 const MONTH_MIN_SPAN_DAYS: i64 = 21;
 
+// Platinum per hour of missions, see `mission_farm_planner`.
+const TOP_MISSION_FARMS: usize = 60;
+const DROPS_PER_MISSION: usize = 3;
+/// Below either of these a reward that is not a relic counts as worthless.
+const FARM_MIN_PRICE: f64 = 5.0;
+const FARM_MIN_DAILY: f64 = 0.5;
+const VAULT_MINUTES: f64 = 3.0;
+/// The mods of the Orokin vaults on Deimos; a run gives one, each as likely.
+const CORRUPTED_MODS: [&str; 23] = [
+    "anemic_agility",
+    "blind_rage",
+    "burdened_magazine",
+    "catalyzing_shields",
+    "corrupt_charge",
+    "creeping_bullseye",
+    "critical_deceleration",
+    "critical_delay",
+    "depleted_reload",
+    "fleeting_expertise",
+    "frail_momentum",
+    "heavy_caliber",
+    "hollow_point",
+    "magnum_force",
+    "narrow_minded",
+    "overextended",
+    "spoiled_strike",
+    "tainted_clip",
+    "tainted_mag",
+    "tainted_shell",
+    "transient_fortitude",
+    "vicious_spread",
+    "vile_acceleration",
+];
+
 const CATEGORIES: [(&str, &str); 7] = [
     ("arcane", "Arcane"),
     ("primeSet", "Prime Set"),
@@ -139,6 +173,8 @@ pub struct MarketIntelReport {
     pub arcane_packs: Vec<ArcanePackRow>,
     /// `None` when Varzia's rotation could not be read.
     pub varzia: Option<VarziaReport>,
+    /// Missions and the Corrupted vault, most platinum per hour first.
+    pub mission_farms: Vec<MissionFarmRow>,
     /// What is missing or out of date, for the user.
     pub notes: Vec<String>,
 }
@@ -604,6 +640,37 @@ pub struct VarziaReport {
     pub relics: Vec<VarziaRelicRow>,
     /// Most expensive first; empty while nothing is on sale.
     pub featured_sets: Vec<VarziaSetRow>,
+}
+
+/// One valuable reward of a mission.
+#[derive(Clone, Debug, Serialize)]
+pub struct MissionDropSummary {
+    pub name: String,
+    pub slug: Option<String>,
+    /// Percent.
+    pub chance: f64,
+    /// Platinum; a relic counts as sold sealed.
+    pub value: f64,
+    /// `None` for missions without rotations.
+    pub rotation: Option<String>,
+}
+
+/// What one cycle of a mission brings in on average, see `mission_farm_planner`.
+#[derive(Clone, Debug, Serialize)]
+pub struct MissionFarmRow {
+    /// "Lua / Apollo".
+    pub node: String,
+    pub game_mode: String,
+    pub cycle_label: String,
+    /// Typical length of the cycle.
+    pub est_minutes: f64,
+    /// Relics sold unopened, or opened in a radiant squad of four.
+    pub ev_sealed: f64,
+    pub ev_radshare: f64,
+    pub plat_per_hour_sealed: f64,
+    pub plat_per_hour_radshare: f64,
+    /// The largest `chance * value` first.
+    pub top_drops: Vec<MissionDropSummary>,
 }
 
 // ─── Price aggregation ────────────────────────────────────────────────────────
@@ -2525,6 +2592,186 @@ fn build_arcane_packs(input: &Inputs, sales: &HashMap<&str, Sales>) -> Vec<Arcan
     rows
 }
 
+// ─── Platinum per hour ────────────────────────────────────────────────────────
+
+/// Typical minutes of a mission that ends after its objective.
+fn single_run_minutes(mode: &str) -> f64 {
+    match mode {
+        "Capture" => 1.5,
+        "Rescue" | "Exterminate" | "Sabotage" => 3.0,
+        "Mobile Defense" | "Hive" => 4.5,
+        _ => 3.5,
+    }
+}
+
+/// Label, typical minutes and how often each rotation is rewarded in one cycle of
+/// a mission with rotations.
+fn rotation_cycle(mode: &str) -> (&'static str, f64, &'static [(&'static str, f64)]) {
+    const AABC: &[(&str, f64)] = &[("A", 2.0), ("B", 1.0), ("C", 1.0)];
+    const FOUR_ROUNDS: &str = "AABC (4 tur)";
+    match mode {
+        // From the fourth round on every round can be a C.
+        "Disruption" => ("Tur (Rot C)", 2.5, &[("C", 1.0)]),
+        // One rotation per vault, all in one run.
+        "Spy" => ("3 Kasa (A+B+C)", 4.0, &[("A", 1.0), ("B", 1.0), ("C", 1.0)]),
+        "Excavation" => (FOUR_ROUNDS, 12.0, AABC),
+        "Sanctuary Onslaught" | "Elite Sanctuary Onslaught" => (FOUR_ROUNDS, 10.0, AABC),
+        "Void Cascade" | "Void Flood" => (FOUR_ROUNDS, 14.0, AABC),
+        _ => (FOUR_ROUNDS, 20.0, AABC),
+    }
+}
+
+/// What rewards are worth in platinum.
+struct RewardValues<'a> {
+    catalog: &'a Catalog,
+    sales: &'a HashMap<&'a str, Sales>,
+    /// By name without " Relic".
+    relics: HashMap<&'a str, &'a RelicAdvisorRow>,
+}
+
+impl RewardValues<'_> {
+    /// Price of an item that really sells.
+    fn liquid_price(&self, slug: &str) -> Option<f64> {
+        self.sales.get(slug).filter(|s| s.price >= FARM_MIN_PRICE && s.daily >= FARM_MIN_DAILY).map(|s| s.price)
+    }
+
+    /// Slug and value, sealed and in a radshare; `None` for what is worthless.
+    fn of(&self, name: &str) -> Option<(&str, f64, f64)> {
+        if let Some(relic) = relic_reward_name(name) {
+            let row = self.relics.get(relic)?;
+            return Some((&row.slug, row.sealed_intact_price.unwrap_or(row.solo_intact_ev), row.radshare_ev));
+        }
+        let (item, _) = self.catalog.resolve_trade_name(name)?;
+        let price = self.liquid_price(&item.slug)?;
+        Some((&item.slug, price, price))
+    }
+}
+
+/// The rewards of one mission cycle, summed up as they are added.
+#[derive(Default)]
+struct CycleRewards {
+    ev_sealed: f64,
+    ev_radshare: f64,
+    drops: Vec<MissionDropSummary>,
+}
+
+impl CycleRewards {
+    /// A reward table that is rolled `times` per cycle.
+    fn add_table(&mut self, rewards: &[Reward], rotation: Option<&str>, times: f64, values: &RewardValues) {
+        for reward in rewards {
+            let Some(name) = reward.item_name.as_deref() else { continue };
+            let Some(chance) = reward.chance.filter(|c| c.is_finite() && *c > 0.0) else { continue };
+            let Some((slug, sealed, radshare)) = values.of(name) else { continue };
+            self.ev_sealed += times * chance / 100.0 * sealed;
+            self.ev_radshare += times * chance / 100.0 * radshare;
+            if sealed > 0.0 {
+                self.drops.push(MissionDropSummary {
+                    name: name.to_string(),
+                    slug: Some(slug.to_string()),
+                    chance,
+                    value: sealed,
+                    rotation: rotation.map(str::to_string),
+                });
+            }
+        }
+    }
+
+    /// `None` when nothing in the cycle is worth anything.
+    fn into_row(mut self, node: String, game_mode: &str, cycle_label: &str, est_minutes: f64) -> Option<MissionFarmRow> {
+        if self.ev_sealed <= 0.0 && self.ev_radshare <= 0.0 {
+            return None;
+        }
+        self.drops.sort_by(|a, b| {
+            (b.chance * b.value)
+                .total_cmp(&(a.chance * a.value))
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.rotation.cmp(&b.rotation))
+        });
+        self.drops.truncate(DROPS_PER_MISSION);
+        let row = MissionFarmRow {
+            node,
+            game_mode: game_mode.to_string(),
+            cycle_label: cycle_label.to_string(),
+            est_minutes,
+            ev_sealed: self.ev_sealed,
+            ev_radshare: self.ev_radshare,
+            plat_per_hour_sealed: self.ev_sealed / est_minutes * 60.0,
+            plat_per_hour_radshare: self.ev_radshare / est_minutes * 60.0,
+            top_drops: self.drops,
+        };
+        debug_assert!(row.est_minutes > 0.0, "{row:?}");
+        debug_assert!(row.ev_sealed >= 0.0 && row.ev_radshare >= 0.0, "{row:?}");
+        debug_assert!((row.plat_per_hour_sealed - row.ev_sealed / row.est_minutes * 60.0).abs() < 1e-6, "{row:?}");
+        Some(row)
+    }
+}
+
+/// The Orokin vault run, which DE's mission table does not have.
+fn corrupted_vault(values: &RewardValues) -> Option<MissionFarmRow> {
+    let chance = 100.0 / CORRUPTED_MODS.len() as f64;
+    let mut cycle = CycleRewards::default();
+    for item in values.catalog.items().iter().filter(|i| CORRUPTED_MODS.contains(&i.slug.as_str())) {
+        let Some(value) = values.liquid_price(&item.slug) else { continue };
+        cycle.ev_sealed += chance / 100.0 * value;
+        cycle.drops.push(MissionDropSummary {
+            name: item.name.clone(),
+            slug: Some(item.slug.clone()),
+            chance,
+            value,
+            rotation: None,
+        });
+    }
+    cycle.ev_radshare = cycle.ev_sealed;
+    cycle.into_row("Deimos / Orokin Vault (Corrupted)".into(), "Corrupted Vault", "Tek koşu", VAULT_MINUTES)
+}
+
+/// Expected platinum per hour of every regular mission, best first. The vault is
+/// kept, as the last row if need be, for comparison.
+fn mission_farm_planner(
+    missions: &Missions,
+    relics: &[RelicAdvisorRow],
+    catalog: &Catalog,
+    sales: &HashMap<&str, Sales>,
+) -> Vec<MissionFarmRow> {
+    let values = RewardValues { catalog, sales, relics: relics.iter().map(|r| (r.name.as_str(), r)).collect() };
+    let mut rows: Vec<MissionFarmRow> = Vec::new();
+    for (planet, nodes) in missions {
+        for (node, mission) in nodes {
+            if mission.is_event == Some(true) {
+                continue;
+            }
+            let mode = mission.game_mode.as_deref().unwrap_or("?");
+            let mut cycle = CycleRewards::default();
+            let (label, minutes) = match &mission.rewards {
+                Rewards::Flat(list) => {
+                    cycle.add_table(list, None, 1.0, &values);
+                    ("Tek koşu", single_run_minutes(mode))
+                }
+                Rewards::Rotations(map) => {
+                    let (label, minutes, rotations) = rotation_cycle(mode);
+                    for (rotation, times) in rotations {
+                        if let Some(list) = map.get(*rotation) {
+                            cycle.add_table(list, Some(rotation), *times, &values);
+                        }
+                    }
+                    (label, minutes)
+                }
+                Rewards::Other(_) => continue,
+            };
+            rows.extend(cycle.into_row(format!("{planet} / {node}"), mode, label, minutes));
+        }
+    }
+    let by_rate = |a: &MissionFarmRow, b: &MissionFarmRow| {
+        b.plat_per_hour_sealed.total_cmp(&a.plat_per_hour_sealed).then_with(|| a.node.cmp(&b.node))
+    };
+    rows.sort_by(by_rate);
+    let vault = corrupted_vault(&values);
+    rows.truncate(TOP_MISSION_FARMS - usize::from(vault.is_some()));
+    rows.extend(vault);
+    rows.sort_by(by_rate);
+    rows
+}
+
 // ─── Rivens ───────────────────────────────────────────────────────────────────
 
 /// One line of DE's weekly riven trade statistics.
@@ -2804,6 +3051,7 @@ pub fn build_report(mut input: Inputs) -> MarketIntelReport {
         .varzia
         .as_ref()
         .map(|v| build_varzia_report(v, Utc::now(), &relic_advisor, &input.catalog, &sales, &input.daily));
+    let mission_farms = mission_farm_planner(&input.drops.missions, &relic_advisor, &input.catalog, &sales);
     let my_rivens = value_rivens(std::mem::take(&mut input.owned_rivens), &input.game_items, &riven_market, &veiled_rivens);
     MarketIntelReport {
         window_days: input.window_days,
@@ -2829,6 +3077,7 @@ pub fn build_report(mut input: Inputs) -> MarketIntelReport {
         arcane_arbitrage,
         arcane_packs,
         varzia,
+        mission_farms,
         notes: input.notes,
     }
 }
@@ -4339,6 +4588,177 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Ten sampled days, so that a volume of 5 is 0.5 a day. Relics as in `sample_drops`.
+    fn plan(missions: serde_json::Value, prices: serde_json::Value) -> MarketIntelReport {
+        let mut items = vec![
+            item("condition_overload", "Condition Overload", &["mod"]),
+            item("flow", "Flow", &["mod"]),
+            item("axi_a1_relic", "Axi A1 Relic", &["relic"]),
+            item("axi_v1_relic", "Axi V1 Relic", &["relic"]),
+            item("ash_prime_systems_blueprint", RARE, &["prime"]),
+        ];
+        items.extend(CORRUPTED_MODS.map(|slug| item(slug, &title_case(&slug.replace('_', " ")), &["mod"])));
+        let missions = json!({ "missionRewards": missions }).to_string();
+        build_report(Inputs {
+            window_days: 7,
+            sampled_days: 10,
+            aggregates: day(prices),
+            catalog: Catalog::from_items(items),
+            drops: Drops { missions: parse_missions(missions.as_bytes()).unwrap(), ..sample_drops() },
+            ..Default::default()
+        })
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn missions_are_valued_by_their_cycle_and_its_typical_length() {
+        const MOD: &str = "Condition Overload";
+        // Worth 4p, 8p and 12p.
+        let rotations = json!({ "A": [reward(MOD, 10.0)], "B": [reward(MOD, 20.0)], "C": [reward(MOD, 30.0), reward("Endo", 70.0)] });
+        let flat = json!([reward(MOD, 30.0), reward("1,000 Credits", 70.0)]);
+        let rotating = [
+            ("Disruption", "Tur (Rot C)", 12.0, 2.5),
+            ("Spy", "3 Kasa (A+B+C)", 24.0, 4.0),
+            ("Survival", "AABC (4 tur)", 28.0, 20.0),
+            ("Defense", "AABC (4 tur)", 28.0, 20.0),
+            ("Excavation", "AABC (4 tur)", 28.0, 12.0),
+            ("Sanctuary Onslaught", "AABC (4 tur)", 28.0, 10.0),
+            ("Void Cascade", "AABC (4 tur)", 28.0, 14.0),
+        ];
+        let single = [
+            ("Capture", "Tek koşu", 12.0, 1.5),
+            ("Rescue", "Tek koşu", 12.0, 3.0),
+            ("Exterminate", "Tek koşu", 12.0, 3.0),
+            ("Mobile Defense", "Tek koşu", 12.0, 4.5),
+            ("Assassination", "Tek koşu", 12.0, 3.5),
+            ("Skirmish", "Tek koşu", 12.0, 3.5),
+        ];
+        let mut nodes = serde_json::Map::new();
+        for (list, rewards) in [(&rotating[..], &rotations), (&single[..], &flat)] {
+            for (mode, ..) in list {
+                nodes.insert(format!("N {mode}"), json!({ "gameMode": mode, "isEvent": false, "rewards": rewards }));
+            }
+        }
+        nodes.insert("Event".into(), json!({ "gameMode": "Capture", "isEvent": true, "rewards": flat }));
+        nodes.insert("Broken".into(), json!({ "gameMode": "Capture", "rewards": 5 }));
+        let rows = plan(json!({ "Lua": nodes }), json!({ (MOD): [closed(40.0, 5.0)] })).mission_farms;
+
+        assert_eq!(rows.len(), rotating.len() + single.len(), "{rows:?}");
+        for (mode, label, ev, minutes) in rotating.into_iter().chain(single) {
+            let row = rows.iter().find(|r| r.game_mode == mode).unwrap();
+            assert_eq!((row.node.as_str(), row.cycle_label.as_str(), row.est_minutes), (format!("Lua / N {mode}").as_str(), label, minutes));
+            assert!(close(row.ev_sealed, ev) && close(row.ev_radshare, ev), "{row:?}");
+            assert!(close(row.plat_per_hour_sealed, ev / minutes * 60.0) && close(row.plat_per_hour_radshare, ev / minutes * 60.0));
+        }
+        assert!(rows.windows(2).all(|w| w[0].plat_per_hour_sealed >= w[1].plat_per_hour_sealed));
+        let drops = |mode: &str| -> Vec<(Option<String>, f64)> {
+            let row = rows.iter().find(|r| r.game_mode == mode).unwrap();
+            row.top_drops.iter().map(|d| (d.rotation.clone(), d.chance)).collect()
+        };
+        assert_eq!(drops("Survival"), [(Some("C".into()), 30.0), (Some("B".into()), 20.0), (Some("A".into()), 10.0)]);
+        assert_eq!(drops("Disruption"), [(Some("C".into()), 30.0)]);
+        assert_eq!(drops("Capture"), [(None, 30.0)]);
+    }
+
+    #[test]
+    fn relics_count_sealed_or_opened_and_unsellable_rewards_count_nothing() {
+        let capture = |rewards: Vec<serde_json::Value>| json!({ "gameMode": "Capture", "rewards": rewards });
+        let missions = || {
+            json!({ "Void": {
+                "Sealed": capture(vec![reward("Axi A1 Relic", 50.0), reward("Flow", 50.0)]),
+                "Unsold": capture(vec![reward("Axi V1 Relic", 100.0)]),
+                "Unknown": capture(vec![reward("Axi Z9 Relic", 100.0)]),
+                "Mod": capture(vec![reward("Flow", 100.0)]),
+            }})
+        };
+        let with_flow = |median: f64, volume: f64| {
+            plan(missions(), json!({
+                "Axi A1 Relic": [{ "order_type": "closed", "median": 4.0, "volume": 2, "subtype": "intact" }],
+                (RARE): [closed(100.0, 10.0)],
+                "Flow": [closed(median, volume)],
+            }))
+        };
+        for (median, volume) in [(4.9, 100.0), (50.0, 4.0)] {
+            let report = with_flow(median, volume);
+            let mut nodes: Vec<&str> = report.mission_farms.iter().map(|r| r.node.as_str()).collect();
+            nodes.sort_unstable();
+            assert_eq!(nodes, ["Void / Sealed", "Void / Unsold"], "{median}p, {volume}");
+            let farm = |node: &str| report.mission_farms.iter().find(|r| r.node == node).unwrap();
+            let relic = |name: &str| report.relic_advisor.iter().find(|r| r.name == name).unwrap();
+
+            let sealed = farm("Void / Sealed");
+            assert!(relic("Axi A1").radshare_ev > 0.0);
+            assert!(close(sealed.ev_sealed, 2.0) && close(sealed.ev_radshare, relic("Axi A1").radshare_ev / 2.0), "{sealed:?}");
+            assert_eq!(sealed.top_drops.len(), 1);
+            let drop = &sealed.top_drops[0];
+            assert_eq!((drop.name.as_str(), drop.slug.as_deref(), drop.value), ("Axi A1 Relic", Some("axi_a1_relic"), 4.0));
+
+            // Never sold unopened: worth what an intact one holds.
+            let intact = relic("Axi V1").solo_intact_ev;
+            assert!(intact > 0.0 && close(farm("Void / Unsold").ev_sealed, intact));
+        }
+        // At both limits it counts.
+        let report = with_flow(5.0, 5.0);
+        let row = report.mission_farms.iter().find(|r| r.node == "Void / Mod").unwrap();
+        assert!(close(row.ev_sealed, 5.0) && close(row.ev_radshare, 5.0));
+    }
+
+    #[test]
+    fn the_corrupted_vault_gives_each_of_23_mods_alike() {
+        assert_eq!(CORRUPTED_MODS.iter().collect::<HashSet<_>>().len(), 23);
+        let none = json!({ "Void": {} });
+        let rows = plan(none.clone(), json!({
+            "Blind Rage": [closed(46.0, 10.0)],
+            "Narrow Minded": [closed(23.0, 10.0)],
+            "Corrupt Charge": [closed(5.0, 5.0)],
+            "Overextended": [closed(12.0, 10.0)],
+            "Hollow Point": [closed(4.0, 90.0)],
+            "Tainted Mag": [closed(500.0, 4.0)],
+            "Condition Overload": [closed(40.0, 90.0)],
+        }))
+        .mission_farms;
+        assert_eq!(rows.len(), 1);
+        let vault = &rows[0];
+        assert_eq!(
+            (vault.node.as_str(), vault.game_mode.as_str(), vault.cycle_label.as_str(), vault.est_minutes),
+            ("Deimos / Orokin Vault (Corrupted)", "Corrupted Vault", "Tek koşu", 3.0)
+        );
+        let ev = (46.0 + 23.0 + 5.0 + 12.0) / 23.0;
+        assert!(close(vault.ev_sealed, ev) && close(vault.ev_radshare, ev) && close(vault.plat_per_hour_sealed, ev * 20.0));
+        let top: Vec<(&str, f64)> = vault.top_drops.iter().map(|d| (d.name.as_str(), d.value)).collect();
+        assert_eq!(top, [("Blind Rage", 46.0), ("Narrow Minded", 23.0), ("Overextended", 12.0)]);
+        assert!(vault.top_drops.iter().all(|d| close(d.chance, 100.0 / 23.0) && d.rotation.is_none()));
+
+        assert!(plan(none, json!({ "Hollow Point": [closed(4.0, 90.0)] })).mission_farms.is_empty());
+    }
+
+    #[test]
+    fn the_best_60_farms_are_kept_and_always_the_vault() {
+        let nodes: serde_json::Map<_, _> = (1..=70)
+            .map(|n| {
+                let rewards = [reward("Condition Overload", f64::from(n))];
+                (format!("N{n}"), json!({ "gameMode": "Capture", "rewards": rewards }))
+            })
+            .collect();
+        let missions = json!({ "Void": nodes });
+        let overload = [closed(100.0, 10.0)];
+        let rows = plan(missions.clone(), json!({ "Condition Overload": overload, "Blind Rage": [closed(5.0, 10.0)] })).mission_farms;
+        assert_eq!(rows.len(), TOP_MISSION_FARMS);
+        assert_eq!((rows[0].node.as_str(), rows[58].node.as_str()), ("Void / N70", "Void / N12"));
+        assert_eq!(rows[59].game_mode, "Corrupted Vault");
+        let keys: HashSet<_> = rows.iter().map(|r| (&r.node, &r.game_mode, &r.cycle_label)).collect();
+        assert_eq!(keys.len(), rows.len());
+
+        // A good vault takes its place in the order, and without one missions fill the list.
+        let rows = plan(missions.clone(), json!({ "Condition Overload": overload, "Blind Rage": [closed(9000.0, 10.0)] })).mission_farms;
+        assert_eq!((rows.len(), rows[0].game_mode.as_str()), (TOP_MISSION_FARMS, "Corrupted Vault"));
+        let rows = plan(missions, json!({ "Condition Overload": overload })).mission_farms;
+        assert_eq!((rows.len(), rows[59].node.as_str()), (TOP_MISSION_FARMS, "Void / N11"));
+    }
+
     pub(crate) fn json_fields(value: &serde_json::Value) -> Vec<String> {
         let mut fields: Vec<String> = value.as_object().unwrap_or_else(|| panic!("{value}")).keys().cloned().collect();
         fields.sort();
@@ -4346,11 +4766,12 @@ pub(crate) mod tests {
     }
 
     /// The field names of `type name = { … }` in the frontend's types.ts, or of
-    /// `interface name { … }` in its resurgenceHelpers.ts and orderAudit.ts.
+    /// `interface name { … }` in the helper files below.
     pub(crate) fn ts_fields(name: &str) -> Vec<String> {
         let types = concat!(
             include_str!("../../../src/intel/types.ts"),
             include_str!("../../../src/intel/resurgenceHelpers.ts"),
+            include_str!("../../../src/intel/farmPlannerHelpers.ts"),
             include_str!("../../../src/market/orderAudit.ts")
         )
         .replace("\r\n", "\n");
@@ -4378,7 +4799,10 @@ pub(crate) mod tests {
         let endo = serde_json::to_value(build_report(endo_inputs())).unwrap();
         let varzia = serde_json::to_value(varzia_at(&sample_vault(), "2026-12-20T18:00:00Z", &DailyPrices::new())).unwrap();
         assert_eq!(varzia["expiry"], "2026-12-29T18:00:00Z");
+        let farm = serde_json::to_value(&farm_report().mission_farms[0]).unwrap();
         for (name, value) in [
+            ("MissionFarmRow", &farm),
+            ("MissionDropSummary", &farm["top_drops"][0]),
             ("VarziaReport", &varzia),
             ("VarziaRelicRow", &varzia["relics"][0]),
             ("VarziaSetRow", &varzia["featured_sets"][0]),

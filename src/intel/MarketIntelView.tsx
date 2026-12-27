@@ -5,6 +5,7 @@ import type { InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
 import { BaroSyndicate } from "./baroSyndicate";
 import { EndoVosfor } from "./endoVosfor";
+import { FarmPlanner } from "./farmPlanner";
 import { buildDonutSlices, CATEGORY_COLORS, formatCompact, formatPlat, type Metric } from "./helpers";
 import { RelicAdvisor } from "./relicAdvisor";
 import { ResurgenceLich } from "./resurgenceLich";
@@ -13,7 +14,7 @@ import { StockpileAdvisor } from "./stockpileAdvisor";
 import { Leaders, ModFarms, MyRivens, PrimeFarms, RivenMarket, Segments } from "./templates";
 import type { CategoryShare, IntelCategory, MarketIntelReport } from "./types";
 
-type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics" | "sets" | "stockpile" | "baro" | "endo" | "resurgence";
+type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics" | "sets" | "stockpile" | "baro" | "endo" | "resurgence" | "farm";
 type WindowDays = 7 | 30;
 
 const TEMPLATES: [Template, string][] = [
@@ -28,6 +29,7 @@ const TEMPLATES: [Template, string][] = [
   ["baro", "🏛️ Sendika & Baro"],
   ["endo", "⚡ Endo & Vosfor"],
   ["resurgence", "👑 Resurgence & Lich"],
+  ["farm", "⏱️ Platin/Saat Farm"],
 ];
 
 function Shares({ shares, metric }: { shares: CategoryShare[]; metric: Metric }) {
@@ -171,6 +173,7 @@ function MarketIntelView({ onInspect }: { onInspect: (item: InspectedItem) => vo
           {template === "baro" && <BaroSyndicate report={report} onInspect={onInspect} />}
           {template === "endo" && <EndoVosfor report={report} onInspect={onInspect} />}
           {template === "resurgence" && <ResurgenceLich varzia={report.varzia} onInspect={onInspect} />}
+          {template === "farm" && <FarmPlanner rows={report.mission_farms} onInspect={onInspect} />}
         </>
       )}
     </div>
