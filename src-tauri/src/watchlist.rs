@@ -834,6 +834,24 @@ mod tests {
     }
 
     #[test]
+    fn watches_and_alerts_stay_small() {
+        let (item, alert) = (std::mem::size_of::<WatchItem>(), std::mem::size_of::<WatchAlert>());
+        assert!(item <= 184 && alert <= 184, "WatchItem = {item}, WatchAlert = {alert}");
+    }
+
+    #[test]
+    fn hidden_orders_never_match_after_the_streamed_parse() {
+        let body = r#"{"data":[
+            {"type":"sell","platinum":1,"visible":false,"user":{"ingameName":"Hidden","status":"ingame"}},
+            {"type":"sell","platinum":9,"visible":true,"user":{"ingameName":"Shown","status":"ingame"}}
+        ]}"#;
+        let (base, server) = crate::wfm::tests::answer_once(200, body);
+        let book = Wfm::for_test(base).item_orders_uncapped("x", None, None).unwrap();
+        server.join().unwrap();
+        assert_eq!(best(&book, WatchSide::Buy, true), Some((9, "Shown".into())));
+    }
+
+    #[test]
     fn shutdown_wakes_an_idle_watcher() {
         let dir = scratch("shutdown");
         let list = watchlist(&dir);

@@ -820,3 +820,23 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `npm test` → **179 passed, 0 failed** (**toplam 532 otomatik test**)
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`90` modül, açılış `index`: **66.78 kB**)
+
+---
+
+### [Product Director P21 · Öncelik #3] Sıfır-DOM Streaming `wfm.rs` Emir Defteri Ayrıştırıcısı & Bounded Streaming I/O
+- **Durum:** Tamamlandı
+- **Commit:** `perf(wfm): zero-DOM streaming order book parser and bounded streaming I/O` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Zero-DOM Streaming Emir Defteri Ayrıştırıcısı (`src-tauri/src/wfm.rs`):**
+     - `item_orders_capped()` artık `into_json::<serde_json::Value>()` ile 15–25 MB geçici DOM ağacı kurmuyor; `req.call()?.into_reader()` üzerinden doğrudan `parse_item_orders_reader` (`DeserializeSeed` + `BufReader` + `MAX_RESPONSE_BYTES` sınırı) ile akışlı parse yapıyor.
+     - `CompactUser` ve `CompactOrder` (`Box<str>` alanlarıyla sıfır fazla kapasite, bilinmeyen 15+ WFM alanı anında atlanır, `visible: false` alanı Watchlist koruması için aktarılır) + `BookSide::push()` kararlı sıralamalı ara kesim (`2 * cap.max(64)` eşiğinde budama) sayesinde 5.000 emirlik popüler eşyalarda bile pik bellek ~10 KB düzeyinde kalır.
+     - `read_json_streaming` ve `read_json_bounded` ile 32 MB boyut sınırı korunan doğrudan reader JSON okuması eklendi; JSON çıkış şeması frontend `WfmPublicOrder`, `watchlist.rs` ve `evaluate_order_health` ile %100 birebir uyumlu korundu.
+  2. **Bellek Sıkılaştırma & Sözleşmeler (`src-tauri/src/wfm_commands.rs`, `src-tauri/src/watchlist.rs`):**
+     - `parse_wfm_items()` tüm `WfmItem` metin alanlarını `shrink_to_fit()` ile kırpar; `WatchItem`/`WatchAlert` için `<= 184B` bellek sözleşme testi ve streaming sonrası gizli emir (`visible: false`) eleme testi eklendi.
+- **Supervisor Denetimi:** Tüm diff'ler, `BookSide` kararlı sıralama denkliği, `visible: false` geçişi ve 8 yeni Rust testi bağımsız doğrulandı; 0 yeni crate.
+- **Değişen dosyalar:** `src-tauri/src/wfm.rs`, `src-tauri/src/wfm_commands.rs`, `src-tauri/src/watchlist.rs`
+- **Doğrulama çıktıları:**
+  - `cargo test` → **361 passed, 0 failed** (+8 yeni Rust testi)
+  - `npm test` → **179 passed, 0 failed** (**toplam 540 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+

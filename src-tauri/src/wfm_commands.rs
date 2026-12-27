@@ -386,12 +386,17 @@ fn parse_wfm_items(bytes: &[u8]) -> Result<Vec<WfmItem>, String> {
     }
     parse_item_list(bytes, |item: Item| {
         let en = item.i18n?.en?;
-        Some(WfmItem {
+        let mut item = WfmItem {
             id: item.id?,
             item_name: crate::wfm::sanitize_display_name(&en.name?),
             url_name: item.slug?,
             thumb: en.thumb.map(|t| format!("https://warframe.market/static/assets/{t}")),
-        })
+        };
+        // Thousands of these are held at once; `parse_item_list` trims the list.
+        for text in [&mut item.id, &mut item.item_name, &mut item.url_name].into_iter().chain(&mut item.thumb) {
+            text.shrink_to_fit();
+        }
+        Some(item)
     })
     .map_err(|e| format!("Parse: {}", e))
 }
@@ -425,6 +430,10 @@ mod tests {
             seen,
             [("Flow", "flow", Some("https://warframe.market/static/assets/f.png")), ("Bare", "bare", None)]
         );
+        assert_eq!(items.capacity(), items.len());
+        for text in items.iter().flat_map(|i| [&i.id, &i.item_name, &i.url_name].into_iter().chain(&i.thumb)) {
+            assert_eq!(text.capacity(), text.len(), "{text}");
+        }
         assert!(parse_wfm_items(b"<html>").is_err());
     }
 

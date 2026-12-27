@@ -13,9 +13,18 @@
 // multi-source pricing glue. Those speak to the OS or to the app; `Wfm` speaks
 // only WFM.
 
+use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::io::{BufReader, Read};
+use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{DeserializeOwned, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::seller::intel::{percentile, title_case};
 
@@ -392,7 +401,7 @@ impl Wfm {
             .set("User-Agent", USER_AGENT)
             .call()
             .map_err(|e| redact_sensitive(&format!("{}: {}", err_ctx, e)))?;
-        read_json(response)
+        read_json_streaming(response)
     }
 
     /// Restore a session from a saved token JSON string, validating via /v2/me.
@@ -445,7 +454,7 @@ impl Wfm {
             .map(|s| s.to_string())
             .ok_or("No JWT token in response cookies")?;
 
-        let json = read_json(resp)?;
+        let json: serde_json::Value = read_json_streaming(resp)?;
         let username = json["payload"]["user"]["ingame_name"].as_str().unwrap_or("Tenno").to_string();
         let status = json["payload"]["user"]["status"].as_str().unwrap_or("offline").to_string();
 
@@ -484,7 +493,7 @@ impl Wfm {
             .set("User-Agent", USER_AGENT)
             .send_string(&body.to_string())
             .map_err(|e| redact_sensitive(&format!("Refresh: {}", e)))?;
-        let json = read_json(response)?;
+        let json: serde_json::Value = read_json_streaming(response)?;
         let new_access = json["data"]["accessToken"].as_str().ok_or("No accessToken")?.to_string();
         let new_refresh = json["data"]["refreshToken"].as_str().unwrap_or(&refresh_token).to_string();
         let mut lock = self.session.lock().unwrap_or_else(|e| e.into_inner());
@@ -656,59 +665,8 @@ impl Wfm {
         if let Some(ref h) = auth {
             req = req.set("Authorization", h);
         }
-        let mut json: serde_json::Value = req
-            .call()
-            .map_err(|e| format!("orders: {}", e))?
-            .into_json()
-            .map_err(|e| format!("parse: {}", e))?;
-
-        // Present orders best-first: ingame sellers before online before offline,
-        // then cheapest sell / richest buy per unit.
-        fn status_rank(o: &serde_json::Value) -> u8 {
-            match o["user"]["status"].as_str().unwrap_or("offline") {
-                "ingame" => 0,
-                "online" => 1,
-                _ => 2,
-            }
-        }
-        // `platinum` is the price of a whole bundle of `perTrade` units. The
-        // fallback stands in for a missing price, so that order sorts last.
-        fn unit_price(o: &serde_json::Value, fallback: f64) -> f64 {
-            let bundle = o["perTrade"].as_f64().unwrap_or(1.0).max(1.0);
-            o["platinum"].as_f64().map_or(fallback, |p| p / bundle)
-        }
-        // Moved out of the response rather than copied: a popular item has
-        // thousands of orders.
-        let all_orders = match json["data"].take() {
-            serde_json::Value::Array(orders) => orders,
-            _ => Vec::new(),
-        };
-        // Filtered before the cap, so a rare variant still fills its own list.
-        let (mut sell, mut buy): (Vec<serde_json::Value>, Vec<serde_json::Value>) = all_orders
-            .into_iter()
-            .filter(|o| mod_rank.is_none_or(|rank| o["rank"].as_u64() == Some(rank.into())))
-            .filter(|o| subtype.is_none_or(|s| o["subtype"].as_str() == Some(s)))
-            .filter(|o| o["type"] == "sell" || o["type"] == "buy")
-            .partition(|o| o["type"] == "sell");
-        sell.sort_by(|a, b| {
-            status_rank(a)
-                .cmp(&status_rank(b))
-                .then_with(|| unit_price(a, f64::INFINITY).total_cmp(&unit_price(b, f64::INFINITY)))
-                .then_with(|| {
-                    a["platinum"].as_i64().unwrap_or(999_999).cmp(&b["platinum"].as_i64().unwrap_or(999_999))
-                })
-        });
-        buy.sort_by(|a, b| {
-            status_rank(a)
-                .cmp(&status_rank(b))
-                .then_with(|| unit_price(b, 0.0).total_cmp(&unit_price(a, 0.0)))
-                .then_with(|| b["platinum"].as_i64().unwrap_or(0).cmp(&a["platinum"].as_i64().unwrap_or(0)))
-        });
-        sell.truncate(cap);
-        buy.truncate(cap);
-        // Built by hand: `json!` would serialise, and so copy, both lists again.
-        let book = [("sell".to_string(), sell.into()), ("buy".to_string(), buy.into())];
-        Ok(serde_json::Value::Object(book.into_iter().collect()))
+        let response = req.call().map_err(|e| format!("orders: {}", e))?;
+        parse_item_orders_reader(response.into_reader(), mod_rank, subtype, cap)
     }
 
     /// The internal WFM item detail for a slug (needed to create orders). The
@@ -717,23 +675,18 @@ impl Wfm {
         validate_path_segment(url_name, "item name")?;
         let auth = self.auth_opt().unwrap_or_default();
         self.wait();
-        self.call("GET", &format!("/v2/items/{}", url_name), &auth)
-            .map_err(|e| format!("Item info: {}", e))?
-            .into_json::<serde_json::Value>()
-            .map_err(|e| format!("Parse: {}", e))
-            .map(|j| j["data"].clone())
+        let response = self
+            .call("GET", &format!("/v2/items/{}", url_name), &auth)
+            .map_err(|e| format!("Item info: {}", e))?;
+        read_json_streaming::<serde_json::Value>(response).map(|j| j["data"].clone())
     }
 
     /// The authenticated user's active buy + sell orders.
     pub fn my_orders(&self) -> Result<serde_json::Value, String> {
         let auth = self.auth()?;
         self.wait();
-        let json: serde_json::Value = self
-            .call("GET", "/v2/orders/my", &auth)
-            .map_err(|e| format!("Get orders: {}", e))?
-            .into_json()
-            .map_err(|e| format!("Parse: {}", e))?;
-        Ok(json["data"].clone())
+        let response = self.call("GET", "/v2/orders/my", &auth).map_err(|e| format!("Get orders: {}", e))?;
+        read_json_streaming::<serde_json::Value>(response).map(|j| j["data"].clone())
     }
 
     /// How the user's visible orders compare with those of ingame rivals. Only
@@ -904,7 +857,7 @@ impl Wfm {
             .set("User-Agent", USER_AGENT)
             .call()
             .map_err(|e| format!("Riven search: {}", http_error(e)))?;
-        Ok(compact_riven_auctions(read_json(response)?))
+        Ok(compact_riven_auctions(read_json_streaming(response)?))
     }
 
     /// The live direct-sale auctions of Kuva Lich (`"lich"`) or Tenet Sister
@@ -950,7 +903,7 @@ impl Wfm {
             .set("User-Agent", USER_AGENT)
             .call()
             .map_err(|e| format!("Lich/Sister search: {}", http_error(e)))?;
-        Ok(compact_adversary_auctions(kind, &read_json(response)?))
+        Ok(compact_adversary_auctions(kind, &read_json_streaming(response)?))
     }
 
     /// Post a revealed riven as an auction. Returns the full response JSON; the
@@ -1211,7 +1164,7 @@ impl Wfm {
     }
 
     fn get_public(&self, path: &str) -> Result<serde_json::Value, String> {
-        self.public_response(path)?.into_json().map_err(|e| format!("Parse: {}", e))
+        read_json_streaming(self.public_response(path)?)
     }
 
     fn public_response(&self, path: &str) -> Result<ureq::Response, String> {
@@ -1375,23 +1328,404 @@ pub fn evaluate_order_health(
     }
 }
 
-/// Largest response kept as bytes; the big downloads are a few megabytes.
-const MAX_BODY_BYTES: u64 = 32 * 1024 * 1024;
+/// Largest response accepted; the big downloads are a few megabytes.
+const MAX_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// The whole body of a response.
 fn read_body(response: ureq::Response) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(response.into_reader(), MAX_BODY_BYTES + 1), &mut body)
+    response
+        .into_reader()
+        .take(MAX_RESPONSE_BYTES + 1)
+        .read_to_end(&mut body)
         .map_err(|e| format!("Parse: {}", e))?;
-    if body.len() as u64 > MAX_BODY_BYTES {
+    if body.len() as u64 > MAX_RESPONSE_BYTES {
         return Err("Parse: response too large".into());
     }
     Ok(body)
 }
 
 /// The body of a response as JSON, under the same size cap.
-fn read_json(response: ureq::Response) -> Result<serde_json::Value, String> {
-    serde_json::from_slice(&read_body(response)?).map_err(|e| format!("Parse: {}", e))
+fn read_json_streaming<T: DeserializeOwned>(response: ureq::Response) -> Result<T, String> {
+    read_json_bounded(response.into_reader(), MAX_RESPONSE_BYTES).map_err(|e| format!("Parse: {}", e))
+}
+
+/// JSON of at most `limit` bytes, parsed while it is read.
+fn read_json_bounded<T: DeserializeOwned, R: Read>(reader: R, limit: u64) -> Result<T, String> {
+    read_seed_bounded(PhantomData::<T>, reader, limit)
+}
+
+fn read_seed_bounded<S, T, R: Read>(seed: S, reader: R, limit: u64) -> Result<T, String>
+where
+    S: for<'de> DeserializeSeed<'de, Value = T>,
+{
+    let mut body = reader.take(limit + 1);
+    let mut json = serde_json::Deserializer::from_reader(BufReader::new(&mut body));
+    let parsed = seed.deserialize(&mut json).and_then(|value| json.end().map(|()| value));
+    drop(json);
+    // Checked first: a body cut off at the limit is also a syntax error.
+    if body.limit() == 0 {
+        return Err("response too large".into());
+    }
+    parsed.map_err(|e| e.to_string())
+}
+
+// ── The public order book ─────────────────────────────────────────────────────
+//
+// A popular item has thousands of orders with some twenty fields each. They are
+// filtered while the answer is read, so no tree of the whole answer is built.
+// A field of an unexpected type reads as missing instead of failing the book.
+
+/// A JSON string, number or boolean; anything else is `Other`.
+enum Scalar {
+    Text(Box<str>),
+    Number(serde_json::Number),
+    Flag(bool),
+    Other,
+}
+
+impl<'de> Deserialize<'de> for Scalar {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct AnyScalar;
+        impl<'de> Visitor<'de> for AnyScalar {
+            type Value = Scalar;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Scalar, E> {
+                Ok(Scalar::Text(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Scalar, E> {
+                Ok(Scalar::Number(v.into()))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Scalar, E> {
+                Ok(Scalar::Number(v.into()))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Scalar, E> {
+                Ok(serde_json::Number::from_f64(v).map_or(Scalar::Other, Scalar::Number))
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Scalar, E> {
+                Ok(Scalar::Flag(v))
+            }
+            fn visit_unit<E>(self) -> Result<Scalar, E> {
+                Ok(Scalar::Other)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Scalar, A::Error> {
+                IgnoredAny.visit_seq(seq).map(|_| Scalar::Other)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Scalar, A::Error> {
+                IgnoredAny.visit_map(map).map(|_| Scalar::Other)
+            }
+        }
+        d.deserialize_any(AnyScalar)
+    }
+}
+
+impl From<Scalar> for Option<Box<str>> {
+    fn from(v: Scalar) -> Self {
+        if let Scalar::Text(s) = v { Some(s) } else { None }
+    }
+}
+
+impl From<Scalar> for Box<str> {
+    fn from(v: Scalar) -> Self {
+        Option::<Box<str>>::from(v).unwrap_or_default()
+    }
+}
+
+impl From<Scalar> for Option<serde_json::Number> {
+    fn from(v: Scalar) -> Self {
+        if let Scalar::Number(n) = v { Some(n) } else { None }
+    }
+}
+
+impl From<Scalar> for Option<u32> {
+    fn from(v: Scalar) -> Self {
+        if let Scalar::Number(n) = v { n.as_u64()?.try_into().ok() } else { None }
+    }
+}
+
+impl From<Scalar> for u32 {
+    fn from(v: Scalar) -> Self {
+        Option::<u32>::from(v).unwrap_or_default()
+    }
+}
+
+impl From<Scalar> for i64 {
+    fn from(v: Scalar) -> Self {
+        if let Scalar::Number(n) = v { n.as_i64().unwrap_or_default() } else { 0 }
+    }
+}
+
+impl From<Scalar> for Option<bool> {
+    fn from(v: Scalar) -> Self {
+        if let Scalar::Flag(b) = v { Some(b) } else { None }
+    }
+}
+
+fn scalar<'de, D: Deserializer<'de>, T: From<Scalar>>(d: D) -> Result<T, D::Error> {
+    Scalar::deserialize(d).map(T::from)
+}
+
+/// The visitor methods for scalars, for visitors that want an object or a list.
+macro_rules! scalars_read_as {
+    ($value:expr) => {
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("any value")
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+    };
+}
+
+/// Reads an object as `T`, and any other value as an empty `T`.
+struct ObjectOrDefault<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de> + Default> DeserializeSeed<'de> for ObjectOrDefault<T> {
+    type Value = T;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<T, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de, T: Deserialize<'de> + Default> Visitor<'de> for ObjectOrDefault<T> {
+    type Value = T;
+    scalars_read_as!(T::default());
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<T, A::Error> {
+        IgnoredAny.visit_seq(seq).map(|_| T::default())
+    }
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+        T::deserialize(MapAccessDeserializer::new(map))
+    }
+}
+
+fn object<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    ObjectOrDefault(PhantomData).deserialize(d)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompactUser {
+    #[serde(default, deserialize_with = "scalar")]
+    ingame_name: Box<str>,
+    #[serde(default, deserialize_with = "scalar")]
+    reputation: i64,
+    #[serde(default, deserialize_with = "scalar")]
+    status: Box<str>,
+}
+
+/// The parts of a public order that anything reads. Serialises to
+/// `WfmPublicOrder` in the frontend's market.ts.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompactOrder {
+    #[serde(default, deserialize_with = "scalar", skip_serializing_if = "Option::is_none")]
+    id: Option<Box<str>>,
+    #[serde(rename = "type", default, deserialize_with = "scalar")]
+    order_type: Box<str>,
+    /// Kept as sent, so a fractional price is neither rounded nor lost.
+    #[serde(default, deserialize_with = "scalar", skip_serializing_if = "Option::is_none")]
+    platinum: Option<serde_json::Number>,
+    #[serde(default, deserialize_with = "scalar")]
+    quantity: u32,
+    #[serde(default, deserialize_with = "scalar", skip_serializing_if = "Option::is_none")]
+    rank: Option<u32>,
+    #[serde(default, deserialize_with = "scalar", skip_serializing_if = "Option::is_none")]
+    subtype: Option<Box<str>>,
+    #[serde(default, deserialize_with = "scalar", skip_serializing_if = "Option::is_none")]
+    per_trade: Option<u32>,
+    /// Passed on only when `false`: price watches skip hidden orders.
+    #[serde(default, deserialize_with = "scalar", skip_serializing_if = "is_not_false")]
+    visible: Option<bool>,
+    #[serde(default, deserialize_with = "object")]
+    user: CompactUser,
+}
+
+fn is_not_false(flag: &Option<bool>) -> bool {
+    *flag != Some(false)
+}
+
+impl CompactOrder {
+    fn status_rank(&self) -> u8 {
+        match &*self.user.status {
+            "ingame" => 0,
+            "online" => 1,
+            _ => 2,
+        }
+    }
+
+    /// `platinum` is the price of a whole bundle of `perTrade` units. The
+    /// fallback stands in for a missing price, so that order sorts last.
+    fn unit_price(&self, fallback: f64) -> f64 {
+        let bundle = f64::from(self.per_trade.unwrap_or(1).max(1));
+        self.platinum.as_ref().and_then(|p| p.as_f64()).map_or(fallback, |p| p / bundle)
+    }
+
+    fn whole_price(&self, fallback: i64) -> i64 {
+        self.platinum.as_ref().and_then(|p| p.as_i64()).unwrap_or(fallback)
+    }
+}
+
+/// Ingame sellers before online before offline, then the cheapest per unit.
+fn best_sell_first(a: &CompactOrder, b: &CompactOrder) -> Ordering {
+    a.status_rank()
+        .cmp(&b.status_rank())
+        .then_with(|| a.unit_price(f64::INFINITY).total_cmp(&b.unit_price(f64::INFINITY)))
+        .then_with(|| a.whole_price(999_999).cmp(&b.whole_price(999_999)))
+}
+
+/// Ingame buyers before online before offline, then the richest per unit.
+fn best_buy_first(a: &CompactOrder, b: &CompactOrder) -> Ordering {
+    a.status_rank()
+        .cmp(&b.status_rank())
+        .then_with(|| b.unit_price(0.0).total_cmp(&a.unit_price(0.0)))
+        .then_with(|| b.whole_price(0).cmp(&a.whole_price(0)))
+}
+
+/// One side of the book: the best `cap` orders of those added.
+struct BookSide {
+    orders: Vec<CompactOrder>,
+    cap: usize,
+    best_first: fn(&CompactOrder, &CompactOrder) -> Ordering,
+}
+
+impl BookSide {
+    fn new(cap: usize, best_first: fn(&CompactOrder, &CompactOrder) -> Ordering) -> Self {
+        Self { orders: Vec::new(), cap, best_first }
+    }
+
+    /// Cuts the list back now and then, so it never holds the whole book. The
+    /// sort is stable, so equal orders end up as if all were sorted at once.
+    fn push(&mut self, order: CompactOrder) {
+        self.orders.push(order);
+        if self.orders.len() >= self.cap.saturating_mul(2).max(64) {
+            self.cut();
+        }
+    }
+
+    fn cut(&mut self) {
+        self.orders.sort_by(self.best_first);
+        self.orders.truncate(self.cap);
+    }
+
+    fn into_json(mut self) -> Result<serde_json::Value, serde_json::Error> {
+        self.cut();
+        self.orders.into_iter().map(serde_json::to_value).collect()
+    }
+}
+
+/// Takes the orders out of an answer that is being read.
+struct BookReader<'f> {
+    mod_rank: Option<u32>,
+    subtype: Option<&'f str>,
+    sell: BookSide,
+    buy: BookSide,
+}
+
+impl BookReader<'_> {
+    /// Filtered before the cap, so a rare variant still fills its own list.
+    fn add(&mut self, order: CompactOrder) {
+        let wanted = self.mod_rank.is_none_or(|rank| order.rank == Some(rank))
+            && self.subtype.is_none_or(|s| order.subtype.as_deref() == Some(s));
+        match &*order.order_type {
+            "sell" if wanted => self.sell.push(order),
+            "buy" if wanted => self.buy.push(order),
+            _ => {}
+        }
+    }
+}
+
+/// The whole answer: `{"data": [orders], ...}`.
+struct Answer<'a, 'f>(&'a mut BookReader<'f>);
+
+impl<'de> DeserializeSeed<'de> for Answer<'_, '_> {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Answer<'_, '_> {
+    type Value = ();
+    scalars_read_as!(());
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<(), A::Error> {
+        IgnoredAny.visit_seq(seq).map(drop)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<Cow<str>>()? {
+            if key == "data" {
+                map.next_value_seed(OrderList(&mut *self.0))?;
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The value of `"data"`.
+struct OrderList<'a, 'f>(&'a mut BookReader<'f>);
+
+impl<'de> DeserializeSeed<'de> for OrderList<'_, '_> {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OrderList<'_, '_> {
+    type Value = ();
+    scalars_read_as!(());
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while let Some(order) = seq.next_element_seed(ObjectOrDefault(PhantomData))? {
+            self.0.add(order);
+        }
+        Ok(())
+    }
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<(), A::Error> {
+        IgnoredAny.visit_map(map).map(drop)
+    }
+}
+
+/// `{"sell": [...], "buy": [...]}` out of a `/v2/orders/item/` answer: only
+/// orders of the given rank and subtype, best first, at most `cap` on each side.
+fn parse_item_orders_reader<R: Read>(
+    reader: R,
+    mod_rank: Option<u32>,
+    subtype: Option<&str>,
+    cap: usize,
+) -> Result<serde_json::Value, String> {
+    let mut book = BookReader {
+        mod_rank,
+        subtype,
+        sell: BookSide::new(cap, best_sell_first),
+        buy: BookSide::new(cap, best_buy_first),
+    };
+    read_seed_bounded(Answer(&mut book), reader, MAX_RESPONSE_BYTES).map_err(|e| format!("parse: {}", e))?;
+    let side = |side: BookSide| side.into_json().map_err(|e| format!("parse: {}", e));
+    // Built by hand: `json!` would serialise, and so copy, both lists again.
+    let sides = [("sell".to_string(), side(book.sell)?), ("buy".to_string(), side(book.buy)?)];
+    Ok(serde_json::Value::Object(sides.into_iter().collect()))
 }
 
 /// Check a value before it becomes one segment of a URL path, so that it cannot
@@ -2170,6 +2504,178 @@ pub(crate) mod tests {
         // Buy: richest per unit first, so the 5p-each bundle falls past the cap.
         assert_eq!((buy.len(), buy[0], buy[1]), (15, 8, 7));
         assert!(!buy.contains(&30));
+    }
+
+    /// An order as the site sends it, with all the fields nobody here reads.
+    fn wire_order(id: &str, kind: &str, platinum: u32, status: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut order = serde_json::json!({
+            "id": id, "type": kind, "platinum": platinum, "quantity": 2, "visible": true,
+            "createdAt": "2024-01-01T00:00:00Z", "creationDate": "2024-01-01", "updatedAt": "2024-01-02T00:00:00Z",
+            "itemId": "54aae292e7798909064f1575", "group": "all", "region": "en", "platform": "pc",
+            "note": "quote \" slash \\ ışık \u{1F600}", "tags": ["a", { "b": [1, 2.5, null] }], "closed": false,
+            "user": {
+                "id": "u1", "ingameName": format!("Tenno-{id}"), "slug": "tenno", "avatar": "user/avatar/x.png",
+                "reputation": 7, "platform": "pc", "crossplay": true, "locale": "en", "status": status,
+                "lastSeen": "2024-01-02T00:00:00Z", "background": null,
+                "activity": { "type": "UNKNOWN", "details": "x", "startedAt": null },
+            },
+        });
+        order.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        order
+    }
+
+    fn parse_book(answer: &serde_json::Value, rank: Option<u32>, subtype: Option<&str>, cap: usize) -> serde_json::Value {
+        parse_item_orders_reader(answer.to_string().as_bytes(), rank, subtype, cap).unwrap()
+    }
+
+    fn book_ids<'a>(book: &'a serde_json::Value, side: &str) -> Vec<&'a str> {
+        book[side].as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_streamed_book_keeps_exactly_the_fields_that_are_read() {
+        let extra = serde_json::json!({ "rank": 0, "subtype": "radiant", "perTrade": 6 });
+        let answer = serde_json::json!({
+            "apiVersion": "0.22.7", "meta": { "data": [{ "type": "sell" }] },
+            "data": [
+                wire_order("full", "sell", 30, "ingame", extra),
+                wire_order("bare", "buy", 4, "offline", serde_json::json!({})),
+                wire_order("other", "gift", 1, "ingame", serde_json::json!({})),
+            ],
+            "error": null,
+        });
+        assert_eq!(
+            parse_book(&answer, None, None, 15),
+            serde_json::json!({
+                "sell": [{
+                    "id": "full", "type": "sell", "platinum": 30, "quantity": 2, "rank": 0, "subtype": "radiant",
+                    "perTrade": 6, "user": { "ingameName": "Tenno-full", "reputation": 7, "status": "ingame" },
+                }],
+                "buy": [{
+                    "id": "bare", "type": "buy", "platinum": 4, "quantity": 2,
+                    "user": { "ingameName": "Tenno-bare", "reputation": 7, "status": "offline" },
+                }],
+            })
+        );
+    }
+
+    #[test]
+    fn a_streamed_book_is_filtered_sorted_and_cut() {
+        let plain = || serde_json::json!({});
+        let mut data = Vec::new();
+        for kind in ["sell", "buy"] {
+            data.extend([
+                wire_order("offline", kind, 5, "offline", plain()),
+                wire_order("online", kind, 5, "online", plain()),
+                wire_order("single", kind, 7, "ingame", plain()),
+                // 5p each, as much as the single after it.
+                wire_order("bundle", kind, 30, "ingame", serde_json::json!({ "perTrade": 6 })),
+                wire_order("five", kind, 5, "ingame", plain()),
+            ]);
+        }
+        let answer = serde_json::json!({ "data": data });
+        let book = parse_book(&answer, None, None, usize::MAX);
+        assert_eq!(book_ids(&book, "sell"), ["five", "bundle", "single", "online", "offline"]);
+        assert_eq!(book_ids(&book, "buy"), ["single", "bundle", "five", "online", "offline"]);
+        let book = parse_book(&answer, None, None, 2);
+        assert_eq!(book_ids(&book, "sell"), ["five", "bundle"]);
+        assert_eq!(book_ids(&book, "buy"), ["single", "bundle"]);
+
+        let variant = |id, rank: Option<u32>, subtype: Option<&str>| {
+            wire_order(id, "sell", 9, "ingame", serde_json::json!({ "rank": rank, "subtype": subtype }))
+        };
+        let answer = serde_json::json!({ "data": [
+            variant("a", Some(0), Some("intact")), variant("b", Some(5), Some("intact")),
+            variant("c", Some(0), Some("radiant")), variant("d", None, None),
+        ] });
+        assert_eq!(book_ids(&parse_book(&answer, Some(0), None, 15), "sell"), ["a", "c"]);
+        assert_eq!(book_ids(&parse_book(&answer, None, Some("intact"), 15), "sell"), ["a", "b"]);
+        assert_eq!(book_ids(&parse_book(&answer, Some(0), Some("radiant"), 15), "sell"), ["c"]);
+        assert_eq!(book_ids(&parse_book(&answer, None, None, 15), "sell"), ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn a_long_book_is_cut_while_reading_as_if_it_were_sorted_at_once() {
+        // Many ties, so an unstable cut would show.
+        let data: Vec<_> = (0..1000u32)
+            .map(|i| {
+                let kind = if i % 3 == 0 { "buy" } else { "sell" };
+                let status = ["offline", "online", "ingame"][(i * 7 % 11 % 3) as usize];
+                wire_order(&i.to_string(), kind, i * 37 % 23, status, serde_json::json!({ "perTrade": i % 4 }))
+            })
+            .collect();
+        let answer = serde_json::json!({ "data": data });
+        let all = parse_book(&answer, None, None, usize::MAX);
+        assert_eq!(book_ids(&all, "sell").len() + book_ids(&all, "buy").len(), 1000);
+        for cap in [0, 1, 15, 40, 200] {
+            let cut = parse_book(&answer, None, None, cap);
+            for side in ["sell", "buy"] {
+                assert_eq!(cut[side].as_array().unwrap()[..], all[side].as_array().unwrap()[..cap], "{side} {cap}");
+            }
+        }
+    }
+
+    #[test]
+    fn missing_null_and_odd_fields_do_not_fail_a_book() {
+        let body = r#"{"data":[
+            {"type":"sell"},
+            {"type":"sell","id":null,"platinum":null,"quantity":null,"rank":null,"subtype":null,"perTrade":null,"visible":null,"user":null},
+            {"type":"sell","id":5,"platinum":"9","quantity":-1,"rank":1.5,"subtype":[],"perTrade":{},"visible":"no","user":[1]},
+            {"type":"sell","id":"half","platinum":12.5,"quantity":1,"user":{"ingameName":null,"reputation":"x","status":"ingame"}},
+            {"type":"sell","id":"hidden","platinum":3,"quantity":1,"visible":false,"user":{"ingameName":"H","reputation":-2,"status":"ingame"}},
+            {"type":7}, {}, null, 5, "text", true, [1, {"type":"sell"}]
+        ]}"#;
+        let book = parse_item_orders_reader(body.as_bytes(), None, None, 15).unwrap();
+        let empty = serde_json::json!({ "type": "sell", "quantity": 0, "user": { "ingameName": "", "reputation": 0, "status": "" } });
+        assert_eq!(
+            book,
+            serde_json::json!({ "buy": [], "sell": [
+                // `visible` is passed on here, so that a price watch can skip it.
+                { "id": "hidden", "type": "sell", "platinum": 3, "quantity": 1, "visible": false,
+                  "user": { "ingameName": "H", "reputation": -2, "status": "ingame" } },
+                { "id": "half", "type": "sell", "platinum": 12.5, "quantity": 1,
+                  "user": { "ingameName": "", "reputation": 0, "status": "ingame" } },
+                empty, empty, empty,
+            ] })
+        );
+
+        // An answer without orders is an empty book, a damaged one is an error.
+        for odd in ["{}", "null", "[]", "5", r#"{"data":null}"#, r#"{"data":{"type":"sell"}}"#] {
+            let book = parse_item_orders_reader(odd.as_bytes(), None, None, 15);
+            assert_eq!(book, Ok(serde_json::json!({ "sell": [], "buy": [] })), "{odd}");
+        }
+        for bad in ["", "<html>", r#"{"data":[{"type":"sell"}"#, r#"{"data":[]} x"#] {
+            let error = parse_item_orders_reader(bad.as_bytes(), None, None, 15).unwrap_err();
+            assert!(error.starts_with("parse: "), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_body_one_byte_over_the_limit_is_refused() {
+        let body = br#"{"data":[1,2]}"#;
+        let size = body.len() as u64;
+        let read = |limit| read_json_bounded::<serde_json::Value, _>(&body[..], limit);
+        assert_eq!(read(size).unwrap()["data"][1], 2);
+        assert_eq!(read(size - 1), Err("response too large".into()));
+        assert_eq!(read(3), Err("response too large".into()));
+        // Broken but small: the syntax error is reported.
+        assert!(read_json_bounded::<serde_json::Value, _>(&b"{"[..], 9).unwrap_err().contains("EOF"));
+
+        // An order book padded with blanks to the real limit, then past it.
+        let book = |size: u64| {
+            let start = br#"{"data":[]}"#;
+            let padding = std::io::repeat(b' ').take(size - start.len() as u64);
+            parse_item_orders_reader(start.chain(padding), None, None, 15)
+        };
+        assert!(book(MAX_RESPONSE_BYTES).is_ok());
+        assert_eq!(book(MAX_RESPONSE_BYTES + 1), Err("parse: response too large".into()));
+    }
+
+    #[test]
+    fn compact_orders_stay_small() {
+        let (user, order) = (std::mem::size_of::<CompactUser>(), std::mem::size_of::<CompactOrder>());
+        assert!(user <= 40, "CompactUser = {user}");
+        assert!(order <= 128, "CompactOrder = {order}");
     }
 
     /// An order in the book: (platinum, perTrade, user, status).
