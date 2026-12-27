@@ -11,7 +11,7 @@ import type { WatchAlert } from "./watchlistLogic";
 const CLOSE_MS = 18_000;
 /** Older cards give way; offers stay listed on the seller page anyway. */
 const MAX_CARDS = 4;
-const AUTO_COPIED = { invite: "✓ /invite panoda", reply: "✓ Cevap panoda", busy: "✓ 2 dk panoda" };
+const AUTO_COPIED = { invite: "✓ /invite copied", reply: "✓ Reply copied", busy: "✓ 2 min copied" };
 
 type NewCard = { offer: Offer } | { trade: TradeCompleted } | { alert: WatchAlert };
 type Card = { id: number } & NewCard;
@@ -38,7 +38,7 @@ function Toast({ tone, title, onClose, children }: {
       onFocus={e => setInUse(e.target.matches(":focus-visible"))} onBlur={e => !e.currentTarget.contains(e.relatedTarget) && setInUse(false)}>
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1 text-13 font-bold break-words">{title}</div>
-        <button className={BTN} onClick={onClose}>Kapat</button>
+        <button className={BTN} onClick={onClose}>Close</button>
       </div>
       {children}
     </li>
@@ -53,7 +53,7 @@ function OfferBody({ offer }: { offer: Offer }) {
         <span className="font-bold text-price-platinum">{offer.price}p</span>
         {offer.listedPrice != null && offer.diffPct != null && (
           <span className={`orokin-badge ${offer.diffPct < 0 ? "text-warning" : "text-success"}`}>
-            ilan {offer.listedPrice}p · {offer.diffPct > 0 ? "+" : ""}{offer.diffPct}%
+            listed {offer.listedPrice}p · {offer.diffPct > 0 ? "+" : ""}{offer.diffPct}%
           </span>
         )}
         <TrendBadge line={offer} verbose />
@@ -61,11 +61,11 @@ function OfferBody({ offer }: { offer: Offer }) {
       </div>
       <p className={offer.accept ? "text-success" : "text-warning"}>{offer.verdict}</p>
       <div className="flex flex-wrap gap-2">
-        <CopyButton label="Davet kopyala" text={inviteWhisper(offer.from)} />
-        <CopyButton label="Cevabı kopyala" text={offer.reply} />
-        <CopyButton label="2 dk" title="Görevdeyim mesajını kopyala" text={busyWhisper(offer.from)} />
+        <CopyButton label="Copy invite" text={inviteWhisper(offer.from)} />
+        <CopyButton label="Copy reply" text={offer.reply} />
+        <CopyButton label="2 min" title="Copy the “in a mission” message" text={busyWhisper(offer.from)} />
         {offer.counterReply && (
-          <CopyButton label="Karşı teklif" title="Karşı teklif fısıltısını kopyala" text={offer.counterReply} />
+          <CopyButton label="Counteroffer" title="Copy the counteroffer whisper" text={offer.counterReply} />
         )}
       </div>
     </>
@@ -77,10 +77,10 @@ function TradeBody({ trade }: { trade: TradeCompleted }) {
     <>
       <div className={`font-bold ${trade.platinum >= 0 ? "text-price-platinum" : "text-danger"}`}>{signed(trade.platinum)}</div>
       {trade.items.length > 0 && (
-        <p className="break-words">{trade.platinum < 0 ? "Aldığın" : "Verdiğin"}: {trade.items.join(", ")}</p>
+        <p className="break-words">{trade.platinum < 0 ? "You got" : "You gave"}: {trade.items.join(", ")}</p>
       )}
       {trade.thankYou && (
-        <div><CopyButton label="Teşekkür kopyala" text={trade.thankYou} /></div>
+        <div><CopyButton label="Copy thank-you" text={trade.thankYou} /></div>
       )}
     </>
   );
@@ -93,18 +93,18 @@ function AlertBody({ alert, onInspect }: { alert: WatchAlert; onInspect?: (item:
       <div className="flex flex-wrap items-center gap-1.5">
         {variant && <span className="orokin-badge text-muted">{variant}</span>}
         <span className="font-bold text-price-platinum">{alert.matchedPrice}p</span>
-        <span className="orokin-badge text-success">hedef {alert.side === "buy" ? "≤" : "≥"} {alert.targetPrice}p</span>
+        <span className="orokin-badge text-success">target {alert.side === "buy" ? "≤" : "≥"} {alert.targetPrice}p</span>
       </div>
       <p className="break-words">
-        {alert.side === "buy" ? "Satıcı" : "Alıcı"}: <strong>{alert.player}</strong>{" "}
-        <span className="text-muted">({alert.status === "ingame" ? "oyunda" : "çevrimiçi"})</span>
+        {alert.side === "buy" ? "Seller" : "Buyer"}: <strong>{alert.player}</strong>{" "}
+        <span className="text-muted">({alert.status === "ingame" ? "in game" : "online"})</span>
       </p>
       <div className="flex flex-wrap gap-2">
-        <CopyButton label="Fısıltı kopyala" text={alert.whisper} />
+        <CopyButton label="Copy whisper" text={alert.whisper} />
         {onInspect && (
           <button type="button" className={BTN}
             onClick={() => onInspect({ slug: alert.slug, name: alert.name, rank: alert.rank, subtype: alert.subtype })}>
-            Piyasayı gör
+            View market
           </button>
         )}
       </div>
@@ -150,20 +150,20 @@ export default function ToastStack({ soundAlerts, onInspect }: {
   }, [show]);
 
   return (
-    <ul className="pointer-events-none fixed top-16 right-3 z-50 flex max-h-[calc(100%-5rem)] w-80 flex-col gap-2 overflow-y-auto" aria-live="polite" aria-label="Bildirimler">
+    <ul className="pointer-events-none fixed top-16 right-3 z-50 flex max-h-[calc(100%-5rem)] w-80 flex-col gap-2 overflow-y-auto" aria-live="polite" aria-label="Notifications">
       {cards.map(card => "offer" in card ? (
         <Toast key={card.id} onClose={() => dismiss(card.id)} tone={card.offer.accept ? "border-success/60" : "border-warning/60"}
-          title={<><span className="text-orokin-bright">{card.offer.from}</span> almak istiyor</>}>
+          title={<><span className="text-orokin-bright">{card.offer.from}</span> wants to buy</>}>
           <OfferBody offer={card.offer} />
         </Toast>
       ) : "alert" in card ? (
         <Toast key={card.id} onClose={() => dismiss(card.id)} tone="border-orokin/60"
-          title={<>Hedef fiyat yakalandı · <span className="text-orokin-bright">{card.alert.name}</span></>}>
+          title={<>Target price hit · <span className="text-orokin-bright">{card.alert.name}</span></>}>
           <AlertBody alert={card.alert} onInspect={onInspect} />
         </Toast>
       ) : (
         <Toast key={card.id} onClose={() => dismiss(card.id)} tone="border-void-teal/60"
-          title={<>Takas tamamlandı · <span className="text-orokin-bright">{card.trade.player}</span></>}>
+          title={<>Trade completed · <span className="text-orokin-bright">{card.trade.player}</span></>}>
           <TradeBody trade={card.trade} />
         </Toast>
       ))}

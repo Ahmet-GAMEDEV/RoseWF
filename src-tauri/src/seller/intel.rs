@@ -129,11 +129,11 @@ const CORRUPTED_MODS: [&str; 23] = [
 const CATEGORIES: [(&str, &str); 7] = [
     ("arcane", "Arcane"),
     ("primeSet", "Prime Set"),
-    ("primePart", "Prime Parça"),
+    ("primePart", "Prime Part"),
     ("mod", "Mod"),
     ("relic", "Relic"),
     ("riven", "Riven"),
-    ("other", "Diğer"),
+    ("other", "Other"),
 ];
 
 // ─── Report ───────────────────────────────────────────────────────────────────
@@ -929,10 +929,10 @@ fn parse_day_into_reader<R: std::io::Read>(
     let mut de = serde_json::Deserializer::from_reader(reader);
     let count = DaySeed { total, daily }
         .deserialize(&mut de)
-        .map_err(|e| format!("fiyat dosyası okunamadı: {e}"))?;
-    de.end().map_err(|e| format!("fiyat dosyası okunamadı: {e}"))?;
+        .map_err(|e| format!("could not read the price file: {e}"))?;
+    de.end().map_err(|e| format!("could not read the price file: {e}"))?;
     if count == 0 {
-        return Err("fiyat dosyasında satış yok".into());
+        return Err("no sales in the price file".into());
     }
     Ok(())
 }
@@ -1108,14 +1108,14 @@ pub struct Drops {
 
 fn non_empty<T>(list: T, len: impl Fn(&T) -> usize) -> Result<T, String> {
     if len(&list) == 0 {
-        Err("dosya boş".into())
+        Err("the file is empty".into())
     } else {
         Ok(list)
     }
 }
 
 fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
-    serde_json::from_slice(bytes).map_err(|e| format!("okunamadı: {e}"))
+    serde_json::from_slice(bytes).map_err(|e| format!("could not be read: {e}"))
 }
 
 fn parse_relics(bytes: &[u8]) -> Result<Vec<Relic>, String> {
@@ -1398,10 +1398,10 @@ struct Verdict {
 
 fn relic_verdict(v: &Verdict) -> (&'static str, String) {
     if !v.has_rewards {
-        return ("noData", "Drop tablosunda Intact/Radiant ödül bilgisi eksik.".into());
+        return ("noData", "The drop table has no Intact/Radiant rewards for this relic.".into());
     }
     if !v.any_priced && v.sealed.is_none() {
-        return ("noData", "Ne ödüllerin ne de kapalı relic'in satış verisi var.".into());
+        return ("noData", "No sales data for the rewards or the sealed relic.".into());
     }
     if let Some(sealed) = v.sealed {
         if v.sealed_volume >= SEALED_MIN_VOLUME
@@ -1411,19 +1411,19 @@ fn relic_verdict(v: &Verdict) -> (&'static str, String) {
             return (
                 "sellSealed",
                 format!(
-                    "Kapalı {sealed:.1}p; solo Intact {:.1}p, 4'lü Radshare {:.1}p. Açmaya değmez.",
+                    "Sealed {sealed:.1}p; solo Intact {:.1}p, 4-player Radshare {:.1}p. Not worth opening.",
                     v.solo_intact_ev, v.radshare_ev
                 ),
             );
         }
     }
     let sealed = v.sealed.unwrap_or(0.0);
-    let sealed_text = v.sealed.map_or_else(|| "satış yok".to_string(), |p| format!("{p:.1}p"));
+    let sealed_text = v.sealed.map_or_else(|| "no sales".to_string(), |p| format!("{p:.1}p"));
     if v.radshare_ev > sealed && v.trace_gain_radshare >= RADSHARE_MIN_TRACE_GAIN {
         return (
             "radshare",
             format!(
-                "4'lü Radshare {:.1}p (kapalı: {sealed_text}); arıtma +{:.1}p kazandırıyor.",
+                "4-player Radshare {:.1}p (sealed: {sealed_text}); refining gains +{:.1}p.",
                 v.radshare_ev, v.trace_gain_radshare
             ),
         );
@@ -1432,7 +1432,7 @@ fn relic_verdict(v: &Verdict) -> (&'static str, String) {
         return (
             "ducatFodder",
             format!(
-                "Platin değeri düşük (Radshare {:.1}p, kapalı: {sealed_text}); açılışta ortalama {:.0} dukat.",
+                "Low platinum value (Radshare {:.1}p, sealed: {sealed_text}); averages {:.0} ducats per opening.",
                 v.radshare_ev, v.solo_intact_ducats
             ),
         );
@@ -1440,7 +1440,7 @@ fn relic_verdict(v: &Verdict) -> (&'static str, String) {
     (
         "openIntact",
         format!(
-            "Intact aç: solo {:.1}p; arıtma 4'lüde yalnızca {:+.1}p ekliyor.",
+            "Open Intact: solo {:.1}p; refining changes a 4-player share by only {:+.1}p.",
             v.solo_intact_ev, v.trace_gain_radshare
         ),
     )
@@ -1876,23 +1876,23 @@ fn price_stats(days: &[DaySample]) -> Option<PriceStats> {
 /// The signal and, for the user, why.
 fn price_signal(s: &PriceStats) -> Option<(&'static str, String)> {
     let level = |side: &str| {
-        format!("Güncel {:.1}p, dönem ortalamasının ({:.1}p) %{:.0} {side}", s.latest, s.mean, s.dev_pct.abs())
+        format!("Now {:.1}p, {:.0}% {side} the period average ({:.1}p)", s.latest, s.dev_pct.abs(), s.mean)
     };
     if s.z_score <= -1.2 && s.dev_pct <= -12.0 && s.range_pos_pct <= 25.0 {
-        let level = level("altında");
-        Some(("strongBuy", format!("{level} ve dönemin dibine yakın (z {:.1}). Destek ~{:.1}p.", s.z_score, s.support)))
+        let level = level("below");
+        Some(("strongBuy", format!("{level} and near the period low (z {:.1}). Support ~{:.1}p.", s.z_score, s.support)))
     } else if s.z_score <= -0.75 && s.dev_pct <= -7.0 && s.range_pos_pct <= 35.0 {
-        let level = level("altında");
-        Some(("buyDip", format!("{level} (z {:.1}). Destek ~{:.1}p; kademeli alım düşünülebilir.", s.z_score, s.support)))
+        let level = level("below");
+        Some(("buyDip", format!("{level} (z {:.1}). Support ~{:.1}p; consider buying in stages.", s.z_score, s.support)))
     } else if s.z_score >= 1.2 && s.dev_pct >= 12.0 && s.range_pos_pct >= 80.0 {
-        let level = level("üstünde");
+        let level = level("above");
         Some((
             "sellPeak",
-            format!("{level} ve zirveye yakın (z {:+.1}). Direnç ~{:.1}p; stok eritmek için uygun.", s.z_score, s.resistance),
+            format!("{level} and near the peak (z {:+.1}). Resistance ~{:.1}p; a good time to sell off stock.", s.z_score, s.resistance),
         ))
     } else if s.z_score >= 0.75 && s.dev_pct >= 8.0 && s.vol_trend_pct > 10.0 {
-        let level = level("üstünde");
-        Some(("watchRise", format!("{level} ve hacim %{:.0} arttı: talep yükseliyor.", s.vol_trend_pct)))
+        let level = level("above");
+        Some(("watchRise", format!("{level} and volume is up {:.0}%: demand is rising.", s.vol_trend_pct)))
     } else {
         None
     }
@@ -2137,7 +2137,7 @@ fn parse_void_trader(bytes: &[u8]) -> Result<VoidTrader, String> {
     }
     let raw: Raw = parse_json(bytes)?;
     if raw.active.is_none() && (raw.activation.is_none() || raw.expiry.is_none()) {
-        return Err("ziyaret bilgisi yok".into());
+        return Err("no visit information".into());
     }
     let mut seen = HashSet::new();
     let items = raw
@@ -2313,7 +2313,7 @@ fn parse_vault_trader(bytes: &[u8]) -> Result<VaultTrader, String> {
     }
     let raw: Raw = parse_json(bytes)?;
     if raw.active.is_none() && (raw.activation.is_none() || raw.expiry.is_none()) {
-        return Err("rotasyon bilgisi yok".into());
+        return Err("no rotation information".into());
     }
     let mut seen = HashSet::new();
     let relics = raw
@@ -2613,12 +2613,12 @@ fn single_run_minutes(mode: &str) -> f64 {
 /// a mission with rotations.
 fn rotation_cycle(mode: &str) -> (&'static str, f64, &'static [(&'static str, f64)]) {
     const AABC: &[(&str, f64)] = &[("A", 2.0), ("B", 1.0), ("C", 1.0)];
-    const FOUR_ROUNDS: &str = "AABC (4 tur)";
+    const FOUR_ROUNDS: &str = "AABC (4 rounds)";
     match mode {
         // From the fourth round on every round can be a C.
-        "Disruption" => ("Tur (Rot C)", 2.5, &[("C", 1.0)]),
+        "Disruption" => ("Rotation C", 2.5, &[("C", 1.0)]),
         // One rotation per vault, all in one run.
-        "Spy" => ("3 Kasa (A+B+C)", 4.0, &[("A", 1.0), ("B", 1.0), ("C", 1.0)]),
+        "Spy" => ("3 Vaults (A+B+C)", 4.0, &[("A", 1.0), ("B", 1.0), ("C", 1.0)]),
         "Excavation" => (FOUR_ROUNDS, 12.0, AABC),
         "Sanctuary Onslaught" | "Elite Sanctuary Onslaught" => (FOUR_ROUNDS, 10.0, AABC),
         "Void Cascade" | "Void Flood" => (FOUR_ROUNDS, 14.0, AABC),
@@ -2727,7 +2727,7 @@ fn corrupted_vault(values: &RewardValues) -> Option<MissionFarmRow> {
         });
     }
     cycle.ev_radshare = cycle.ev_sealed;
-    cycle.into_row("Deimos / Orokin Vault (Corrupted)".into(), "Corrupted Vault", "Tek koşu", VAULT_MINUTES)
+    cycle.into_row("Deimos / Orokin Vault (Corrupted)".into(), "Corrupted Vault", "Orokin Vault (4 Dragon Keys)", VAULT_MINUTES)
 }
 
 /// Expected platinum per hour of every regular mission, best first. The vault is
@@ -2750,7 +2750,7 @@ fn mission_farm_planner(
             let (label, minutes) = match &mission.rewards {
                 Rewards::Flat(list) => {
                     cycle.add_table(list, None, 1.0, &values);
-                    ("Tek koşu", single_run_minutes(mode))
+                    ("Single run", single_run_minutes(mode))
                 }
                 Rewards::Rotations(map) => {
                     let (label, minutes, rotations) = rotation_cycle(mode);
@@ -2967,9 +2967,9 @@ fn value_rivens(
                 match veiled.iter().find(|v| v.item_type == item_type && v.median > 0.0) {
                     Some(v) => (
                         Some([v.median * 0.8, v.median, (v.median * 1.2).max(v.avg)]),
-                        "DE haftalık veri · kapalı riven medyanı".to_string(),
+                        "DE weekly data · veiled riven median".to_string(),
                     ),
-                    None => (None, "Bu riven türü için veri yok".to_string()),
+                    None => (None, "No data for this riven type".to_string()),
                 }
             } else {
                 let factor = stat_factor(r.buffs.len(), r.curses.len());
@@ -2977,13 +2977,13 @@ fn value_rivens(
                     Some((band, rolled)) => (
                         Some(band),
                         format!(
-                            "DE haftalık veri · {} medyanı · {}+/{}- çarpanı ×{factor} (stat kalitesi hesaba katılmaz)",
+                            "DE weekly data · {} median · {}+/{}- multiplier ×{factor} (stat quality not considered)",
                             if rolled { "rolled" } else { "unrolled" },
                             r.buffs.len(),
                             r.curses.len(),
                         ),
                     ),
-                    None => (None, "Bu silah için DE haftalık verisi yok".to_string()),
+                    None => (None, "No DE weekly data for this weapon".to_string()),
                 }
             };
             OwnedRivenValuation {
@@ -3148,7 +3148,7 @@ fn store(path: &Path, bytes: &[u8]) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Err(e) = paths::atomic_write(path, bytes) {
-        tracing::warn!("önbellek yazılamadı: {e}");
+        tracing::warn!("could not write the cache: {e}");
     }
 }
 
@@ -3241,7 +3241,7 @@ fn sum_history(
         if let Some(fh) = stored {
             // Cached files were validated before atomic_write: stream straight in with zero temp map.
             if let Err(e) = parse_day_into_reader(BufReader::new(fh), &mut total, Some((&mut daily, date))) {
-                tracing::warn!("{file} bozuk, yeniden indirilecek: {e}");
+                tracing::warn!("{file} is damaged and will be downloaded again: {e}");
                 return Err(date);
             }
             days += 1;
@@ -3264,7 +3264,7 @@ fn sum_history(
             // Not published (yet).
             Err(e) if e.starts_with("HTTP 404") => failures = 0,
             Err(e) => {
-                tracing::warn!("{file} indirilemedi: {e}");
+                tracing::warn!("could not download {file}: {e}");
                 failures += 1;
             }
         }
@@ -3285,25 +3285,25 @@ fn load_public(wfm: &Wfm, cache: &Path, urls: &Urls, window_days: u32, force: bo
         match mirror {
             Ok((day, stale)) => {
                 if stale {
-                    input.notes.push("Fiyat aynası güncellenemedi, eski kopya kullanıldı.".into());
+                    input.notes.push("Price mirror could not be updated; using an older copy.".into());
                 }
                 (input.aggregates, input.sampled_days, input.price_source) = (day, 1, "mirror");
-                input.notes.push("relics.run verisine ulaşılamadı: hacimler tek günlük fiyat aynasından tahmin edildi.".into());
+                input.notes.push("Could not reach relics.run: volumes are estimated from a single day of the price mirror.".into());
             }
             Err(e) => {
                 input.price_source = "none";
-                input.notes.push(format!("Piyasa verisi alınamadı: {e}"));
+                input.notes.push(format!("Market data unavailable: {e}"));
             }
         }
     } else if input.sampled_days < expected {
-        input.notes.push(format!("{expected} günlük örneğin {} tanesi alınabildi.", input.sampled_days));
+        input.notes.push(format!("Only {} of {expected} daily samples could be loaded.", input.sampled_days));
     }
 
     let drops = cache.join("drops");
     let mut table = |name: &str, result: Result<bool, String>| match result {
-        Ok(true) => input.notes.push(format!("{name} güncellenemedi, eski kopya kullanıldı.")),
+        Ok(true) => input.notes.push(format!("{name} could not be updated; using an older copy.")),
         Ok(false) => {}
-        Err(e) => input.notes.push(format!("{name} alınamadı: {e}")),
+        Err(e) => input.notes.push(format!("{name} unavailable: {e}")),
     };
     macro_rules! load {
         ($path:expr, $url:expr, $ttl:expr, $parse:expr, $into:expr, $name:expr) => {
@@ -3317,24 +3317,24 @@ fn load_public(wfm: &Wfm, cache: &Path, urls: &Urls, window_days: u32, force: bo
         };
     }
     let url = |file: &str| format!("{}/{file}", urls.drops);
-    load!(drops.join("relics.json"), url("relics.json"), DROPS_TTL, parse_relics, input.drops.relics, "Relic tablosu");
+    load!(drops.join("relics.json"), url("relics.json"), DROPS_TTL, parse_relics, input.drops.relics, "Relic table");
     load!(
         drops.join("missionRewards.json"),
         url("missionRewards.json"),
         DROPS_TTL,
         parse_missions,
         input.drops.missions,
-        "Görev ödül tablosu"
+        "Mission reward table"
     );
-    load!(drops.join("modLocations.json"), url("modLocations.json"), DROPS_TTL, parse_mod_locations, input.drops.mods, "Mod tablosu");
-    load!(cache.join("weekly_rivens_pc.json"), urls.weekly, WEEKLY_TTL, parse_weekly, input.weekly, "Haftalık riven verisi");
+    load!(drops.join("modLocations.json"), url("modLocations.json"), DROPS_TTL, parse_mod_locations, input.drops.mods, "Mod table");
+    load!(cache.join("weekly_rivens_pc.json"), urls.weekly, WEEKLY_TTL, parse_weekly, input.weekly, "Weekly riven data");
     load!(
         cache.join("void_trader.json"),
         urls.baro,
         BARO_TTL,
         |bytes: &[u8]| parse_void_trader(bytes).map(Some),
         input.baro,
-        "Baro Ki'Teer bilgisi"
+        "Baro Ki'Teer data"
     );
     load!(
         cache.join("vault_trader.json"),
@@ -3342,7 +3342,7 @@ fn load_public(wfm: &Wfm, cache: &Path, urls: &Urls, window_days: u32, force: bo
         VARZIA_TTL,
         |bytes: &[u8]| parse_vault_trader(bytes).map(Some),
         input.varzia,
-        "Prime Resurgence (Varzia) bilgisi"
+        "Prime Resurgence (Varzia) data"
     );
     input
 }
@@ -3351,7 +3351,7 @@ fn load_public(wfm: &Wfm, cache: &Path, urls: &Urls, window_days: u32, force: bo
 
 /// Raise it when a field of the report or the way one is calculated changes:
 /// reports stored by an older version are then built anew.
-const REPORT_SCHEMA_VERSION: u32 = 1;
+const REPORT_SCHEMA_VERSION: u32 = 2;
 const CATALOG_TTL: Duration = Duration::from_secs(24 * 3600);
 /// How long a report made without all of its price files is used: a day may have
 /// been published since, or relics.run be back.
@@ -3487,7 +3487,7 @@ fn save_cached_report(cache: &Path, frameforge: &Path, window_days: u32, today: 
     let fingerprint = compute_intel_fingerprint(cache, frameforge, window_days, today);
     match serde_json::to_vec(&CachedIntelReport { schema_version: REPORT_SCHEMA_VERSION, fingerprint, report }) {
         Ok(bytes) => store(&report_path(cache, window_days), &bytes),
-        Err(e) => tracing::warn!("piyasa raporu önbelleğe yazılamadı: {e}"),
+        Err(e) => tracing::warn!("could not cache the market report: {e}"),
     }
 }
 
@@ -3510,7 +3510,7 @@ pub(crate) fn load(wfm: &Wfm, window_days: u32, force_refresh: bool) -> Result<M
 
     match load_market_items(wfm, Catalog::from_bytes) {
         Ok(catalog) => input.catalog = catalog,
-        Err(e) => input.notes.push(format!("warframe.market eşya listesi alınamadı, kategoriler yaklaşık: {e}")),
+        Err(e) => input.notes.push(format!("warframe.market item list unavailable, categories are approximate: {e}")),
     }
 
     let frameforge_before = frameforge_fingerprint(&frameforge);
@@ -3518,7 +3518,7 @@ pub(crate) fn load(wfm: &Wfm, window_days: u32, force_refresh: bool) -> Result<M
     let inventory = match load_inventory(&frameforge) {
         Ok(inventory) => inventory.items,
         Err(e) => {
-            input.notes.push(format!("Relic adetleri okunamadı: {e}"));
+            input.notes.push(format!("Could not read relic counts: {e}"));
             HashMap::new()
         }
     };
@@ -4039,14 +4039,14 @@ pub(crate) mod tests {
         let (cache, wfm) = (scratch("fallback"), Wfm::for_test(down));
         let nothing = load_public(&wfm, &cache, &urls, 7, false, today());
         assert_eq!((nothing.price_source, nothing.sampled_days, nothing.notes.len()), ("none", 0, 7));
-        assert!(nothing.varzia.is_none() && nothing.notes[6].starts_with("Prime Resurgence (Varzia) bilgisi alınamadı"));
-        assert!(nothing.baro.is_none() && nothing.notes[5].starts_with("Baro Ki'Teer bilgisi alınamadı"), "{:?}", nothing.notes);
+        assert!(nothing.varzia.is_none() && nothing.notes[6].starts_with("Prime Resurgence (Varzia) data unavailable"));
+        assert!(nothing.baro.is_none() && nothing.notes[5].starts_with("Baro Ki'Teer data unavailable"), "{:?}", nothing.notes);
 
         std::fs::write(cache.join("price_mirror.json"), r#"{"X":[{"order_type":"closed","median":10,"volume":2}]}"#).unwrap();
         std::fs::write(cache.join("weekly_rivens_pc.json"), r#"[{"itemType":"Rifle Riven Mod","median":9}]"#).unwrap();
         let fallback = load_public(&wfm, &cache, &urls, 30, true, today());
         assert_eq!((fallback.price_source, fallback.sampled_days, fallback.weekly.len()), ("mirror", 1, 1));
-        assert!(fallback.notes.iter().any(|n| n.contains("eski kopya")), "{:?}", fallback.notes);
+        assert!(fallback.notes.iter().any(|n| n.contains("older copy")), "{:?}", fallback.notes);
         let report = build_report(fallback);
         assert_eq!(report.top_by_volume[0].volume, 60.0);
         assert!(report.stockpile_signals.is_empty());
@@ -4236,7 +4236,7 @@ pub(crate) mod tests {
         assert_eq!((dip.slug.as_str(), dip.category.as_ref()), ("arcane_energize", "arcane"));
         assert_eq!((dip.latest_price, dip.period_min, dip.period_max, dip.range_pos_pct), (60.0, 60.0, 100.0, 0.0));
         assert!((dip.sma_price - 620.0 / 7.0).abs() < 1e-9 && (dip.z_score + 1.5811).abs() < 1e-3, "{dip:?}");
-        assert!((dip.dev_pct + 32.258).abs() < 1e-3 && dip.signal_reason.contains("%32 altında"), "{dip:?}");
+        assert!((dip.dev_pct + 32.258).abs() < 1e-3 && dip.signal_reason.contains("32% below"), "{dip:?}");
         assert_eq!((dip.avg_daily_vol, dip.vol_trend_pct, dip.history.len()), (5.0, 0.0, 7));
         assert_eq!(dip.history[6], HistoryPoint { date: "2026-12-25".into(), price: 60.0, volume: 5.0 });
         assert_eq!(rows[1].range_pos_pct, 100.0);
@@ -4261,7 +4261,7 @@ pub(crate) mod tests {
         }
         let rows = stockpile_signals(&input, &all);
         assert_eq!((rows[0].signal.as_ref(), rows[0].vol_trend_pct), ("watchRise", 100.0));
-        assert!(rows[0].signal_reason.contains("hacim %100 arttı"), "{}", rows[0].signal_reason);
+        assert!(rows[0].signal_reason.contains("volume is up 100%"), "{}", rows[0].signal_reason);
     }
 
     #[test]
@@ -4845,21 +4845,21 @@ pub(crate) mod tests {
         let rotations = json!({ "A": [reward(MOD, 10.0)], "B": [reward(MOD, 20.0)], "C": [reward(MOD, 30.0), reward("Endo", 70.0)] });
         let flat = json!([reward(MOD, 30.0), reward("1,000 Credits", 70.0)]);
         let rotating = [
-            ("Disruption", "Tur (Rot C)", 12.0, 2.5),
-            ("Spy", "3 Kasa (A+B+C)", 24.0, 4.0),
-            ("Survival", "AABC (4 tur)", 28.0, 20.0),
-            ("Defense", "AABC (4 tur)", 28.0, 20.0),
-            ("Excavation", "AABC (4 tur)", 28.0, 12.0),
-            ("Sanctuary Onslaught", "AABC (4 tur)", 28.0, 10.0),
-            ("Void Cascade", "AABC (4 tur)", 28.0, 14.0),
+            ("Disruption", "Rotation C", 12.0, 2.5),
+            ("Spy", "3 Vaults (A+B+C)", 24.0, 4.0),
+            ("Survival", "AABC (4 rounds)", 28.0, 20.0),
+            ("Defense", "AABC (4 rounds)", 28.0, 20.0),
+            ("Excavation", "AABC (4 rounds)", 28.0, 12.0),
+            ("Sanctuary Onslaught", "AABC (4 rounds)", 28.0, 10.0),
+            ("Void Cascade", "AABC (4 rounds)", 28.0, 14.0),
         ];
         let single = [
-            ("Capture", "Tek koşu", 12.0, 1.5),
-            ("Rescue", "Tek koşu", 12.0, 3.0),
-            ("Exterminate", "Tek koşu", 12.0, 3.0),
-            ("Mobile Defense", "Tek koşu", 12.0, 4.5),
-            ("Assassination", "Tek koşu", 12.0, 3.5),
-            ("Skirmish", "Tek koşu", 12.0, 3.5),
+            ("Capture", "Single run", 12.0, 1.5),
+            ("Rescue", "Single run", 12.0, 3.0),
+            ("Exterminate", "Single run", 12.0, 3.0),
+            ("Mobile Defense", "Single run", 12.0, 4.5),
+            ("Assassination", "Single run", 12.0, 3.5),
+            ("Skirmish", "Single run", 12.0, 3.5),
         ];
         let mut nodes = serde_json::Map::new();
         for (list, rewards) in [(&rotating[..], &rotations), (&single[..], &flat)] {
@@ -4949,7 +4949,7 @@ pub(crate) mod tests {
         let vault = &rows[0];
         assert_eq!(
             (vault.node.as_str(), vault.game_mode.as_str(), vault.cycle_label.as_str(), vault.est_minutes),
-            ("Deimos / Orokin Vault (Corrupted)", "Corrupted Vault", "Tek koşu", 3.0)
+            ("Deimos / Orokin Vault (Corrupted)", "Corrupted Vault", "Orokin Vault (4 Dragon Keys)", 3.0)
         );
         let ev = (46.0 + 23.0 + 5.0 + 12.0) / 23.0;
         assert!(close(vault.ev_sealed, ev) && close(vault.ev_radshare, ev) && close(vault.plat_per_hour_sealed, ev * 20.0));
@@ -5076,7 +5076,7 @@ pub(crate) mod tests {
             est_min: Some(0.1 + 0.2),
             est_typical: Some(200.0 / 3.0),
             est_high: None,
-            basis: "\"taban\" fiyatı: şüpheli".into(),
+            basis: "\"base\" price: naïve".into(),
         };
         MarketIntelReport {
             window_days: 7,

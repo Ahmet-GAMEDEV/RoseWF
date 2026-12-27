@@ -13,9 +13,9 @@ export const MAX_QUICK_PHRASES = 12;
 
 export const DEFAULT_QUICK_PHRASES: readonly QuickPhrase[] = [
   { id: "dojo", label: "Dojo", template: "/w {player} Hi! Inviting you to my dojo now." },
-  { id: "busy", label: "2 dk", template: "/w {player} Hi! In a mission right now, 2 min please." },
-  { id: "out", label: "Takas bitti", template: "/w {player} Sorry, out of daily trades for today!" },
-  { id: "ty", label: "Teşekkür", template: "/w {player} Ty, have a great day!" },
+  { id: "busy", label: "2 min", template: "/w {player} Hi! In a mission right now, 2 min please." },
+  { id: "out", label: "Out of trades", template: "/w {player} Sorry, out of daily trades for today!" },
+  { id: "ty", label: "Thanks", template: "/w {player} Ty, have a great day!" },
 ];
 
 /** The phrase as one chat line. Without a player it is a plain message, not a whisper. */

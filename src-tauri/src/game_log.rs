@@ -570,15 +570,15 @@ mod trade_dialog_tests {
 
     #[test]
     fn ascii_case_insensitive_search_keeps_utf8_offsets() {
-        let text = "Ünvan €€ DIALOG::CreateOkCancel ilk, sonra Dialog::createOKcancel Şğ";
+        let text = "Títle €€ DIALOG::CreateOkCancel first, then Dialog::createOKcancel Éñ";
         let at = rfind_ascii_ci(text, "dialog::createokcancel").expect("found");
         assert_eq!(at, text.rfind("Dialog::createOKcancel").unwrap());
         assert!(text[at..].starts_with("Dialog::createOKcancel"));
-        assert!(contains_ascii_ci(text, "dialog::CREATEOKCANCEL ILK"));
-        assert!(contains_ascii_ci(text, "Şğ"), "non-ASCII matches exactly");
-        assert!(!contains_ascii_ci(text, "şĞ"), "and is not case folded");
-        assert!(!contains_ascii_ci("kısa", "much longer than the text"));
-        assert_eq!(rfind_ascii_ci("kısa", "yok"), None);
+        assert!(contains_ascii_ci(text, "dialog::CREATEOKCANCEL FIRST"));
+        assert!(contains_ascii_ci(text, "Éñ"), "non-ASCII matches exactly");
+        assert!(!contains_ascii_ci(text, "éÑ"), "and is not case folded");
+        assert!(!contains_ascii_ci("naïf", "much longer than the text"));
+        assert_eq!(rfind_ascii_ci("naïf", "none"), None);
         assert!(contains_ascii_ci("", ""));
         assert_eq!(rfind_ascii_ci("ab", ""), Some(2));
     }

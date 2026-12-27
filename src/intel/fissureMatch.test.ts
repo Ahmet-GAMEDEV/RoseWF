@@ -134,10 +134,10 @@ test("the time left is read from ISO dates only", () => {
   assert.equal(remainingSeconds(inSeconds(95), NOW + 500), 94);
   assert.equal(remainingSeconds(inSeconds(-5), NOW), -5);
   assert.equal(remainingSeconds(null, NOW), null);
-  assert.equal(remainingSeconds("yakında", NOW), null);
+  assert.equal(remainingSeconds("soon", NOW), null);
 });
 
 test("the time left is written short", () => {
   assert.deepEqual([null, 0, -5, 59, 95, 3599, 3600, 3725].map(formatRemaining),
-    ["—", "Bitti", "Bitti", "0d 59s", "1d 35s", "59d 59s", "1s 0d", "1s 2d"]);
+    ["—", "Ended", "Ended", "0m 59s", "1m 35s", "59m 59s", "1h 0m", "1h 2m"]);
 });

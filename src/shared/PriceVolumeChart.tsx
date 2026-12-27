@@ -16,10 +16,10 @@ const RESISTANCE = "var(--color-danger)";
 const LIVE_SELL = "var(--color-price-platinum)";
 const LIVE_BUY = "var(--color-info)";
 
-const plat = (n: number) => `${n.toLocaleString("tr-TR", { maximumFractionDigits: 1 })}p`;
-const amount = (n: number) => n.toLocaleString("tr-TR", { maximumFractionDigits: 0 });
-const percent = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}%${Math.abs(n).toLocaleString("tr-TR", { maximumFractionDigits: 1 })}`;
-const dayFormat = new Intl.DateTimeFormat("tr-TR", { day: "numeric", month: "short", timeZone: "UTC" });
+const plat = (n: number) => `${n.toLocaleString("en-US", { maximumFractionDigits: 1 })}p`;
+const amount = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 0 });
+const percent = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 1 })}%`;
+const dayFormat = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", timeZone: "UTC" });
 function day(date: string): string {
   const time = Date.parse(`${date}T00:00:00Z`);
   return Number.isFinite(time) ? dayFormat.format(time) : date;
@@ -58,9 +58,9 @@ function layout(points: ChartPoint[], height: number, liveSell?: number | null, 
     y: Math.min(Math.max(y(price), 1), priceHeight - 1),
     edge: price > high ? "▲ " : price < low ? "▼ " : "",
   });
-  const levels = [level("Direnç", stats.resistance, RESISTANCE, "6 4"), level("Destek", stats.support, SUPPORT, "6 4")];
-  if (liveSell != null && liveSell > 0) levels.push(level("Satıcı", liveSell, LIVE_SELL));
-  if (liveBuy != null && liveBuy > 0) levels.push(level("Alıcı", liveBuy, LIVE_BUY));
+  const levels = [level("Resistance", stats.resistance, RESISTANCE, "6 4"), level("Support", stats.support, SUPPORT, "6 4")];
+  if (liveSell != null && liveSell > 0) levels.push(level("Seller", liveSell, LIVE_SELL));
+  if (liveBuy != null && liveBuy > 0) levels.push(level("Buyer", liveBuy, LIVE_BUY));
 
   return {
     stats, positions, line, levels,
@@ -138,7 +138,7 @@ function PriceVolumeChart({ points, height = 160, liveSell, liveBuy, label, tool
   if (!geometry) {
     return (
       <div className="flex flex-wrap items-center justify-between gap-2 py-1 text-11 text-muted">
-        <span>Bu dönemde grafik için yeterli satış yok.</span>
+        <span>Not enough sales in this period for a chart.</span>
         {toolbar}
       </div>
     );
@@ -150,7 +150,7 @@ function PriceVolumeChart({ points, height = 160, liveSell, liveBuy, label, tool
   const focus = index == null ? null : points[index];
   const sma = stats.sma[index ?? points.length - 1];
   const smaFigure = (
-    <Figure name={`SMA${stats.maWindow}`} color={SMA} dashed title={`Son ${stats.maWindow} satış gününün ortalaması`}>
+    <Figure name={`SMA${stats.maWindow}`} color={SMA} dashed title={`Average of the last ${stats.maWindow} days with sales`}>
       {sma == null ? "—" : plat(sma)}
     </Figure>
   );
@@ -172,18 +172,18 @@ function PriceVolumeChart({ points, height = 160, liveSell, liveBuy, label, tool
         <div className="flex flex-wrap gap-x-3">
           {focus ? (
             <>
-              <Figure name="Tarih">{day(focus.date)}</Figure>
-              <Figure name="Medyan" color={PRICE}>{plat(focus.price)}</Figure>
+              <Figure name="Date">{day(focus.date)}</Figure>
+              <Figure name="Median" color={PRICE}>{plat(focus.price)}</Figure>
               {smaFigure}
-              <Figure name="Hacim">{amount(focus.volume)}</Figure>
+              <Figure name="Volume">{amount(focus.volume)}</Figure>
             </>
           ) : (
             <>
-              <Figure name="Dip">{plat(stats.min)}</Figure>
-              <Figure name="Zirve">{plat(stats.max)}</Figure>
+              <Figure name="Low">{plat(stats.min)}</Figure>
+              <Figure name="High">{plat(stats.max)}</Figure>
               {smaFigure}
-              <Figure name="Güncel" color={PRICE} title="Dönemin son satış gününün medyanı">{plat(stats.last)}</Figure>
-              <Figure name="Değişim" title="Dönemin ilk gününe göre">{percent(stats.changePct)}</Figure>
+              <Figure name="Current" color={PRICE} title="Median of the period's last day with sales">{plat(stats.last)}</Figure>
+              <Figure name="Change" title="Since the first day of the period">{percent(stats.changePct)}</Figure>
             </>
           )}
         </div>
@@ -192,11 +192,11 @@ function PriceVolumeChart({ points, height = 160, liveSell, liveBuy, label, tool
 
       <div className="flex gap-1.5">
         <div className="relative min-w-0 flex-1 cursor-crosshair rounded-3 outline-none focus-visible:ring-1 focus-visible:ring-orokin/60"
-          style={{ height }} tabIndex={0} role="group" aria-label="Günler arasında sol ve sağ ok tuşlarıyla gezin"
+          style={{ height }} tabIndex={0} role="group" aria-label="Move between days with the left and right arrow keys"
           onPointerMove={onPointer} onPointerDown={onPointer} onPointerLeave={() => setHovered(null)}
           onKeyDown={onKey} onBlur={() => setHovered(null)}>
           <Plot geometry={geometry} height={height}
-            label={`${label}: dip ${plat(stats.min)}, zirve ${plat(stats.max)}, güncel ${plat(stats.last)}, değişim ${percent(stats.changePct)}, destek ${plat(stats.support)}, direnç ${plat(stats.resistance)}`} />
+            label={`${label}: low ${plat(stats.min)}, high ${plat(stats.max)}, current ${plat(stats.last)}, change ${percent(stats.changePct)}, support ${plat(stats.support)}, resistance ${plat(stats.resistance)}`} />
           {index != null && (
             <div className="pointer-events-none absolute inset-y-0 w-0" style={{ left: `${positions[index] * 100}%` }}>
               <div className="absolute inset-y-0 border-l border-dashed border-muted/70" />
@@ -204,7 +204,7 @@ function PriceVolumeChart({ points, height = 160, liveSell, liveBuy, label, tool
             </div>
           )}
         </div>
-        <div className="relative w-23 shrink-0 text-10" style={{ height }}>
+        <div className="relative w-27 shrink-0 text-10" style={{ height }}>
           {geometry.levels.map((l, i) => (
             <span key={l.name} className="absolute left-0 flex -translate-y-1/2 items-center gap-1 whitespace-nowrap leading-none"
               style={{ top: geometry.labels[i] }}>
@@ -215,12 +215,12 @@ function PriceVolumeChart({ points, height = 160, liveSell, liveBuy, label, tool
           ))}
         </div>
       </div>
-      <div className="mr-24.5 mt-0.5 flex justify-between text-10 text-muted">
+      <div className="mr-28.5 mt-0.5 flex justify-between text-10 text-muted">
         <span>{day(points[0].date)}</span>
         <span>{day(points[points.length - 1].date)}</span>
       </div>
       <span className="sr-only" role="status">
-        {focus && `${day(focus.date)}: ${plat(focus.price)}, hacim ${amount(focus.volume)}`}
+        {focus && `${day(focus.date)}: ${plat(focus.price)}, volume ${amount(focus.volume)}`}
       </span>
     </div>
   );

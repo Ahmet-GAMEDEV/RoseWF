@@ -8,7 +8,7 @@ export async function invokeWfm<T>(command: string, args?: Record<string, unknow
     if (String(e).includes("401")) {
       const refreshed = await invoke("wfm_refresh_token").then(() => true).catch(() => false);
       if (refreshed) return await invoke<T>(command, args);
-      throw new Error("Oturum süresi doldu. İlanlar ve mesajlar sekmesinden yeniden giriş yap.");
+      throw new Error("Your session has expired. Sign in again on the Orders & Chat tab.");
     }
     throw e;
   }

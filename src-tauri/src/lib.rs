@@ -1,5 +1,5 @@
-//! FrameForge Trader: FrameForge's warframe.market trading module on its own,
-//! with a seller on top that makes the decisions.
+//! RoseWF, a fork of FrameForge (GPL-3.0, WyrmStudios): its warframe.market
+//! trading module on its own, with a seller on top that makes the decisions.
 //!
 //! It never touches the game: inventory comes from the files FrameForge writes,
 //! trades and whispers from the game's own log. Handing items over in the trade
@@ -70,7 +70,7 @@ fn seller_set_mode(state: State<AppState>, mode: String) -> Result<(), String> {
         "stopped" => Mode::Stopped,
         "trial" => Mode::Trial,
         "live" => Mode::Live,
-        other => return Err(format!("bilinmeyen mod: {other}")),
+        other => return Err(format!("unknown mode: {other}")),
     })
 }
 
@@ -223,7 +223,7 @@ fn sample_offer() -> Offer {
         market_value: Some(42.0),
         diff_pct: Some(0),
         accept: true,
-        verdict: "Tam fiyat (ilan: 45p) — kabul et.".into(),
+        verdict: "Exact listed price (45p) — accept.".into(),
         reply: "/w OrdisTest Hi! Sure, inviting you now.".into(),
         trend_pct: Some(18.5),
         trend: Some(Trend::Rising),
@@ -248,7 +248,7 @@ fn seller_test_notification(app: tauri::AppHandle, state: State<AppState>) -> Re
         .title(title)
         .body(body)
         .show()
-        .map_err(|e| format!("Masaüstü bildirimi gösterilemedi: {e}"))?;
+        .map_err(|e| format!("Could not show desktop notification: {e}"))?;
     if state.engine.should_flash_taskbar() {
         std::thread::spawn(move || {
             std::thread::sleep(TEST_FLASH_DELAY);
@@ -262,10 +262,10 @@ fn seller_test_notification(app: tauri::AppHandle, state: State<AppState>) -> Re
 
 /// Title and body of the desktop notification for a buyer.
 fn format_offer_notification(o: &Offer) -> (String, String) {
-    let title = format!("{} almak istiyor: {} ({}p)", o.from, o.item, o.price);
+    let title = format!("{} wants to buy: {} ({}p)", o.from, o.item, o.price);
     let trend = match (o.trend, o.trend_pct) {
-        (Some(Trend::Rising), Some(pct)) => format!(" · 1 haftalık trend: ↗ +{pct:.0}% (artıyor)"),
-        (Some(Trend::Falling), Some(pct)) => format!(" · 1 haftalık trend: ↘ {pct:.0}% (düşüyor)"),
+        (Some(Trend::Rising), Some(pct)) => format!(" · 1-week trend: ↗ +{pct:.0}% (rising)"),
+        (Some(Trend::Falling), Some(pct)) => format!(" · 1-week trend: ↘ {pct:.0}% (falling)"),
         _ => String::new(),
     };
     (title, format!("{}{trend}", o.verdict))
@@ -277,22 +277,22 @@ fn format_sale_notification(s: &Sale, _trade_type: &str) -> (String, String) {
     // The log does not always give the other player's name.
     let player = if s.player.trim().is_empty() { String::new() } else { format!(" · {}", s.player) };
     let title = match s.platinum {
-        p if p > 0 => format!("Satıldı: +{p}p{player}"),
-        p if p < 0 => format!("Alındı: {p}p{player}"),
-        _ => format!("Takas tamamlandı{player}"),
+        p if p > 0 => format!("Sold: +{p}p{player}"),
+        p if p < 0 => format!("Bought: {p}p{player}"),
+        _ => format!("Trade completed{player}"),
     };
-    let body = if s.items.is_empty() { "Takas tamamlandı".to_string() } else { s.items.join(", ") };
+    let body = if s.items.is_empty() { "Trade completed".to_string() } else { s.items.join(", ") };
     (title, body)
 }
 
 /// Title and body for a price watch that reached its target.
 fn format_watch_notification(a: &WatchAlert) -> (String, String) {
-    let title = format!("Hedef Fiyat Yakalandı: {} ({}p)", a.name, a.matched_price);
+    let title = format!("Price alert: {}", a.name);
     let (does, limit) = match a.side {
-        WatchSide::Buy => ("satıyor", '≤'),
-        WatchSide::Sell => ("alıyor", '≥'),
+        WatchSide::Buy => ("is selling", '≤'),
+        WatchSide::Sell => ("is buying", '≥'),
     };
-    (title, format!("{} {does} · hedefin {limit} {}p", a.player, a.target_price))
+    (title, format!("Target reached: {}p · {} {does} (target {limit} {}p)", a.matched_price, a.player, a.target_price))
 }
 
 fn watch_notifier(app: tauri::AppHandle) -> Box<dyn Fn(WatchEvent) + Send + Sync> {
@@ -346,7 +346,7 @@ fn set_webview_low_memory(window: &tauri::WebviewWindow, low: bool) {
         }
     });
     if let Err(e) = result {
-        tracing::warn!("WebView2 bellek hedefi ayarlanamadı: {e}");
+        tracing::warn!("could not set the WebView2 memory target: {e}");
     }
 }
 
@@ -372,7 +372,7 @@ fn toggle_live(app: &tauri::AppHandle) {
     if let Err(error) = engine.set_mode(next) {
         // Usually a missing login, which is fixed in the window.
         show_main_window(app);
-        let _ = app.notification().builder().title("Canlı satış başlatılamadı").body(error).show();
+        let _ = app.notification().builder().title("Could not start live selling").body(error).show();
     }
 }
 
@@ -381,23 +381,23 @@ fn setup_tray(app: &tauri::App) {
     // On Linux the tray library is loaded at run time and panics when missing.
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build_tray(app))) {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => tracing::warn!("sistem tepsisi kurulamadı: {e}"),
-        Err(_) => tracing::warn!("sistem tepsisi kurulamadı: tepsi kitaplığı yüklenemedi"),
+        Ok(Err(e)) => tracing::warn!("could not set up the system tray: {e}"),
+        Err(_) => tracing::warn!("could not set up the system tray: the tray library failed to load"),
     }
 }
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let Some(icon) = app.default_window_icon().cloned() else {
-        tracing::warn!("sistem tepsisi kurulamadı: uygulama simgesi yok");
+        tracing::warn!("could not set up the system tray: no application icon");
         return Ok(());
     };
-    let show = MenuItem::with_id(app, "show", "Pencereyi göster", true, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle_live", "Canlı satışı başlat / Durdur", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Çıkış", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "Show window", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle_live", "Start / Stop live selling", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &toggle, &quit])?;
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
-        .tooltip("FrameForge Trader")
+        .tooltip("RoseWF")
         .menu(&menu)
         // The left button opens the window; the menu is on the right button.
         .show_menu_on_left_click(false)
@@ -479,7 +479,7 @@ fn notifier(app: tauri::AppHandle) -> Box<dyn Fn(Notice) + Send + Sync> {
                 format_offer_notification(&o)
             }
             Notice::Sale(s) => format_sale_notification(&s, "sale"),
-            Notice::Trouble(text) => ("Satıcı durdu".to_string(), text),
+            Notice::Trouble(text) => ("Seller stopped".to_string(), text),
         };
         let _ = app.notification().builder().title(title).body(body).show();
     })
@@ -489,7 +489,7 @@ pub fn run() {
     init_logging();
     let pruned = paths::prune_stale_temp_files(&paths::data_dir(), std::time::Duration::from_secs(3600));
     if pruned > 0 {
-        tracing::info!("{pruned} eski geçici dosya silindi");
+        tracing::info!("removed {pruned} stale temporary file(s)");
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -651,28 +651,28 @@ mod tests {
     #[test]
     fn an_offer_notification_names_the_buyer_and_the_moving_trend() {
         let (title, body) = format_offer_notification(&offer(Some(Trend::Rising), Some(18.4)));
-        assert_eq!(title, "OrdisTest almak istiyor: Primed Flow (rank 0) (45p)");
-        assert_eq!(body, "Tam fiyat (ilan: 45p) — kabul et. · 1 haftalık trend: ↗ +18% (artıyor)");
+        assert_eq!(title, "OrdisTest wants to buy: Primed Flow (rank 0) (45p)");
+        assert_eq!(body, "Exact listed price (45p) — accept. · 1-week trend: ↗ +18% (rising)");
         let (_, body) = format_offer_notification(&offer(Some(Trend::Falling), Some(-14.0)));
-        assert_eq!(body, "Tam fiyat (ilan: 45p) — kabul et. · 1 haftalık trend: ↘ -14% (düşüyor)");
+        assert_eq!(body, "Exact listed price (45p) — accept. · 1-week trend: ↘ -14% (falling)");
     }
 
     #[test]
     fn a_stable_or_unknown_trend_is_left_out() {
         for (trend, pct) in [(Some(Trend::Stable), Some(3.0)), (None, None), (Some(Trend::Rising), None)] {
-            assert_eq!(format_offer_notification(&offer(trend, pct)).1, "Tam fiyat (ilan: 45p) — kabul et.");
+            assert_eq!(format_offer_notification(&offer(trend, pct)).1, "Exact listed price (45p) — accept.");
         }
     }
 
     #[test]
     fn a_trade_notification_says_whether_it_sold_bought_or_swapped() {
         let sold = format_sale_notification(&sale("Bob", &["Flow", "Forma ×2"], 50), "sale");
-        assert_eq!(sold, pair("Satıldı: +50p · Bob", "Flow, Forma ×2"));
+        assert_eq!(sold, pair("Sold: +50p · Bob", "Flow, Forma ×2"));
         let bought = format_sale_notification(&sale("Bob", &[], -20), "purchase");
-        assert_eq!(bought, pair("Alındı: -20p · Bob", "Takas tamamlandı"));
+        assert_eq!(bought, pair("Bought: -20p · Bob", "Trade completed"));
         let swapped = format_sale_notification(&sale("Bob", &["Flow"], 0), "trade");
-        assert_eq!(swapped, pair("Takas tamamlandı · Bob", "Flow"));
+        assert_eq!(swapped, pair("Trade completed · Bob", "Flow"));
         let nameless = format_sale_notification(&sale(" ", &["Flow"], 5), "sale");
-        assert_eq!(nameless, pair("Satıldı: +5p", "Flow"));
+        assert_eq!(nameless, pair("Sold: +5p", "Flow"));
     }
 }

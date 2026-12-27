@@ -317,7 +317,7 @@ mod tests {
         let listed: Vec<&str> = PACKS.iter().flat_map(|p| p.arcanes).map(|(s, _)| *s).collect();
         let unknown: Vec<_> = listed.iter().filter(|s| !arcanes.contains(s)).collect();
         let in_no_pack: Vec<_> = arcanes.iter().filter(|s| !listed.contains(s)).collect();
-        println!("hiçbir pakette olmayanlar: {in_no_pack:?}");
-        assert!(unknown.is_empty(), "warframe.market'te yok: {unknown:?}");
+        println!("in no pack: {in_no_pack:?}");
+        assert!(unknown.is_empty(), "not on warframe.market: {unknown:?}");
     }
 }

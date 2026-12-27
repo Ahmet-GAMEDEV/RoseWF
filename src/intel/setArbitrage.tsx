@@ -3,7 +3,7 @@ import { memo, useCallback, useMemo, useState } from "react";
 import { Empty, Kpi, Panel } from "../seller/cards";
 import type { InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
-import { formatCompact, formatPlat } from "./helpers";
+import { counted, formatCompact, formatPlat } from "./helpers";
 import { filterSetArbitrage, summarizeSetArbitrage, type SetArbitrageFilter, type SetArbitrageSort } from "./setHelpers";
 import { LAZY, Search, Select } from "./templates";
 import type { LiquidityTier, MarketIntelReport, SetArbitrageRow, SetVerdict } from "./types";
@@ -14,18 +14,18 @@ const PAGE = 50;
 const COLUMNS = "grid grid-cols-[minmax(11rem,1.8fr)_7.5rem_repeat(3,minmax(5rem,1fr))_minmax(7rem,1fr)_4.5rem] items-center gap-x-2 px-2";
 
 const VERDICTS: Record<SetVerdict, [string, string]> = {
-  assemble: ["Birleştir & Sat", "text-void-teal"],
-  partOut: ["Bozdur & Sat", "text-orokin"],
-  fair: ["Dengeli", "text-muted"],
+  assemble: ["Assemble & Sell", "text-void-teal"],
+  partOut: ["Part Out & Sell", "text-orokin"],
+  fair: ["Balanced", "text-muted"],
 };
 
 const LIQUIDITY: Record<LiquidityTier, [string, string]> = {
-  high: ["Yüksek", "text-void-teal"],
-  medium: ["Orta", "text-info"],
-  low: ["Düşük", "text-warning"],
+  high: ["High", "text-void-teal"],
+  medium: ["Medium", "text-info"],
+  low: ["Low", "text-warning"],
 };
 
-const decimal = (n: number) => n.toLocaleString("tr-TR", { maximumFractionDigits: 1 });
+const decimal = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 1 });
 const plat = (n: number) => `${decimal(n)}p`;
 const signed = (n: number) => `${n > 0 ? "+" : ""}${plat(n)}`;
 
@@ -35,19 +35,19 @@ function Details({ row, onInspect }: { row: SetArbitrageRow; onInspect: Inspect 
       <table className="w-full tabular-nums">
         <thead className="text-muted">
           <tr>
-            <th className="text-left font-semibold">Parça</th>
-            <th className="text-right font-semibold">Adet</th>
-            <th className="text-right font-semibold">Birim Fiyat</th>
-            <th className="text-right font-semibold">Toplam</th>
-            <th className="text-right font-semibold">Günlük Hacim</th>
-            <th className="text-right font-semibold">Envanter</th>
+            <th className="text-left font-semibold">Part</th>
+            <th className="text-right font-semibold">Qty</th>
+            <th className="text-right font-semibold">Unit Price</th>
+            <th className="text-right font-semibold">Total</th>
+            <th className="text-right font-semibold">Daily Volume</th>
+            <th className="text-right font-semibold">Owned</th>
           </tr>
         </thead>
         <tbody>
           {row.parts.map(p => (
             <tr key={p.slug} className="border-t border-border/30">
               <td className="py-0.5">
-                <button type="button" title="Canlı warframe.market emir defterini aç"
+                <button type="button" title="Open the live warframe.market order book"
                   className="cursor-pointer border-0 bg-transparent p-0 text-left font-semibold hover:underline"
                   onClick={() => onInspect({ slug: p.slug, name: p.name })}>{p.name}</button>
               </td>
@@ -61,11 +61,11 @@ function Details({ row, onInspect }: { row: SetArbitrageRow; onInspect: Inspect 
         </tbody>
       </table>
       <div className="mt-1.5 flex flex-wrap items-center gap-2">
-        <button className={BTN} onClick={() => onInspect({ slug: row.slug, name: row.name })}>Canlı Set Pazarı</button>
+        <button className={BTN} onClick={() => onInspect({ slug: row.slug, name: row.name })}>Live Set Market</button>
         <span className="text-muted tabular-nums">
-          Takas başına kâr {plat(row.profit_per_trade)}
-          {" · "}Eksik parça maliyeti {plat(row.missing_cost)}
-          {" · "}En yavaş satan: {row.bottleneck_part} ({decimal(row.bottleneck_daily_vol)}/gün)
+          Profit per trade {plat(row.profit_per_trade)}
+          {" · "}Cost of missing parts {plat(row.missing_cost)}
+          {" · "}Slowest seller: {row.bottleneck_part} ({decimal(row.bottleneck_daily_vol)}/day)
         </span>
       </div>
     </div>
@@ -84,10 +84,10 @@ const Row = memo(function Row({ row, open, onToggle, onInspect }: {
           <span className="font-semibold">{row.name}</span>
           {row.vaulted && <span className="orokin-badge text-vaulted">Vaulted</span>}
           {!row.exact_recipe && (
-            <span className="orokin-badge text-warning" title="Her parçadan 1 adet varsayıldı">Yaklaşık</span>
+            <span className="orokin-badge text-warning" title="Assumes one of each part">Approximate</span>
           )}
           {row.owned_copies > 0 && (
-            <span className="orokin-badge text-owned" title="Envanterdeki parça / gereken parça">
+            <span className="orokin-badge text-owned" title="Parts owned / parts needed">
               {row.owned_copies}/{row.total_part_copies}
             </span>
           )}
@@ -95,17 +95,17 @@ const Row = memo(function Row({ row, open, onToggle, onInspect }: {
         <span role="cell"><span className={`orokin-badge ${tone}`}>{label}</span></span>
         <span role="cell" className="text-right text-price-platinum">{plat(row.set_price)}</span>
         <span role="cell" className="text-right text-price-platinum">{plat(row.parts_sum)}</span>
-        <span role="cell" className={`text-right font-bold ${tone}`} title="Set fiyatı − parça toplamı">
+        <span role="cell" className={`text-right font-bold ${tone}`} title="Set price − sum of parts">
           {signed(row.diff)}
-          <span className="block text-10 font-normal text-muted">%{decimal(row.margin_pct)}</span>
+          <span className="block text-10 font-normal text-muted">{decimal(row.margin_pct)}%</span>
         </span>
         <span role="cell">
-          <span className={`orokin-badge ${paceTone}`} title={`En yavaş satan: ${row.bottleneck_part}`}>
-            {pace} · {decimal(row.bottleneck_daily_vol)}/gün
+          <span className={`orokin-badge ${paceTone}`} title={`Slowest seller: ${row.bottleneck_part}`}>
+            {pace} · {decimal(row.bottleneck_daily_vol)}/day
           </span>
         </span>
         <span role="cell" className="text-right">
-          <button className={BTN} aria-expanded={open} onClick={() => onToggle(row.slug)}>Detay</button>
+          <button className={BTN} aria-expanded={open} onClick={() => onToggle(row.slug)}>Details</button>
         </span>
       </div>
       {open && <Details row={row} onInspect={onInspect} />}
@@ -130,61 +130,61 @@ export function SetArbitrage({ report, onInspect }: { report: MarketIntelReport;
   const change = (part: Partial<SetArbitrageFilter>) => { setFilter({ ...filter, ...part }); setLimit(PAGE); };
   const { bestAssemble, bestPartOut, nearest } = summary;
   const best = (row: SetArbitrageRow | null) =>
-    row ? `${signed(row.diff)} · likidite ${LIQUIDITY[row.liquidity][0]}` : "fırsat yok";
+    row ? `${signed(row.diff)} · liquidity: ${LIQUIDITY[row.liquidity][0]}` : "no opportunity";
 
   return (
-    <Panel title="Set vs Parça" hint={`${shown.length} Prime Set · birleştir mi, bozdur mu?`}>
+    <Panel title="Set vs Parts" hint={`${counted(shown.length, "Prime Set")} · assemble or part out?`}>
       {approximate && (
         <p className="mb-2 text-11 text-warning">
-          FrameForge tarif önbelleği bulunamadı; çoklu parça gerektiren setler yaklaşık 1× hesaplandı.
+          FrameForge recipe cache not found; sets that need several copies of a part are approximated with 1× each.
         </p>
       )}
       <div className="mb-2 grid grid-cols-2 gap-2 min-[980px]:grid-cols-4">
-        <Kpi label="En Kârlı Birleştirme" value={bestAssemble?.name ?? "—"} tone="text-void-teal"
-          note={best(bestAssemble)} title="Parçaları set olarak satmanın en büyük farkı" />
-        <Kpi label="En Kârlı Bozdurma" value={bestPartOut?.name ?? "—"} tone="text-orokin-bright"
-          note={best(bestPartOut)} title="Seti parça parça satmanın en büyük farkı" />
-        <Kpi label="Toplam Fırsat" value={formatCompact(summary.opportunities)} note={`${rows.length} fiyatlı set içinde`} />
-        <Kpi label="Envanterdeki Setler" value={formatCompact(summary.ownedSets)}
-          note={!nearest ? "envanterde parça yok"
-            : nearest.owned_copies >= nearest.total_part_copies ? `hazır: ${nearest.name}`
-              : `en yakın: ${nearest.name} (${nearest.owned_copies}/${nearest.total_part_copies}, ${formatPlat(nearest.missing_cost)} eksik)`} />
+        <Kpi label="Best Set to Assemble" value={bestAssemble?.name ?? "—"} tone="text-void-teal"
+          note={best(bestAssemble)} title="Largest gain from selling the parts as a set" />
+        <Kpi label="Best Set to Part Out" value={bestPartOut?.name ?? "—"} tone="text-orokin-bright"
+          note={best(bestPartOut)} title="Largest gain from selling the set part by part" />
+        <Kpi label="Total Opportunities" value={formatCompact(summary.opportunities)} note={`out of ${counted(rows.length, "priced set")}`} />
+        <Kpi label="Sets in Inventory" value={formatCompact(summary.ownedSets)}
+          note={!nearest ? "no parts in inventory"
+            : nearest.owned_copies >= nearest.total_part_copies ? `ready: ${nearest.name}`
+              : `closest: ${nearest.name} (${nearest.owned_copies}/${nearest.total_part_copies}, ${formatPlat(nearest.missing_cost)} to finish)`} />
       </div>
 
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <Select value={filter.verdict} onChange={verdict => change({ verdict })} label="Yön" options={[
-          ["all", "Tüm yönler"], ["assemble", "Birleştir & Sat"], ["partOut", "Bozdur & Sat"], ["fair", "Dengeli"],
+        <Select value={filter.verdict} onChange={verdict => change({ verdict })} label="Direction" options={[
+          ["all", "All directions"], ["assemble", "Assemble & Sell"], ["partOut", "Part Out & Sell"], ["fair", "Balanced"],
         ]} />
-        <Select value={filter.liquidity} onChange={liquidity => change({ liquidity })} label="Likidite" options={[
-          ["all", "Tüm likidite"], ["high", "Yüksek"], ["mediumPlus", "Orta+"], ["low", "Düşük"],
+        <Select value={filter.liquidity} onChange={liquidity => change({ liquidity })} label="Liquidity" options={[
+          ["all", "Any liquidity"], ["high", "High"], ["mediumPlus", "Medium+"], ["low", "Low"],
         ]} />
-        <Select value={filter.vaulted} onChange={vaulted => change({ vaulted })} label="Durum"
-          options={[["all", "Tüm durumlar"], ["vaulted", "Vaulted"], ["open", "Açık"]]} />
+        <Select value={filter.vaulted} onChange={vaulted => change({ vaulted })} label="Status"
+          options={[["all", "All statuses"], ["vaulted", "Vaulted"], ["open", "Unvaulted"]]} />
         <label className="flex items-center gap-1 text-12">
           <input type="checkbox" checked={onlyOwned} disabled={summary.ownedSets === 0}
             onChange={e => change({ onlyOwned: e.target.checked })} />
-          Sadece Envanterimde Parçası Olanlar
+          Only Sets I Own Parts Of
         </label>
-        <Search value={filter.query} onChange={query => change({ query })} label="Set veya parça ara…" />
-        <Select<SetArbitrageSort> value={filter.sortBy} onChange={sortBy => change({ sortBy })} label="Sıralama" options={[
-          ["absProfit", "En Büyük Fark"], ["assemble", "Birleştirme Kârı"], ["partOut", "Bozdurma Kârı"],
-          ["margin", "Marj %"], ["liquidity", "Likidite"], ["setPrice", "Set Fiyatı"], ["completion", "Envanter Tamamlanma"],
+        <Search value={filter.query} onChange={query => change({ query })} label="Search set or part…" />
+        <Select<SetArbitrageSort> value={filter.sortBy} onChange={sortBy => change({ sortBy })} label="Sort" options={[
+          ["absProfit", "Largest Difference"], ["assemble", "Assembly Profit"], ["partOut", "Part-Out Profit"],
+          ["margin", "Margin %"], ["liquidity", "Liquidity"], ["setPrice", "Set Price"], ["completion", "Inventory Completion"],
         ]} />
       </div>
 
       {shown.length === 0 ? (
-        <Empty>{rows.length === 0 ? "Fiyatlanabilen Prime Set yok; Yenile ile tekrar deneyin." : "Eşleşen set yok."}</Empty>
+        <Empty>{rows.length === 0 ? "No Prime Sets with a price; press Refresh to try again." : "No matching sets."}</Empty>
       ) : (
         <div className="overflow-x-auto">
-          <div role="table" aria-label="Set ve parça karşılaştırması" className="min-w-200 text-12 tabular-nums">
+          <div role="table" aria-label="Set and part comparison" className="min-w-200 text-12 tabular-nums">
             <div role="row" className={`${COLUMNS} py-1.5 text-11 font-semibold text-muted`}>
               <span role="columnheader">Prime Set</span>
-              <span role="columnheader">Karar</span>
-              <span role="columnheader" className="text-right">Set Fiyatı</span>
-              <span role="columnheader" className="text-right">Parça Toplamı</span>
-              <span role="columnheader" className="text-right">Fark</span>
-              <span role="columnheader" title="En yavaş satanın günlük satışı">Likidite</span>
-              <span role="columnheader"><span className="sr-only">Ayrıntı</span></span>
+              <span role="columnheader">Verdict</span>
+              <span role="columnheader" className="text-right">Set Price</span>
+              <span role="columnheader" className="text-right">Sum of Parts</span>
+              <span role="columnheader" className="text-right">Difference</span>
+              <span role="columnheader" title="Daily sales of the slowest seller">Liquidity</span>
+              <span role="columnheader"><span className="sr-only">Details</span></span>
             </div>
             {shown.slice(0, limit).map(row => (
               <Row key={row.slug} row={row} open={open === row.slug} onToggle={toggle} onInspect={onInspect} />
@@ -194,8 +194,8 @@ export function SetArbitrage({ report, onInspect }: { report: MarketIntelReport;
       )}
       {shown.length > limit && (
         <div className="mt-2 flex justify-center gap-2">
-          <button className={BTN} onClick={() => setLimit(limit + PAGE)}>Daha fazla göster (+{PAGE})</button>
-          <button className={BTN} onClick={() => setLimit(shown.length)}>Tümü ({shown.length})</button>
+          <button className={BTN} onClick={() => setLimit(limit + PAGE)}>Show more (+{PAGE})</button>
+          <button className={BTN} onClick={() => setLimit(shown.length)}>All ({shown.length})</button>
         </div>
       )}
     </Panel>

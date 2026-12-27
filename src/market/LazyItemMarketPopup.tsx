@@ -7,7 +7,7 @@ export default function LazyItemMarketPopup(props: ComponentProps<typeof ItemMar
   return (
     // Over the page like the popup itself, so that nothing below it moves.
     <Suspense fallback={(
-      <div className="fixed inset-0 z-200 flex items-center justify-center bg-black/65 p-4 text-12 text-muted" role="status">Yükleniyor…</div>
+      <div className="fixed inset-0 z-200 flex items-center justify-center bg-black/65 p-4 text-12 text-muted" role="status">Loading…</div>
     )}>
       <ItemMarketPopup {...props} />
     </Suspense>

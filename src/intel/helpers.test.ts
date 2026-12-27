@@ -6,7 +6,7 @@ import {
   type ArcaneFilter, type ArcaneSort, type ModFlipFilter, type ModFlipSort,
 } from "./endoHelpers.ts";
 import {
-  buildDonutSlices, byNumericText, byText, formatChance, formatCompact, formatPlat, stillOffered, windowChange,
+  buildDonutSlices, byNumericText, byText, counted, formatChance, formatCompact, formatPlat, stillOffered, windowChange,
 } from "./helpers.ts";
 import { filterRelicAdvisor, summarizeOwnedRelics, type RelicFilter, type RelicSort } from "./relicHelpers.ts";
 import { estimateManualRiven, filterRivens, rivenWhisper } from "./rivenHelpers.ts";
@@ -71,10 +71,10 @@ test("a filter that the new report no longer offers falls back", () => {
   assert.equal(stillOffered(3, [], "all"), "all");
 });
 
-test("the shared collators sort as a Turkish localeCompare does", () => {
-  const names = ["Zaw", "İvara", "Axi A10", "ısı", "Axi A2", "çelik", "Cernos", "Özel", "Orthos", "axi a2", "Şok", "Soma"];
-  assert.deepEqual([...names].sort(byText), [...names].sort((a, b) => a.localeCompare(b, "tr")));
-  assert.deepEqual([...names].sort(byNumericText), [...names].sort((a, b) => a.localeCompare(b, "tr", { numeric: true })));
+test("the shared collators sort as an English localeCompare does", () => {
+  const names = ["Zaw", "Ivara", "Axi A10", "ignis", "Axi A2", "cedo", "Cernos", "Ogris", "Orthos", "axi a2", "Sobek", "Soma"];
+  assert.deepEqual([...names].sort(byText), [...names].sort((a, b) => a.localeCompare(b, "en")));
+  assert.deepEqual([...names].sort(byNumericText), [...names].sort((a, b) => a.localeCompare(b, "en", { numeric: true })));
   assert.ok(byNumericText("Axi A2", "Axi A10") < 0);
 });
 
@@ -84,18 +84,18 @@ test("a manual riven estimate matches the backend's sums", () => {
   assert.deepEqual(band(estimateManualRiven(riven("Soma"), false, 2, 0)), [22, 36, 63]);
   assert.deepEqual(band(estimateManualRiven(riven("Soma"), true, 3, 1)), [75, 125, 163]);
   assert.deepEqual(band(estimateManualRiven(riven("Soma"), true, 3, 0)), [66, 110, 143]);
-  assert.match(estimateManualRiven(riven("Soma"), true, 3, 1).note, /rolled medyanı · 3\+\/1- çarpanı ×1\.25/);
+  assert.match(estimateManualRiven(riven("Soma"), true, 3, 1).note, /· rolled median · 3\+\/1- multiplier ×1\.25/);
 });
 
 test("a manual riven estimate copes with missing data and keeps the band ordered", () => {
   const noRolls = riven("Soma", { rolled_median: null, rolled_avg: null });
   const fallback = estimateManualRiven(noRolls, true, 2, 1);
   assert.equal(fallback.typical, 44);
-  assert.match(fallback.note, /unrolled medyanı · rolled verisi yok/);
+  assert.match(fallback.note, /unrolled median · no rolled data/);
 
   const none = estimateManualRiven(riven("Soma", { rolled_median: null, unrolled_median: null }), false, 2, 0);
   assert.deepEqual([none.min, none.typical, none.high], [null, null, null]);
-  assert.match(none.note, /verisi yok/);
+  assert.match(none.note, /no weekly data/);
 
   // A minimum above and a maximum below the typical price cannot cross it.
   const odd = estimateManualRiven(riven("Soma", { min: 500, max: 10 }), false, 2, 0);
@@ -117,11 +117,11 @@ test("prime farms can hide vaulted parts and are found by part or relic", () => 
   assert.deepEqual(names("  SYSTEMS ", true), ["Ash Prime Systems"]);
 });
 
-test("riven search folds Turkish i and filters by type", () => {
+test("riven search folds dotted and dotless i and filters by type", () => {
   const rows = [riven("Ignis"), riven("Boltor"), riven("Kronen", { item_type: "Melee Riven Mod" })];
   const names = (query: string, type = "") => filterRivens(rows, query, type, "headline").map(r => r.weapon);
-  assert.deepEqual(names("İGN"), ["Ignis"]);
-  assert.deepEqual(names("ıgnis"), ["Ignis"]);
+  assert.deepEqual(names("\u0130GN"), ["Ignis"]);
+  assert.deepEqual(names("\u0131gnis"), ["Ignis"]);
   assert.deepEqual(names("", "Melee"), ["Kronen"]);
   assert.deepEqual(names("ign", "Melee"), []);
 });
@@ -176,8 +176,8 @@ test("relics are found by relic or reward name and narrowed by every filter", ()
   assert.deepEqual(names({}), ["Axi A1", "Lith S2", "Requiem I"]);
   assert.deepEqual(names({ query: "  lith s " }), ["Lith S2"]);
   assert.deepEqual(names({ query: "soma prime" }), ["Lith S2"]);
-  assert.deepEqual(names({ query: "İVARA" }), ["Axi A1"]);
-  assert.deepEqual(names({ query: "ıvara" }), ["Axi A1"]);
+  assert.deepEqual(names({ query: "\u0130VARA" }), ["Axi A1"]);
+  assert.deepEqual(names({ query: "\u0131vara" }), ["Axi A1"]);
   assert.deepEqual(names({ tier: "Requiem" }), ["Requiem I"]);
   assert.deepEqual(names({ vaulted: "vaulted" }), ["Lith S2"]);
   assert.deepEqual(names({ vaulted: "open" }), ["Axi A1", "Requiem I"]);
@@ -224,16 +224,18 @@ test("owned relics are summed up and radiant ones are not offered for refining",
 });
 
 test("numbers and chances read as expected", () => {
-  assert.equal(formatPlat(1234.4), "1.234p");
+  assert.equal(formatPlat(1234.4), "1,234p");
   assert.equal(formatPlat(null), "—");
   assert.equal(formatPlat(NaN), "—");
   assert.equal(formatCompact(950), "950");
-  assert.equal(formatCompact(12_345), "12,3 B");
-  assert.equal(formatCompact(999_999), "1 Mn");
-  assert.equal(formatCompact(4_500_000), "4,5 Mn");
-  assert.equal(formatChance(14.29), "%14.3");
-  assert.equal(formatChance(0.052), "%0.05");
+  assert.equal(formatCompact(12_345), "12.3K");
+  assert.equal(formatCompact(999_949), "999.9K");
+  assert.equal(formatCompact(999_999), "1M");
+  assert.equal(formatCompact(4_500_000), "4.5M");
+  assert.equal(formatChance(14.29), "14.3%");
+  assert.equal(formatChance(0.052), "0.05%");
   assert.equal(formatChance(null), "—");
+  assert.deepEqual([0, 1, 1234].map(n => counted(n, "relic")), ["0 relics", "1 relic", "1,234 relics"]);
 });
 
 test("a riven whisper is one line, and empty without a seller", () => {
@@ -287,11 +289,11 @@ test("set arbitrage rows are filtered by direction, liquidity, vault, inventory 
   assert.deepEqual(setNames({ vaulted: "vaulted" }), ["Inaros"]);
   assert.deepEqual(setNames({ vaulted: "open" }), ["Braton", "Ash", "Carrier"]);
   assert.deepEqual(setNames({ onlyOwned: true }), ["Inaros", "Ash"]);
-  // Set and part names, with either Turkish i.
-  assert.deepEqual(setNames({ query: "  İNAROS " }), ["Inaros"]);
-  assert.deepEqual(setNames({ query: "carrıer" }), ["Carrier"]);
+  // Set and part names, with a dotted or dotless i.
+  assert.deepEqual(setNames({ query: "  \u0130NAROS " }), ["Inaros"]);
+  assert.deepEqual(setNames({ query: "carr\u0131er" }), ["Carrier"]);
   assert.deepEqual(setNames({ query: "stock" }), ["Braton"]);
-  assert.deepEqual(setNames({ query: "yok" }), []);
+  assert.deepEqual(setNames({ query: "none" }), []);
 });
 
 test("set arbitrage sorts seven ways without touching the input", () => {
@@ -350,10 +352,10 @@ test("stockpile signals are narrowed by signal, category, vault, inventory and t
   assert.deepEqual(stockNames({ vaulted: "vaulted" }), ["Soma", "Axi"]);
   assert.deepEqual(stockNames({ vaulted: "open" }), ["Arcane", "Inaros", "Ash", "Condition"]);
   assert.deepEqual(stockNames({ onlyOwned: true }), ["Arcane", "Ash"]);
-  assert.deepEqual(stockNames({ query: "  İNAROS " }), ["Inaros"]);
-  assert.deepEqual(stockNames({ query: "condıtıon" }), ["Condition"]);
+  assert.deepEqual(stockNames({ query: "  \u0130NAROS " }), ["Inaros"]);
+  assert.deepEqual(stockNames({ query: "cond\u0131t\u0131on" }), ["Condition"]);
   assert.deepEqual(stockNames({ query: "prime", signal: "sellPeak", onlyOwned: true }), ["Ash"]);
-  assert.deepEqual(stockNames({ query: "yok" }), []);
+  assert.deepEqual(stockNames({ query: "none" }), []);
 });
 
 test("stockpile signals sort five ways without touching the input", () => {
@@ -382,32 +384,32 @@ const flip = (name: string, over: Partial<ModFlipRow>): ModFlipRow => ({
 const FLIPS = [
   flip("Primed Flow", { rarity: "Legendary", high_credit_tax: true, liquidity: "high", r10_price: 150, flip_profit: 90, plat_per_1k_endo: 2.2, endo_per_plat: 50, r10_daily_vol: 20, value_score: 9 }),
   flip("Blind Rage", { r10_price: 60, flip_profit: 50, plat_per_1k_endo: 1.6, endo_per_plat: 300, r10_daily_vol: 4, value_score: 3 }),
-  flip("İnferno Lens", { rarity: "Common", liquidity: "low", r10_price: 70, flip_profit: 65, plat_per_1k_endo: 6, endo_per_plat: 90, r10_daily_vol: 0.1, value_score: 2 }),
+  flip("Inferno Lens", { rarity: "Common", liquidity: "low", r10_price: 70, flip_profit: 65, plat_per_1k_endo: 6, endo_per_plat: 90, r10_daily_vol: 0.1, value_score: 2 }),
   flip("Vigor", { rarity: "Uncommon", liquidity: "high", r10_price: 20, flip_profit: 15, plat_per_1k_endo: 0.7, endo_per_plat: 200, r10_daily_vol: 9, value_score: 5 }),
 ];
 const ANY_FLIP: ModFlipFilter = { query: "", hideHighTax: false, rarity: "all", liquidity: "all", sortBy: "platPer1kEndo" };
 const flipNames = (over: Partial<ModFlipFilter>) => filterModFlips(FLIPS, { ...ANY_FLIP, ...over }).map(r => r.name.split(" ")[0]);
 
 test("mod flips are narrowed by credit tax, rarity, liquidity and text", () => {
-  assert.deepEqual(flipNames({ hideHighTax: true }), ["İnferno", "Blind", "Vigor"]);
+  assert.deepEqual(flipNames({ hideHighTax: true }), ["Inferno", "Blind", "Vigor"]);
   assert.deepEqual(flipNames({ rarity: "Legendary" }), ["Primed"]);
   assert.deepEqual(flipNames({ rarity: "Legendary", hideHighTax: true }), []);
   assert.deepEqual(flipNames({ liquidity: "high" }), ["Primed", "Vigor"]);
   assert.deepEqual(flipNames({ liquidity: "mediumPlus" }), ["Primed", "Blind", "Vigor"]);
-  assert.deepEqual(flipNames({ liquidity: "low" }), ["İnferno"]);
-  assert.deepEqual(flipNames({ query: "  BLİND " }), ["Blind"]);
-  assert.deepEqual(flipNames({ query: "ınferno" }), ["İnferno"]);
+  assert.deepEqual(flipNames({ liquidity: "low" }), ["Inferno"]);
+  assert.deepEqual(flipNames({ query: "  BL\u0130ND " }), ["Blind"]);
+  assert.deepEqual(flipNames({ query: "\u0131nferno" }), ["Inferno"]);
 });
 
 test("mod flips sort six ways without touching the input", () => {
   const before = FLIPS.map(r => r.name);
   const expected: Record<ModFlipSort, string[]> = {
-    platPer1kEndo: ["İnferno", "Primed", "Blind", "Vigor"],
-    flipProfit: ["Primed", "İnferno", "Blind", "Vigor"],
-    valueScore: ["Primed", "Vigor", "Blind", "İnferno"],
-    endoPerPlat: ["Blind", "Vigor", "İnferno", "Primed"],
-    volume: ["Primed", "Vigor", "Blind", "İnferno"],
-    r10Price: ["Primed", "İnferno", "Blind", "Vigor"],
+    platPer1kEndo: ["Inferno", "Primed", "Blind", "Vigor"],
+    flipProfit: ["Primed", "Inferno", "Blind", "Vigor"],
+    valueScore: ["Primed", "Vigor", "Blind", "Inferno"],
+    endoPerPlat: ["Blind", "Vigor", "Inferno", "Primed"],
+    volume: ["Primed", "Vigor", "Blind", "Inferno"],
+    r10Price: ["Primed", "Inferno", "Blind", "Vigor"],
   };
   for (const [sortBy, names] of Object.entries(expected)) {
     assert.deepEqual(flipNames({ sortBy: sortBy as ModFlipSort }), names, sortBy);
@@ -418,7 +420,7 @@ test("mod flips sort six ways without touching the input", () => {
 test("the mod summary prefers liquid mods and never praises a loss", () => {
   const sum = summarizeModFlips(FLIPS);
   assert.deepEqual([sum.bestPlatPerEndo?.name, sum.bestFlip?.name, sum.bestEndoPerPlat?.name], ["Primed Flow", "Primed Flow", "Blind Rage"]);
-  assert.equal(summarizeModFlips([FLIPS[2]]).bestFlip?.name, "İnferno Lens");
+  assert.equal(summarizeModFlips([FLIPS[2]]).bestFlip?.name, "Inferno Lens");
   assert.equal(summarizeModFlips([flip("Loss", { flip_profit: -5 })]).bestFlip, null);
   assert.deepEqual(summarizeModFlips([]), { bestPlatPerEndo: null, bestFlip: null, bestEndoPerPlat: null });
 });
@@ -444,8 +446,8 @@ test("arcanes are narrowed by verdict, rank and text", () => {
   assert.deepEqual(arcaneNames({ verdict: "partial" }), ["Demulcent"]);
   assert.deepEqual(arcaneNames({ maxRank: 3 }), ["Lockdown"]);
   assert.deepEqual(arcaneNames({ maxRank: 5, verdict: "fair" }), []);
-  assert.deepEqual(arcaneNames({ query: " ENERGİZE" }), ["Energize"]);
-  assert.deepEqual(arcaneNames({ query: "ıce" }), ["Ice"]);
+  assert.deepEqual(arcaneNames({ query: " ENERG\u0130ZE" }), ["Energize"]);
+  assert.deepEqual(arcaneNames({ query: "\u0131ce" }), ["Ice"]);
 });
 
 test("arcanes sort five ways with missing prices last", () => {
@@ -572,10 +574,10 @@ test("syndicate offers match any of the chosen syndicates, none chosen being all
 });
 
 test("syndicate offers are found by item or warframe name and narrowed by kind and liquidity", () => {
-  assert.deepEqual(offerNames({ query: " İvara " }), ["Infiltrate"]);
-  assert.deepEqual(offerNames({ query: "ıvara" }), ["Infiltrate"]);
+  assert.deepEqual(offerNames({ query: " \u0130vara " }), ["Infiltrate"]);
+  assert.deepEqual(offerNames({ query: "\u0131vara" }), ["Infiltrate"]);
   assert.deepEqual(offerNames({ query: "Mesa" }), ["Mesa's"]);
-  assert.deepEqual(offerNames({ query: "İNFILTRATE" }), ["Infiltrate"]);
+  assert.deepEqual(offerNames({ query: "\u0130NFILTRATE" }), ["Infiltrate"]);
   assert.deepEqual(offerNames({ query: "ivara", syndicates: ["red_veil"] }), []);
   assert.deepEqual(offerNames({ kind: "weapon" }), ["Rakta"]);
   assert.deepEqual(offerNames({ liquidity: "high" }), ["Mesa's", "Infiltrate"]);
@@ -635,7 +637,7 @@ test("ducanator rows are narrowed by band, inventory and text, and sort four way
   assert.deepEqual(ducatNames({ ducats: 100 }), ["Soma", "Ivara"]);
   assert.deepEqual(ducatNames({ ducats: 25 }), []);
   assert.deepEqual(ducatNames({ onlyOwned: true }), ["Ash", "Soma"]);
-  assert.deepEqual(ducatNames({ query: "İVARA" }), ["Ivara"]);
+  assert.deepEqual(ducatNames({ query: "\u0130VARA" }), ["Ivara"]);
   assert.deepEqual(ducatNames({ query: "prime", ducats: 100, onlyOwned: true }), ["Soma"]);
 
   const expected: Record<DucanatorSort, string[]> = {
@@ -670,12 +672,12 @@ test("Baro's items can be limited to tradable and missing ones", () => {
 
 test("a countdown shows its two largest units", () => {
   const now = Date.parse("2026-12-26T12:00:00Z");
-  assert.equal(formatCountdown("2026-12-28T17:30:00Z", now), "2 gün 5 sa");
-  assert.equal(formatCountdown("2026-12-27T12:00:00Z", now), "1 gün 0 sa");
-  assert.equal(formatCountdown("2026-12-26T16:18:59Z", now), "4 sa 18 dk");
-  assert.equal(formatCountdown("2026-12-26T12:12:00Z", now), "12 dk");
-  assert.equal(formatCountdown("2026-12-26T12:00:30Z", now), "1 dk'dan az");
-  for (const iso of [null, "", "bozuk", "2026-12-26T12:00:00Z", "2026-12-25T12:00:00Z"]) {
+  assert.equal(formatCountdown("2026-12-28T17:30:00Z", now), "2d 5h");
+  assert.equal(formatCountdown("2026-12-27T12:00:00Z", now), "1d 0h");
+  assert.equal(formatCountdown("2026-12-26T16:18:59Z", now), "4h 18m");
+  assert.equal(formatCountdown("2026-12-26T12:12:00Z", now), "12m");
+  assert.equal(formatCountdown("2026-12-26T12:00:30Z", now), "< 1m");
+  for (const iso of [null, "", "broken", "2026-12-26T12:00:00Z", "2026-12-25T12:00:00Z"]) {
     assert.equal(formatCountdown(iso, now), "—");
   }
 });

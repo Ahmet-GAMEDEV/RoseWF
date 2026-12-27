@@ -34,11 +34,11 @@ test("missing or broken storage gives a copy of the defaults", () => {
 
 test("saved phrases are cleaned and unusable ones dropped", () => {
   const raw = JSON.stringify([
-    { id: "a", label: " Se\nlam ", template: "/w {player}\nHi" },
+    { id: "a", label: " Say\nhi ", template: "/w {player}\nHi" },
     { id: "b", label: "", template: "Hi" },
     { id: "c", label: "No template" },
   ]);
-  assert.deepEqual(parseQuickPhrases(raw), [{ id: "a", label: "Se lam", template: "/w {player} Hi" }]);
+  assert.deepEqual(parseQuickPhrases(raw), [{ id: "a", label: "Say hi", template: "/w {player} Hi" }]);
 });
 
 test("missing and repeated ids become unique", () => {

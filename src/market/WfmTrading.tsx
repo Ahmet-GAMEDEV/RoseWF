@@ -5,6 +5,7 @@ import ItemMarketPopup from "./LazyItemMarketPopup";
 import { useActiveInterval } from "../shared/useActiveInterval";
 import { useClickOutside } from "../shared/useClickOutside";
 import { useFlash } from "../shared/useFlash";
+import { plural } from "../seller/format";
 import { fold } from "../seller/tableLogic";
 import { TAURI_COMMANDS, TAURI_EVENTS } from "../constants/tauri";
 import type { WfmAuction, WfmItem, WfmManagedOrder, WfmWhisper } from "../types/market";
@@ -36,7 +37,7 @@ interface Props {
   visible: boolean;
 }
 
-function fmt(n: number) { return n.toLocaleString("tr-TR"); }
+function fmt(n: number) { return n.toLocaleString("en-US"); }
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -44,7 +45,7 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 async function changeAll<T>(listings: T[], change: (listing: T) => Promise<unknown>): Promise<string> {
   const results = await Promise.allSettled(listings.map(change));
   const failed = results.filter(r => r.status === "rejected");
-  return failed.length ? `${failed.length} ilan güncellenemedi: ${errorText(failed[failed.length - 1].reason)}` : "";
+  return failed.length ? `Could not update ${plural(failed.length, "listing")}:${errorText(failed[failed.length - 1].reason)}` : "";
 }
 
 // ─── WFM classes (Tailwind) ──────────────────────────────────────────────────
@@ -73,9 +74,9 @@ const WFM_STATUS_MENU = "absolute top-[calc(100%+4px)] right-0 z-20 min-w-32 rou
 const WFM_STATUS_ITEM = "flex w-full items-center gap-1.5 rounded-3 px-1.25 py-0.75 text-11 text-foreground cursor-pointer bg-transparent border-0 text-left hover:bg-white/5";
 const WFM_STATUS_DOT  = "inline-block w-2 h-2 rounded-full shrink-0";
 const WFM_STATUS_META = {
-  online:    { label: "Çevrimiçi",       dot: "bg-success",    text: "text-success" },
-  ingame:    { label: "Oyunda",          dot: "bg-state-void",  text: "text-state-void" },
-  invisible: { label: "Görünmez",        dot: "bg-muted",       text: "text-muted" },
+  online:    { label: "Online",          dot: "bg-success",    text: "text-success" },
+  ingame:    { label: "In Game",         dot: "bg-state-void",  text: "text-state-void" },
+  invisible: { label: "Invisible",       dot: "bg-muted",       text: "text-muted" },
 } as const;
 const WFM_USERNAME    = "text-12 text-foreground font-semibold";
 const WFM_LOGOUT      = "bg-transparent border-0 text-muted text-14 cursor-pointer px-0.5 leading-none transition-[color] duration-100 hover:text-danger";
@@ -164,33 +165,33 @@ function LoginPanel({ onLogin }: { onLogin: (u: string) => void }) {
   return (
     <div className={WFM_LOGIN_WRAP}>
       <div className={WFM_LOGIN_CARD}>
-        <div className={WFM_LOGIN_TITLE}>warframe.market hesabını bağla</div>
-        <p className={WFM_LOGIN_DESC}>İlanlarını görmek ve canlı satış için giriş yap. Şifren yalnızca warframe.market'e gönderilir, bu programda saklanmaz.</p>
+        <div className={WFM_LOGIN_TITLE}>Connect your warframe.market account</div>
+        <p className={WFM_LOGIN_DESC}>Sign in to see your listings and sell live. Your password is only sent to warframe.market and is never stored in this app.</p>
 
         <div className={WFM_FIELD}>
-          <label className={WFM_FIELD_LABEL}>E-posta</label>
+          <label className={WFM_FIELD_LABEL}>Email</label>
           <input className={WFM_INPUT} type="email" value={email} onChange={e => setEmail(e.target.value)}
             onKeyDown={e => e.key === "Enter" && submit()} autoComplete="email" />
         </div>
         <div className={WFM_FIELD}>
-          <label className={WFM_FIELD_LABEL}>Şifre</label>
+          <label className={WFM_FIELD_LABEL}>Password</label>
           <input className={WFM_INPUT} type="password" value={password} onChange={e => setPassword(e.target.value)}
             onKeyDown={e => e.key === "Enter" && submit()} />
         </div>
         {error && <div className={WFM_ERROR}>{error}</div>}
         <label className={WFM_REMEMBER}>
           <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} />
-          Beni hatırla (yalnızca oturum anahtarı saklanır)
+          Remember me (only the session token is stored)
         </label>
         <button className={WFM_BTN_PRIMARY} onClick={submit} disabled={loading || !email || !password}>
-          {loading ? "Giriş yapılıyor…" : "Giriş yap"}
+          {loading ? "Signing in…" : "Sign in"}
         </button>
 
         <p className={WFM_ALT_NOTE}>
-          Siteye Steam, Xbox, Discord ya da GitHub ile mi giriyorsun? Önce{" "}
+          Do you sign in to the site with Steam, Xbox, Discord or GitHub? First go to{" "}
           {/* Not a link: the app may not open addresses. One click selects it for copying. */}
           <span className={WFM_ALT_LINK}>warframe.market/settings/account</span>{" "}
-          sayfasındaki <strong>Create credentials</strong> bölümünden bir e-posta ve şifre oluştur, sonra onlarla gir.
+          and set an email and password under <strong>Create credentials</strong>, then sign in with those.
         </p>
       </div>
     </div>
@@ -280,21 +281,21 @@ function AuctionEditPopup({ auction, onSave, onClose }: {
         </div>
         <div className={WFM_AE_BODY}>
           <div className={WFM_AE_FIELD}>
-            <label className={WFM_AE_LABEL}>İlan türü</label>
+            <label className={WFM_AE_LABEL}>Listing type</label>
             <div className={WFM_AE_VIS_ROW}>
-              <button className={isDirect ? WFM_SM_OFF : WFM_VIS_ON} onClick={() => switchType(false)}>Açık artırma</button>
-              <button className={isDirect ? WFM_VIS_ON : WFM_SM_OFF} onClick={() => switchType(true)}>Doğrudan satış</button>
+              <button className={isDirect ? WFM_SM_OFF : WFM_VIS_ON} onClick={() => switchType(false)}>Auction</button>
+              <button className={isDirect ? WFM_VIS_ON : WFM_SM_OFF} onClick={() => switchType(true)}>Direct sale</button>
             </div>
             {typeChanged && (
               <span className={WFM_AE_TYPE_WARN}>
-                ⚠ Tür değiştirmek ilanı silip yeniden oluşturur; WFM istek sınırları nedeniyle 20 sn sürebilir
+                ⚠ Changing the type deletes and recreates the listing; this can take 20 s because of WFM rate limits
               </span>
             )}
           </div>
 
           {isDirect ? (
             <div className={WFM_AE_FIELD}>
-              <label className={WFM_AE_LABEL}>Fiyat</label>
+              <label className={WFM_AE_LABEL}>Price</label>
               <div className={WFM_AE_INPUT_ROW}>
                 <input type="number" min={1} className={WFM_AE_INPUT} value={price}
                   onChange={e => setPrice(+e.target.value)} />
@@ -304,7 +305,7 @@ function AuctionEditPopup({ auction, onSave, onClose }: {
           ) : (
             <>
               <div className={WFM_AE_FIELD}>
-                <label className={WFM_AE_LABEL}>Başlangıç fiyatı</label>
+                <label className={WFM_AE_LABEL}>Starting price</label>
                 <div className={WFM_AE_INPUT_ROW}>
                   <input type="number" min={1} className={WFM_AE_INPUT} value={startPrice}
                     onChange={e => setStartPrice(+e.target.value)} />
@@ -312,29 +313,29 @@ function AuctionEditPopup({ auction, onSave, onClose }: {
                 </div>
               </div>
               <div className={WFM_AE_FIELD}>
-                <label className={WFM_AE_LABEL}>Hemen alım fiyatı</label>
+                <label className={WFM_AE_LABEL}>Buyout price</label>
                 <div className={WFM_AE_INPUT_ROW}>
-                  <input type="number" min={1} placeholder="yok" className={WFM_AE_INPUT} value={buyoutPrice}
+                  <input type="number" min={1} placeholder="none" className={WFM_AE_INPUT} value={buyoutPrice}
                     onChange={e => setBuyoutPrice(e.target.value)} />
                   <span className={WFM_PLAT}>p</span>
-                  <span className={WFM_AE_HINT}>boş = hemen alım yok</span>
+                  <span className={WFM_AE_HINT}>empty = no buyout</span>
                 </div>
               </div>
             </>
           )}
 
           <div className={WFM_AE_FIELD}>
-            <label className={WFM_AE_LABEL}>Görünürlük</label>
+            <label className={WFM_AE_LABEL}>Visibility</label>
             <div className={WFM_AE_VIS_ROW}>
-              <button className={visible ? WFM_VIS_ON : WFM_SM_OFF} onClick={() => setVisible(true)}>Görünür</button>
-              <button className={visible ? WFM_SM_OFF : WFM_VIS_ON} onClick={() => setVisible(false)}>Gizli</button>
+              <button className={visible ? WFM_VIS_ON : WFM_SM_OFF} onClick={() => setVisible(true)}>Visible</button>
+              <button className={visible ? WFM_SM_OFF : WFM_VIS_ON} onClick={() => setVisible(false)}>Hidden</button>
             </div>
           </div>
           {error && <div className={WFM_AE_ERROR}>{error}</div>}
         </div>
         <div className={WFM_AE_FOOTER}>
-          <button className={WFM_SM_SAVE} onClick={save} disabled={busy}>{busy ? "Kaydediliyor…" : "Kaydet"}</button>
-          <button className={WFM_SM_OFF} onClick={onClose}>Vazgeç</button>
+          <button className={WFM_SM_SAVE} onClick={save} disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+          <button className={WFM_SM_OFF} onClick={onClose}>Cancel</button>
         </div>
       </div>
     </div>
@@ -358,18 +359,18 @@ function AuditLine({ order, audit, mode, selected, busy, onSelect, onApply }: {
     <div className={WFM_AUDIT_LINE}>
       {target != null && (
         <input type="checkbox" checked={selected} disabled={busy} onChange={e => onSelect(e.target.checked)}
-          aria-label="Toplu güncellemeye dahil et" title="Toplu güncellemeye dahil et" />
+          aria-label="Include in the bulk update" title="Include in the bulk update" />
       )}
       <span className={`orokin-badge ${meta.tone}`} title={meta.hint}>{meta.label}</span>
       {audit.bestCompetitor != null && (
-        <span className="tabular-nums" title={`Oyunda ${audit.competitorCount} rakip ilan var`}>
-          rakip: {fmt(audit.bestCompetitor)}p{bundle > 1 && "/adet"}
+        <span className="tabular-nums" title={`${plural(audit.competitorCount, "competing listing")} in game`}>
+          competitor: {fmt(audit.bestCompetitor)}p{bundle > 1 && " each"}
         </span>
       )}
       {target != null && (
         <button className={WFM_APPLY} disabled={busy} onClick={onApply}
-          title={bundle > 1 ? `${bundle} adetlik paketin fiyatı (${fmt(target)}p/adet)` : "İlan fiyatını güncelle"}>
-          → {fmt(target * bundle)}p Yap
+          title={bundle > 1 ? `Price for a bundle of ${bundle} (${fmt(target)}p each)` : "Update the listing price"}>
+          → Set to {fmt(target * bundle)}p
         </button>
       )}
     </div>
@@ -403,7 +404,7 @@ function RivensSection({ visible, rivenOrders, renderAudit, onEditOrder, onDelet
       setError("");
     } catch (e) {
       wanted.current = true; // Tried again on the next visit.
-      setError(`Riven ilanları alınamadı: ${errorText(e)}`);
+      setError(`Could not load riven listings: ${errorText(e)}`);
     }
     setBusy(false);
   }), []);
@@ -439,7 +440,7 @@ function RivensSection({ visible, rivenOrders, renderAudit, onEditOrder, onDelet
 
   const saveAuctionEdit = async (id: string, start: number, buyout: number | null, visible: boolean, newIsDirect: boolean) => {
     const original = auctions.find(a => a.id === id);
-    if (!original) throw new Error("Açık artırma bulunamadı");
+    if (!original) throw new Error("Auction not found");
     if (newIsDirect !== original.is_direct_sell) {
       // Server-side: fetch full detail → delete → recreate with new type.
       // This guarantees all riven fields (attributes, polarity, etc.) are complete.
@@ -476,34 +477,34 @@ function RivensSection({ visible, rivenOrders, renderAudit, onEditOrder, onDelet
   return (
     <div className="mt-4">
       <div className={`${WFM_SECTION_LABEL} ${WFM_SECTION_ROW}`}>
-        <span>Riven İlanları ({totalCount})</span>
-        <button className={WFM_REFRESH} onClick={load} title="Yenile" disabled={busy}>↻</button>
+        <span>Riven Listings ({totalCount})</span>
+        <button className={WFM_REFRESH} onClick={load} title="Refresh" disabled={busy}>↻</button>
         {totalCount > 0 && <>
-          <button className={WFM_BULK_SHOW} onClick={() => setAllVisible(true)} title="Tüm riven ilanlarını görünür yap">Tümünü Göster</button>
-          <button className={WFM_BULK_HIDE} onClick={() => setAllVisible(false)} title="Tüm riven ilanlarını gizle">Tümünü Gizle</button>
+          <button className={WFM_BULK_SHOW} onClick={() => setAllVisible(true)} title="Make all riven listings visible">Show All</button>
+          <button className={WFM_BULK_HIDE} onClick={() => setAllVisible(false)} title="Hide all riven listings">Hide All</button>
         </>}
       </div>
       {error && <div className={WFM_ERROR} role="alert">{error}</div>}
       {busy && totalCount === 0 ? (
-        <div className={WFM_EMPTY}>Yükleniyor…</div>
+        <div className={WFM_EMPTY}>Loading…</div>
       ) : totalCount === 0 ? (
-        !error && <div className={WFM_EMPTY}>Aktif riven ilanı yok.</div>
+        !error && <div className={WFM_EMPTY}>No active riven listings.</div>
       ) : (
         <div className={WFM_ORDERS}>
           {rivenOrders.map(({ order: o, name }) => (
             <div key={o.id} className={`${WFM_ORDER_ROW} flex-wrap${o.visible ? "" : " opacity-50"}`}>
               <button
                 className={WFM_VIS_BTN}
-                title={o.visible ? "Görünür — gizlemek için tıkla" : "Gizli — göstermek için tıkla"}
+                title={o.visible ? "Visible — click to hide" : "Hidden — click to show"}
                 onClick={() => onToggleOrderVisible(o)}>
                 {o.visible ? "👁" : "🚫"}
               </button>
-              <span className={WFM_TYPES[o.type]}>{o.type === "sell" ? "Satış" : "Alış"}</span>
+              <span className={WFM_TYPES[o.type]}>{o.type === "sell" ? "Sell" : "Buy"}</span>
               <span className={WFM_ORDER_NAME}>{name}</span>
               <span className={WFM_ORDER_PRICE}>{fmt(o.platinum)}p</span>
               <span className={WFM_ORDER_QTY}>×{o.quantity}</span>
-              <button className={WFM_SM_OFF} onClick={() => onEditOrder({ order: o, name })}>Düzenle</button>
-              <button className={WFM_SM_DEL} onClick={() => onDeleteOrder(o.id)} title="Sil" aria-label="Sil">✕</button>
+              <button className={WFM_SM_OFF} onClick={() => onEditOrder({ order: o, name })}>Edit</button>
+              <button className={WFM_SM_DEL} onClick={() => onDeleteOrder(o.id)} title="Delete" aria-label="Delete">✕</button>
               {renderAudit(o)}
             </div>
           ))}
@@ -514,12 +515,12 @@ function RivensSection({ visible, rivenOrders, renderAudit, onEditOrder, onDelet
               <div key={a.id} className={`${WFM_ORDER_ROW}${a.visible ? "" : " opacity-50"}`}>
                 <button
                   className={WFM_VIS_BTN}
-                  title={a.visible ? "Görünür — gizlemek için tıkla" : "Gizli — göstermek için tıkla"}
+                  title={a.visible ? "Visible — click to hide" : "Hidden — click to show"}
                   onClick={() => toggleAuctionVisible(a.id, a.visible)}>
                   {a.visible ? "👁" : "🚫"}
                 </button>
                 <span className={a.is_direct_sell ? WFM_TYPES.direct : WFM_TYPES.auction}>
-                  {a.is_direct_sell ? "Doğrudan" : "Açık artırma"}
+                  {a.is_direct_sell ? "Direct" : "Auction"}
                 </span>
                 <span className={WFM_ORDER_NAME}>
                   {weaponName}{modName && <em className={WFM_RIVEN_MOD}> {modName}</em>}
@@ -529,16 +530,16 @@ function RivensSection({ visible, rivenOrders, renderAudit, onEditOrder, onDelet
                 </span>
                 {!a.is_direct_sell && (
                   <span className={WFM_BUYOUT}>
-                    {a.buyout_price != null ? `Hemen al: ${a.buyout_price}p` : "Hemen al: —"}
+                    {a.buyout_price != null ? `Buyout:${a.buyout_price}p` : "Buyout:—"}
                   </span>
                 )}
                 {!a.is_direct_sell && (
                   <span className={WFM_ORDER_QTY}>
-                    {a.bids ?? 0} teklif
+                    {plural(a.bids ?? 0, "bid")}
                   </span>
                 )}
-                <button className={WFM_SM_OFF} onClick={() => openAuctionEdit(a)}>Düzenle</button>
-                <button className={WFM_SM_DEL} onClick={() => deleteAuction(a.id)} title="Sil" aria-label="Sil">✕</button>
+                <button className={WFM_SM_OFF} onClick={() => openAuctionEdit(a)}>Edit</button>
+                <button className={WFM_SM_DEL} onClick={() => deleteAuction(a.id)} title="Delete" aria-label="Delete">✕</button>
               </div>
             );
           })}
@@ -597,7 +598,7 @@ const ListingsPanel = memo(function ListingsPanel({ wfmItems, refreshKey, visibl
       setLoadError("");
     } catch (e) {
       loadedFor.current = null; // Tried again on the next visit.
-      setLoadError(`İlanlar alınamadı: ${errorText(e)}`);
+      setLoadError(`Could not load listings: ${errorText(e)}`);
     }
     setLoading(false);
   }), []);
@@ -613,7 +614,7 @@ const ListingsPanel = memo(function ListingsPanel({ wfmItems, refreshKey, visibl
   /** Make a change, show the listings as they are then, and say so if it failed. */
   const change = async (action: () => Promise<unknown>) => {
     setActionError("");
-    try { await action(); } catch (e) { setActionError(`İlan değiştirilemedi: ${errorText(e)}`); }
+    try { await action(); } catch (e) { setActionError(`Could not change the listing: ${errorText(e)}`); }
     loadOrders();
   };
 
@@ -640,7 +641,7 @@ const ListingsPanel = memo(function ListingsPanel({ wfmItems, refreshKey, visibl
       await invokeWfm("wfm_update_order", { orderId: id, platinum: editing.pt, quantity: editing.qty, visible: editing.visible } satisfies WfmUpdateOrderArgs);
       // Another order may have been opened in the meantime.
       setEditing(open => (open?.id === id ? null : open));
-    } catch (e) { setSaveError(`Kaydedilemedi: ${errorText(e)}`); }
+    } catch (e) { setSaveError(`Could not save: ${errorText(e)}`); }
     setSaving(false);
     loadOrders();
   };
@@ -672,7 +673,7 @@ const ListingsPanel = memo(function ListingsPanel({ wfmItems, refreshKey, visibl
       setSkipped(new Set());
       // The scan read the orders anew; show the same ones.
       await loadOrders();
-    } catch (e) { setAuditError(`Tarama başarısız: ${e instanceof Error ? e.message : e}`); }
+    } catch (e) { setAuditError(`Scan failed: ${e instanceof Error ? e.message : e}`); }
     setAuditBusy(null);
   };
 
@@ -700,7 +701,7 @@ const ListingsPanel = memo(function ListingsPanel({ wfmItems, refreshKey, visibl
       }
     }
     setAudits(prev => new Map([...(prev ?? []), ...done]));
-    if (failed > 0) setAuditError(`${failed} ilan güncellenemedi: ${reason}`);
+    if (failed > 0) setAuditError(`Could not update ${plural(failed, "listing")}:${reason}`);
     await loadOrders();
     setAuditBusy(null);
   };
@@ -733,21 +734,21 @@ const ListingsPanel = memo(function ListingsPanel({ wfmItems, refreshKey, visibl
   return (
     <div className={WFM_PANEL}>
       <div className={`${WFM_SECTION_LABEL} ${WFM_SECTION_ROW} flex-wrap gap-y-1`}>
-        <span>Aktif İlanlar ({nonRivenOrders.length})</span>
-        <button className={WFM_REFRESH} onClick={loadOrders} title="Yenile">↻</button>
+        <span>Active Listings ({nonRivenOrders.length})</span>
+        <button className={WFM_REFRESH} onClick={loadOrders} title="Refresh">↻</button>
         {nonRivenOrders.length > 0 && <>
-          <button className={WFM_BULK_SHOW} disabled={loading} onClick={() => setOrdersVisible([...orders.sell, ...orders.buy], true)} title="Tüm ilanları görünür yap">Tümünü Göster</button>
-          <button className={WFM_BULK_HIDE} disabled={loading} onClick={() => setOrdersVisible([...orders.sell, ...orders.buy], false)} title="Tüm ilanları gizle">Tümünü Gizle</button>
+          <button className={WFM_BULK_SHOW} disabled={loading} onClick={() => setOrdersVisible([...orders.sell, ...orders.buy], true)} title="Make all listings visible">Show All</button>
+          <button className={WFM_BULK_HIDE} disabled={loading} onClick={() => setOrdersVisible([...orders.sell, ...orders.buy], false)} title="Hide all listings">Hide All</button>
         </>}
         {rows.length > 0 && <>
           <button className={WFM_SCAN} onClick={scan} disabled={auditBusy !== null}
-            title="Görünür ilanlarını oyundaki rakiplerle karşılaştırır. Hiçbir fiyatı kendiliğinden değiştirmez.">
-            {auditBusy === "scan" ? "Taranıyor…" : "🩺 İlanlarımı Tara"}
+            title="Compares your visible listings with in-game competitors. Never changes a price by itself.">
+            {auditBusy === "scan" ? "Scanning…" : "🩺 Scan My Listings"}
           </button>
-          <select className={WFM_MODE} value={mode} disabled={auditBusy !== null} aria-label="Fiyat önerisi modu"
+          <select className={WFM_MODE} value={mode} disabled={auditBusy !== null} aria-label="Price suggestion mode"
             onChange={e => setMode(e.target.value as RepriceMode)}>
-            <option value="beatBy1">Rakibi -1p geç</option>
-            <option value="matchBest">Rakiple eşitle</option>
+            <option value="beatBy1">Beat competitor by 1p</option>
+            <option value="matchBest">Match competitor</option>
           </select>
         </>}
       </div>
@@ -755,45 +756,45 @@ const ListingsPanel = memo(function ListingsPanel({ wfmItems, refreshKey, visibl
       {audits && (
         <div className={WFM_AUDIT_STRIP}>
           <span>
-            🔴 {summary.undercut} üstüne çıkıldı · 🟡 {summary.underpriced} çok ucuz/yüksek · 🟢 {summary.best} en iyi
-            {summary.noCompetition > 0 && ` · ⚪ ${summary.noCompetition} rakipsiz`}
+            🔴 {summary.undercut} undercut/outbid · 🟡 {summary.underpriced} underpriced/overpaying · 🟢 {summary.best} best price
+            {summary.noCompetition > 0 && ` · ⚪ ${summary.noCompetition} without competition`}
           </span>
           {unaudited > 0 && (
-            <span className="text-muted" title="Tek taramada en çok 30 farklı eşya karşılaştırılır; sonradan değişen ilanlar için yeniden tara.">
-              {unaudited} ilan karşılaştırılmadı
+            <span className="text-muted" title="One scan compares at most 30 different items; scan again for listings that changed since.">
+              {plural(unaudited, "listing")} not compared
             </span>
           )}
           <button className={`${WFM_APPLY} ml-auto`} onClick={() => reprice(selectedIds)}
             disabled={auditBusy !== null || loading || selectedIds.length === 0}>
-            {auditBusy === "apply" ? "Uygulanıyor…" : `⚡ Seçili Önerileri Uygula (${selectedIds.length})`}
+            {auditBusy === "apply" ? "Applying…" : `⚡ Apply Selected Suggestions (${selectedIds.length})`}
           </button>
         </div>
       )}
       <input
         className={WFM_SEARCH}
         type="text"
-        placeholder="İlanlarda ara…"
+        placeholder="Search listings…"
         value={search}
         onChange={e => setSearch(e.target.value)}
       />
-      {loading && rows.length === 0 ? <div className={WFM_EMPTY}>Yükleniyor…</div> :
-       visibleOrders.length === 0 ? (q || !loadError) && <div className={WFM_EMPTY}>{q ? "Eşleşen ilan yok." : "Aktif ilan yok."}</div> :
+      {loading && rows.length === 0 ? <div className={WFM_EMPTY}>Loading…</div> :
+       visibleOrders.length === 0 ? (q || !loadError) && <div className={WFM_EMPTY}>{q ? "No matching listings." : "No active listings."}</div> :
        // Rows stay during a reload, so that the page does not jump, but they cannot be used.
        <div className={WFM_ORDERS} inert={loading}>
          {visibleOrders.map(({ order: o, name }) => (
            <div key={o.id} className={`${WFM_ORDER_ROW} flex-wrap${o.visible ? "" : " opacity-50"}`}>
              <button
                className={WFM_VIS_BTN}
-               title={o.visible ? "Görünür — gizlemek için tıkla" : "Gizli — göstermek için tıkla"}
+               title={o.visible ? "Visible — click to hide" : "Hidden — click to show"}
                onClick={() => toggleOrderVisible(o)}>
                {o.visible ? "👁" : "🚫"}
              </button>
-             <span className={WFM_TYPES[o.type]}>{o.type === "sell" ? "Satış" : "Alış"}</span>
+             <span className={WFM_TYPES[o.type]}>{o.type === "sell" ? "Sell" : "Buy"}</span>
              <span className={WFM_ORDER_NAME}>{name}</span>
              <span className={WFM_ORDER_PRICE}>{fmt(o.platinum)}p</span>
              <span className={WFM_ORDER_QTY}>×{o.quantity}</span>
-             <button className={WFM_SM_OFF} onClick={() => startEdit({ order: o, name })}>Düzenle</button>
-             <button className={WFM_SM_DEL} onClick={() => deleteOrder(o.id)} title="Sil" aria-label="Sil">✕</button>
+             <button className={WFM_SM_OFF} onClick={() => startEdit({ order: o, name })}>Edit</button>
+             <button className={WFM_SM_DEL} onClick={() => deleteOrder(o.id)} title="Delete" aria-label="Delete">✕</button>
              {renderAudit(o)}
            </div>
          ))}
@@ -874,12 +875,12 @@ function QuickPhraseBar({ player, picked, onUnpick }: {
   return (
     <div className={WFM_QUICK}>
       <div className={WFM_QUICK_ROW}>
-        <span className="orokin-eyebrow">Hızlı mesaj</span>
+        <span className="orokin-eyebrow">Quick message</span>
         <span className="text-11 text-muted">
-          {player ? <>→ <strong className="text-foreground">{player}</strong></> : "Oyuncu yok, düz mesaj kopyalanır"}
+          {player ? <>→ <strong className="text-foreground">{player}</strong></> : "No player, copies a plain message"}
         </span>
         {picked && (
-          <button className={WFM_LOGOUT} onClick={onUnpick} title="Seçimi kaldır, son fısıldayana dön" aria-label="Oyuncu seçimini kaldır">×</button>
+          <button className={WFM_LOGOUT} onClick={onUnpick} title="Clear the selection and go back to the last player who whispered" aria-label="Clear the player selection">×</button>
         )}
       </div>
       <div className={WFM_QUICK_ROW}>
@@ -888,26 +889,26 @@ function QuickPhraseBar({ player, picked, onUnpick }: {
           return (
             <span key={p.id} className="flex items-center">
               <button className={`${WFM_SM_INVITE} disabled:opacity-50`} disabled={!text} title={text} onClick={() => copy(p.id, text)}>
-                {copied === p.id ? "✓ Kopyalandı" : failed === p.id ? "Kopyalanamadı" : p.label}
+                {copied === p.id ? "✓ Copied" : failed === p.id ? "Could not copy" : p.label}
               </button>
               <button className={WFM_LOGOUT} onClick={() => save(phrases.filter(other => other.id !== p.id))}
-                title="Şablonu sil" aria-label={`${p.label} şablonunu sil`}>×</button>
+                title="Delete template" aria-label={`Delete the ${p.label} template`}>×</button>
             </span>
           );
         })}
         <button className={`${WFM_SM_OFF} disabled:opacity-50`} onClick={() => setAdding(open => !open)}
           disabled={!adding && phrases.length >= MAX_QUICK_PHRASES}
-          title={phrases.length >= MAX_QUICK_PHRASES ? `En fazla ${MAX_QUICK_PHRASES} şablon eklenebilir` : undefined}>
-          {adding ? "Vazgeç" : "+ Ekle"}
+          title={phrases.length >= MAX_QUICK_PHRASES ? `You can add up to ${MAX_QUICK_PHRASES} templates` : undefined}>
+          {adding ? "Cancel" : "+ Add"}
         </button>
       </div>
       {adding && (
         <form className="flex items-center gap-1.25" onSubmit={e => { e.preventDefault(); add(); }}>
-          <input className={`${WFM_INPUT} max-w-28`} autoFocus maxLength={24} placeholder="Ad" aria-label="Şablon adı"
+          <input className={`${WFM_INPUT} max-w-28`} autoFocus maxLength={24} placeholder="Name" aria-label="Template name"
             value={label} onChange={e => setLabel(e.target.value)} />
-          <input className={WFM_INPUT} maxLength={200} placeholder="/w {player} Hi! …" aria-label="Şablon metni"
-            title="{player} yerine oyuncunun adı yazılır" value={template} onChange={e => setTemplate(e.target.value)} />
-          <button type="submit" className={WFM_APPLY} disabled={!canAdd}>Kaydet</button>
+          <input className={WFM_INPUT} maxLength={200} placeholder="/w {player} Hi! …" aria-label="Template text"
+            title="{player} is replaced with the player's name" value={template} onChange={e => setTemplate(e.target.value)} />
+          <button type="submit" className={WFM_APPLY} disabled={!canAdd}>Save</button>
         </form>
       )}
     </div>
@@ -975,45 +976,45 @@ const MessagesPanel = memo(function MessagesPanel({ visible }: { visible: boolea
     <div className={WFM_PANEL}>
       {whispers.length === 0 ? (
         <div className={WFM_EMPTY}>
-          <div>Henüz takas mesajı yok.</div>
+          <div>No trade messages yet.</div>
           <div className="mt-1 text-11 text-muted">
-            Biri sana warframe.market takas teklifi fısıldadığında burada görünür.
+            When someone whispers you a warframe.market trade offer, it appears here.
           </div>
         </div>
       ) : (
         <>
-          <button className={WFM_CLEAR} onClick={() => setWhispers([])}>Tümünü temizle</button>
+          <button className={WFM_CLEAR} onClick={() => setWhispers([])}>Clear all</button>
           {whispers.map(w => (
             <div key={w.id} className={WFM_WHISPER}>
               <div className={WFM_W_HEADER}>
                 <button className={`${WFM_W_FROM} cursor-pointer border-0 bg-transparent p-0 hover:text-orokin-bright`}
-                  onClick={() => setPickedPlayer(w.from)} title="Hızlı mesajları bu oyuncuya hazırla">{w.from}</button>
+                  onClick={() => setPickedPlayer(w.from)} title="Address quick messages to this player">{w.from}</button>
                 <span className="flex items-center gap-1.5">
-                  <span className={WFM_W_DIR}>{w.incoming ? "↙ gelen" : "↗ giden"}</span>
+                  <span className={WFM_W_DIR}>{w.incoming ? "↙ incoming" : "↗ outgoing"}</span>
                   <span className={WFM_W_TIME}>{w.timestamp}</span>
                 </span>
               </div>
               {w.item && (
                 <div className={WFM_W_SUMMARY}>
-                  {w.direction === "sell" ? "Satış" : "Alış"}: <span className={WFM_W_ITEM}>{w.item}</span>
+                  {w.direction === "sell" ? "Sell" : "Buy"}: <span className={WFM_W_ITEM}>{w.item}</span>
                   {w.price && <span className={WFM_W_PRICE}> · {fmt(w.price)}p</span>}
                 </div>
               )}
                 <div className={WFM_W_ACTIONS}>
                   <button className={WFM_SM_INVITE} onClick={() => copyInvite(w)}>
-                    {copied === String(w.id) ? "✓ Kopyalandı!" : failed === String(w.id) ? "Kopyalanamadı" : "📋 Daveti kopyala"}
+                    {copied === String(w.id) ? "✓ Copied!" : failed === String(w.id) ? "Could not copy" : "📋 Copy invite"}
                   </button>
                   {w.direction === "sell" ? (
                     <button className={WFM_SM_SAVE} onClick={() => copySold(w)}>
-                      ✓ Satıldı
+                      ✓ Sold
                     </button>
                   ) : (
                     <button className={WFM_SM_SAVE} onClick={() => copyBought(w)}>
-                      ✓ Alındı
+                      ✓ Bought
                     </button>
                   )}
                   <button className={WFM_SM_OFF} onClick={() => setWhispers(prev => prev.filter(other => other.id !== w.id))}>
-                    Yoksay
+                    Dismiss
                   </button>
                 </div>
             </div>
@@ -1150,7 +1151,7 @@ function WfmTrading({ wfmItems, onUnreadChange, onLoginChange, refreshKey, autoS
   };
 
   if (checking) {
-    return <div className={WFM_LOGIN_WRAP}><div className="mt-10">warframe.market'e bağlanılıyor…</div></div>;
+    return <div className={WFM_LOGIN_WRAP}><div className="mt-10">Connecting to warframe.market…</div></div>;
   }
 
   if (!username) {
@@ -1162,9 +1163,9 @@ function WfmTrading({ wfmItems, onUnreadChange, onLoginChange, refreshKey, autoS
     <div className={WFM_TRADING}>
       <div className={WFM_HEADER}>
         <div className={WFM_TABS}>
-          <button className={tab === "listings" ? WFM_TAB_ON : WFM_TAB} onClick={() => setTab("listings")}>İlanlar</button>
+          <button className={tab === "listings" ? WFM_TAB_ON : WFM_TAB} onClick={() => setTab("listings")}>Listings</button>
           <button className={tab === "messages" ? WFM_TAB_ON : WFM_TAB} onClick={() => setTab("messages")}>
-            Mesajlar {unread > 0 && <span className={WFM_BADGE}>{unread}</span>}
+            Messages {unread > 0 && <span className={WFM_BADGE}>{unread}</span>}
           </button>
         </div>
         <div className={WFM_SESSION}>
@@ -1174,12 +1175,12 @@ function WfmTrading({ wfmItems, onUnreadChange, onLoginChange, refreshKey, autoS
               disabled={statusBusy}
               aria-expanded={statusOpen}
               title={wfmStatus === "offline"
-                ? "WFM seni çevrimdışı yaptı. Otomatik yeniden bağlanılıyor; durumu elle seçmek için tıkla."
-                : `Durum: ${WFM_STATUS_META[wfmStatus].label}. Değiştirmek için tıkla.`}
+                ? "WFM set you offline. Reconnecting automatically; click to choose a status yourself."
+                : `Status: ${WFM_STATUS_META[wfmStatus].label}. Click to change.`}
               onClick={() => setStatusOpen(o => !o)}
             >
               <span className={`${WFM_STATUS_DOT} ${wfmStatus === "offline" ? "bg-muted/40" : WFM_STATUS_META[wfmStatus].dot}`} />
-              {wfmStatus === "offline" ? "Çevrimdışı" :WFM_STATUS_META[wfmStatus].label}
+              {wfmStatus === "offline" ? "Offline" : WFM_STATUS_META[wfmStatus].label}
               <span className="text-muted">▾</span>
             </button>
             {statusOpen && (
@@ -1206,7 +1207,7 @@ function WfmTrading({ wfmItems, onUnreadChange, onLoginChange, refreshKey, autoS
             )}
           </div>
           <span className={WFM_USERNAME}>{username}</span>
-          <button className={WFM_LOGOUT} onClick={logout} title="Çıkış yap">⏻</button>
+          <button className={WFM_LOGOUT} onClick={logout} title="Sign out">⏻</button>
         </div>
       </div>
 

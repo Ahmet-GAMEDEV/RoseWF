@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  backupFilename, CONFIG_BACKUP_FORMAT, CONFIG_BACKUP_VERSION, exportConfigJson, MAX_BACKUP_BYTES, parseConfigImport,
+  backupFilename, CONFIG_BACKUP_FORMAT, CONFIG_BACKUP_VERSION, exportConfigJson, LEGACY_CONFIG_BACKUP_FORMAT, MAX_BACKUP_BYTES,
+  parseConfigImport,
 } from "./configBackup.ts";
 import type { SellerConfig } from "./types.ts";
 
@@ -48,7 +49,7 @@ const full = () => ({
   cycleMinutes: 25,
   locked: ["flow", "serration"],
   risingMarginPct: 0,
-  thankYouMessage: "Teşekkürler {player}! 🎉",
+  thankYouMessage: "Thanks {player}! 🎉",
   autoCopyThankYou: true,
   ducatThresholds: { low: 12, mid: 20, high: 35 },
   minimizeToTray: true,
@@ -63,7 +64,7 @@ const full = () => ({
     minWeeklySales: 70, maxItemPrice: 900, targets: ["ash_prime_set"],
   },
   quietHours: { enabled: true, startHour: 23, endHour: 7, muteSounds: false, goInvisible: false },
-  blockedBuyers: ["Spammer", "Çakal"],
+  blockedBuyers: ["Spammer", "Jackal"],
   autoBlockLowballStrikes: 4,
   tradeReserve: { enabled: true, reserveTrades: 5, minPrice: 120 },
   dailyPlatGoal: 1500,
@@ -88,7 +89,7 @@ const wrap = (config: unknown, over: object = {}) =>
 test("every setting survives a round trip", () => {
   const json = exportConfigJson(full(), new Date("2026-03-04T05:06:07Z"));
   assert.deepEqual(JSON.parse(json), {
-    format: "frameforge-trader-config", version: 1, exportedAt: "2026-03-04T05:06:07.000Z", config: full(),
+    format: "rosewf-config", version: 1, exportedAt: "2026-03-04T05:06:07.000Z", config: full(),
   });
   const { config, warnings } = parsed(json);
   assert.deepEqual(config, full());
@@ -115,7 +116,7 @@ test("secrets are never imported, from the file or from the fallback", () => {
   const { config, warnings } = parsed(wrap(source), fallback);
   assert.deepEqual(config, full());
   // Told how many, but not which.
-  assert.deepEqual(warnings, ["3 bilinmeyen alan yok sayıldı."]);
+  assert.deepEqual(warnings, ["Ignored 3 unknown fields."]);
 });
 
 test("prototype keys are ignored", () => {
@@ -128,28 +129,36 @@ test("prototype keys are ignored", () => {
 });
 
 test("empty, oversized and broken files are refused", () => {
-  rejected("", /boş/);
-  rejected(" \n", /boş/);
+  rejected("", /empty/);
+  rejected(" \n", /empty/);
   rejected("{ minPrice: 5", /JSON/);
   const valid = '{"minPrice":9}';
   assert.equal(parsed(valid.padEnd(MAX_BACKUP_BYTES)).config.minPrice, 9);
-  rejected(valid.padEnd(MAX_BACKUP_BYTES + 1), /^Dosya çok büyük \(en fazla 256 KB\)\.$/);
+  rejected(valid.padEnd(MAX_BACKUP_BYTES + 1), /^The file is too large \(256 KB at most\)\.$/);
 });
 
 test("anything but an object is refused", () => {
-  for (const text of ["[]", '[{"minPrice":5}]', "null", "5", '"minPrice"', "true"]) rejected(text, /ayar nesnesi/);
-  for (const config of [undefined, null, [], "x"]) rejected(wrap(config), /ayarlar bulunamadı/);
+  for (const text of ["[]", '[{"minPrice":5}]', "null", "5", '"minPrice"', "true"]) rejected(text, /settings object/);
+  for (const config of [undefined, null, [], "x"]) rejected(wrap(config), /No settings found/);
+});
+
+test("a backup from before the rename is still read", () => {
+  assert.equal(LEGACY_CONFIG_BACKUP_FORMAT, "frameforge-trader-config");
+  const { config, warnings } = parsed(wrap(full(), { format: LEGACY_CONFIG_BACKUP_FORMAT }));
+  assert.deepEqual(config, full());
+  assert.deepEqual(warnings, []);
+  rejected(wrap(full(), { format: LEGACY_CONFIG_BACKUP_FORMAT, version: CONFIG_BACKUP_VERSION + 1 }), /not supported/);
 });
 
 test("a foreign format or an unsupported version is refused", () => {
-  rejected(wrap(full(), { format: "other-app" }), /ayar yedeği değil/);
-  rejected(wrap(full(), { format: null }), /ayar yedeği değil/);
-  rejected(wrap(full(), { version: CONFIG_BACKUP_VERSION + 1 }), /desteklenmiyor/);
-  for (const version of [undefined, null, "1", 0, 0.5]) rejected(wrap(full(), { version }), /sürümü geçersiz/);
+  rejected(wrap(full(), { format: "other-app" }), /not a RoseWF settings backup/);
+  rejected(wrap(full(), { format: null }), /not a RoseWF settings backup/);
+  rejected(wrap(full(), { version: CONFIG_BACKUP_VERSION + 1 }), /not supported/);
+  for (const version of [undefined, null, "1", 0, 0.5]) rejected(wrap(full(), { version }), /invalid version/);
 });
 
 test("a file without a single usable setting is refused", () => {
-  const none = /^Geçerli bir ayar alanı bulunamadı\.$/;
+  const none = /^No valid settings found\.$/;
   for (const config of [{}, { foo: 1 }, { minPrice: "5" }, { autoBuy: {} }]) {
     rejected(JSON.stringify(config), none);
     rejected(wrap(config), none);
@@ -234,7 +243,7 @@ test("a byte order mark is accepted", () => {
 });
 
 test("the file is named after the local day", () => {
-  assert.equal(backupFilename(new Date(2026, 0, 5, 0, 1)), "frameforge-trader-ayarlar-2026-01-05.json");
-  assert.equal(backupFilename(new Date(2026, 11, 31, 23, 59)), "frameforge-trader-ayarlar-2026-12-31.json");
-  assert.match(backupFilename(), /^frameforge-trader-ayarlar-\d{4}-\d{2}-\d{2}\.json$/);
+  assert.equal(backupFilename(new Date(2026, 0, 5, 0, 1)), "rosewf-settings-2026-01-05.json");
+  assert.equal(backupFilename(new Date(2026, 11, 31, 23, 59)), "rosewf-settings-2026-12-31.json");
+  assert.match(backupFilename(), /^rosewf-settings-\d{4}-\d{2}-\d{2}\.json$/);
 });

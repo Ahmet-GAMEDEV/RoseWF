@@ -2,7 +2,7 @@ import { memo, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Empty, Kpi, Panel } from "./cards";
 import { opportunities } from "./insights";
-import { buyerWhisper, detail, ItemName, lineValue, TrendBadge, type InspectedItem } from "./lines";
+import { buyerWhisper, detail, ItemName, lineValue, plural, TrendBadge, type InspectedItem } from "./lines";
 import { BTN, CopyButton } from "./tableTools";
 import type { SellerState, SellLine } from "./types";
 import WatchlistPanel from "./WatchlistPanel";
@@ -33,15 +33,15 @@ function NoPlan({ state, onChanged }: { state: Status; onChanged: () => void }) 
     <div className="flex flex-1 shrink-0 items-center justify-center p-3">
       <div className="orokin-card max-w-110 p-6 text-center">
         <div className="text-22 text-orokin" aria-hidden="true">◈</div>
-        <h2 className="mt-1 text-16 font-bold">Henüz fırsat listesi yok</h2>
+        <h2 className="mt-1 text-16 font-bold">No opportunities yet</h2>
         <p className="mt-2 text-12 text-muted">
           {stopped
-            ? "Alıcılar ve fiyat trendleri satış planından çıkar. Deneme modu planı hazırlar, hiçbir ilan açmaz."
+            ? "Buyers and price trends come from the sales plan. Trial mode prepares the plan without posting any orders."
             : state.busy
-              ? "Envanterine ve piyasaya bakıyor, bir dakika kadar sürebilir…"
-              : "Plan hazır olunca fırsatlar burada görünür."}
+              ? "Reading your inventory from FrameForge's local cache and checking the market. This can take up to a minute…"
+              : "Opportunities appear here once the plan is ready."}
         </p>
-        {stopped && <button className={`${BTN} mt-3 !border-orokin/60 !px-4 !py-1.5 text-orokin-bright`} onClick={start}>Deneme moduna geç</button>}
+        {stopped && <button className={`${BTN} mt-3 !border-orokin/60 !px-4 !py-1.5 text-orokin-bright`} onClick={start}>Switch to Trial mode</button>}
         {shown && <p className="mt-3 text-12 text-danger" role="alert">{shown}</p>}
       </div>
     </div>
@@ -66,21 +66,21 @@ function OpportunitiesView({ plan, managed, mode, busy, error, onChanged, onInsp
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
       {plan && (
         <div className="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
-          <Kpi label="Anında nakit" value={`${cash}p`} tone="text-price-platinum"
-            note={`${buyers.length} alıcı teklifi`} title="Her alıcıya birer adet satarsan alacağın toplam" />
-          <Kpi label="Yükselişteki eşya" value={rising.length} tone="text-success" note="Fiyatı artanlar" />
-          <Kpi label="En yüksek potansiyel" value={best ? `${lineValue(best)}p` : "–"} tone="text-orokin-bright"
-            note={best ? `${best.name} ×${best.quantity}` : "Planda eşya yok"} title={best?.name} />
-          <Kpi label="Düşüş uyarısı" value={falling.length} tone={falling.length ? "text-danger" : "text-foreground"}
-            note="Fiyatı gerileyenler" />
+          <Kpi label="Instant cash" value={`${cash}p`} tone="text-price-platinum"
+            note={plural(buyers.length, "buyer offer")} title="Total you would get by selling one copy to each buyer" />
+          <Kpi label="Rising items" value={rising.length} tone="text-success" note="Prices going up" />
+          <Kpi label="Highest potential" value={best ? `${lineValue(best)}p` : "–"} tone="text-orokin-bright"
+            note={best ? `${best.name} ×${best.quantity}` : "No items in the plan"} title={best?.name} />
+          <Kpi label="Falling items" value={falling.length} tone={falling.length ? "text-danger" : "text-foreground"}
+            note="Prices going down" />
         </div>
       )}
 
       <WatchlistPanel wfmItems={wfmItems} onSearchOpenChange={onItemSearch} onInspect={onInspect} />
 
       {!plan ? <NoPlan state={{ mode, busy, error }} onChanged={onChanged} /> : <>
-      <Panel title="Anında Alıcılar" hint="Oyunda şu an alım emri veren oyuncular, en yüksek teklif önce" className="shrink-0">
-        {buyers.length === 0 && <Empty>Şu an bekleyen alıcı yok.</Empty>}
+      <Panel title="Instant Buyers" hint="Players in game with an open buy order (WTB), highest offer first" className="shrink-0">
+        {buyers.length === 0 && <Empty>No buyers waiting right now.</Empty>}
         <ul>
           {buyers.map(l => {
             const posted = listed.get(l.key);
@@ -89,22 +89,22 @@ function OpportunitiesView({ plan, managed, mode, busy, error, onChanged, onInsp
             return (
               <li key={l.key} className={ROW}>
                 <Name line={l} onInspect={onInspect} />
-                <span className="text-12 text-muted tabular-nums">{posted == null ? "Plan fiyatın" : "İlanın"} {asked}p</span>
+                <span className="text-12 text-muted tabular-nums">{posted == null ? "Planned price" : "Your listing"} {asked}p</span>
                 <span className="min-w-40 text-12 tabular-nums">
                   <strong className="text-price-platinum">{l.buyer.price}p</strong> <span className="text-muted">{l.buyer.user}</span>
                 </span>
-                <span className={`orokin-badge tabular-nums ${gap < 0 ? "text-warning" : "text-success"}`} title="Alıcı teklifi ile fiyatının farkı">
+                <span className={`orokin-badge tabular-nums ${gap < 0 ? "text-warning" : "text-success"}`} title="Difference between the buyer's offer and your price">
                   {gap > 0 ? "+" : ""}{gap}p
                 </span>
-                <CopyButton label="Fısıltı kopyala" text={buyerWhisper(l, l.buyer)} />
+                <CopyButton label="Copy whisper" text={buyerWhisper(l, l.buyer)} />
               </li>
             );
           })}
         </ul>
       </Panel>
 
-      <Panel title="Set Tamamlama Fırsatları" hint="Tek parça türü eksik; fiyatlar son satışlara göre tahmindir" className="shrink-0">
-        {!plan.nearSets?.length && <Empty>Şu an tamamlamaya değer set yok.</Empty>}
+      <Panel title="Set Completion Opportunities" hint="Only one kind of part missing; prices are estimates from recent sales" className="shrink-0">
+        {!plan.nearSets?.length && <Empty>No sets worth completing right now.</Empty>}
         <ul>
           {plan.nearSets?.map(n => (
             <li key={n.setSlug} className={ROW}>
@@ -113,28 +113,28 @@ function OpportunitiesView({ plan, managed, mode, busy, error, onChanged, onInsp
                   <ItemName item={{ slug: n.setSlug, name: n.setName }} onInspect={onInspect} className="max-w-full truncate align-bottom" />
                 </div>
                 <div className="text-11 text-muted">
-                  {n.ownedParts}/{n.totalParts} parça · elindekiler tek tek ~{n.ownedValue}p ·{" "}
-                  {n.built ? "zaten yaptın, satmak için tamamla" : "henüz yapmadın"}
+                  {n.ownedParts}/{n.totalParts} parts · yours sell separately for ~{n.ownedValue}p ·{" "}
+                  {n.built ? "already built, complete it to sell" : "not built yet"}
                 </div>
               </div>
               <span className="min-w-40 text-12 text-muted tabular-nums">
-                Eksik: <span className="text-foreground">{n.missingName}{n.missingQty > 1 && ` ×${n.missingQty}`}</span> ~{n.missingCost}p
+                Missing: <span className="text-foreground">{n.missingName}{n.missingQty > 1 && ` ×${n.missingQty}`}</span> ~{n.missingCost}p
               </span>
               <span className="text-12 text-muted tabular-nums">Set <strong className="text-price-platinum">{n.setValue}p</strong></span>
-              <span className="orokin-badge text-success tabular-nums" title="Set değeri − elindeki parçalar − eksik parçanın maliyeti">
-                +{n.netProfit}p kâr
+              <span className="orokin-badge text-success tabular-nums" title="Set value − parts you own − cost of the missing part">
+                +{n.netProfit}p profit
               </span>
               <button type="button" className={BTN} disabled={!onInspect}
                 onClick={() => onInspect?.({ slug: n.missingSlug, name: n.missingName })}>
-                Eksik parçayı incele
+                View missing part
               </button>
             </li>
           ))}
         </ul>
       </Panel>
 
-      <Panel title="Yükseliş Trendindeki Eşyalar (Yüksek Marj)" hint="Son 7 gün, 15–90 gün öncesine göre" className="shrink-0">
-        {rising.length === 0 && <Empty>Fiyatı yükselen eşya yok.</Empty>}
+      <Panel title="Items Trending Up (High Margin)" hint="Last 7 days compared with 15–90 days ago" className="shrink-0">
+        {rising.length === 0 && <Empty>No items with a rising price.</Empty>}
         <ul>
           {rising.map(l => {
             const gap = l.price - l.value;
@@ -143,10 +143,10 @@ function OpportunitiesView({ plan, managed, mode, busy, error, onChanged, onInsp
                 <Name line={l} onInspect={onInspect} />
                 <TrendBadge line={l} />
                 <span className="text-12 text-muted tabular-nums">
-                  Gerçek satış {l.value.toFixed(1)}p → hedef <strong className="text-price-platinum">{l.price}p</strong>
+                  Actual sales {l.value.toFixed(1)}p → target <strong className="text-price-platinum">{l.price}p</strong>
                   {" "}<span className={gap < 0 ? "text-warning" : "text-success"}>({gap >= 0 ? "+" : ""}{gap.toFixed(1)}p)</span>
                 </span>
-                <span className="text-12 text-muted tabular-nums">Haftalık {Math.round(l.weekly)}</span>
+                <span className="text-12 text-muted tabular-nums">{Math.round(l.weekly)} sold/week</span>
                 {l.marginNote && <span className="w-full text-11 text-success">{l.marginNote}</span>}
               </li>
             );
@@ -155,8 +155,8 @@ function OpportunitiesView({ plan, managed, mode, busy, error, onChanged, onInsp
       </Panel>
 
       <div className="grid shrink-0 gap-3 md:grid-cols-2">
-        <Panel title="En Değerli Kalemler" hint="Fiyat × adet">
-          {valuable.length === 0 && <Empty>Planda eşya yok.</Empty>}
+        <Panel title="Most Valuable Items" hint="Price × quantity">
+          {valuable.length === 0 && <Empty>No items in the plan.</Empty>}
           <ol>
             {valuable.map(l => (
               <li key={l.key} className={ROW}>
@@ -166,8 +166,8 @@ function OpportunitiesView({ plan, managed, mode, busy, error, onChanged, onInsp
             ))}
           </ol>
         </Panel>
-        <Panel title="Düşüş Uyarısı" hint="Bekletmeden satmayı düşün">
-          {falling.length === 0 && <Empty>Fiyatı düşen eşya yok.</Empty>}
+        <Panel title="Falling Prices" hint="Consider selling without delay">
+          {falling.length === 0 && <Empty>No items with a falling price.</Empty>}
           <ul>
             {falling.map(l => (
               <li key={l.key} className={ROW}>

@@ -39,16 +39,16 @@ export default class ErrorBoundary extends Component<Props, State> {
     const card = (
       <section role="alert" className="orokin-card flex w-full max-w-md flex-col gap-2 p-4 shadow-xl">
         {name && <div className="orokin-eyebrow">{name}</div>}
-        <h2 className="text-15 font-bold text-orokin-bright">Bir görünüm beklenmedik şekilde durdu</h2>
-        <p className="text-12 text-muted">Uygulamanın geri kalanı çalışmaya devam ediyor.</p>
+        <h2 className="text-15 font-bold text-orokin-bright">A view stopped unexpectedly</h2>
+        <p className="text-12 text-muted">The rest of the app is still running.</p>
         <code className="line-clamp-4 rounded-6 border border-danger/40 bg-danger/10 px-2 py-1.5 text-11 break-words text-danger">
           {failure.message}
         </code>
         <div className="flex gap-2">
           <button type="button" className={`${BUTTON} border-orokin/70 bg-orokin/12 text-orokin-bright hover:bg-orokin/20`}
-            onClick={this.reset}>Tekrar Dene</button>
+            onClick={this.reset}>Try Again</button>
           {onClose && (
-            <button type="button" className={`${BUTTON} border-border text-muted hover:text-foreground`} onClick={onClose}>Kapat</button>
+            <button type="button" className={`${BUTTON} border-border text-muted hover:text-foreground`} onClick={onClose}>Close</button>
           )}
         </div>
       </section>

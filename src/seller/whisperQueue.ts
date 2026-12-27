@@ -1,5 +1,5 @@
 // Pure helpers for the whisper queue: no JSX, so `node --test` can load them.
-import { inviteWhisper } from "./format.ts";
+import { inviteWhisper, plural } from "./format.ts";
 import type { Offer, OfferStage } from "./types";
 
 export type OfferUrgency = "fresh" | "warn" | "stale";
@@ -8,11 +8,11 @@ const WARN_SEC = 90;
 const STALE_SEC = 240;
 
 export const OFFER_STAGE_LABEL: Record<OfferStage, string> = {
-  new: "Yeni",
-  invited: "Davet edildi",
-  busy: "2 dk istendi",
-  countered: "Karşı teklif",
-  done: "Bitti",
+  new: "New",
+  invited: "Invited",
+  busy: "Asked for 2 min",
+  countered: "Countered",
+  done: "Done",
 };
 
 /** All offers of one buyer, so a single invite can settle them together. */
@@ -67,9 +67,9 @@ export function offerAgeSec(offer: Offer, nowMs: number): number {
 
 export function formatOfferAge(ageSec: number): string {
   const sec = Math.floor(ageSec);
-  if (sec < 60) return `${sec} sn`;
+  if (sec < 60) return `${sec}s`;
   const min = Math.floor(sec / 60);
-  return min < 60 ? `${min} dk` : `${Math.floor(min / 60)} sa ${min % 60} dk`;
+  return min < 60 ? `${min}m` : `${Math.floor(min / 60)}h ${min % 60}m`;
 }
 
 function ageUrgency(ageSec: number): OfferUrgency {
@@ -98,7 +98,7 @@ function buyerGroup(offers: Offer[], nowMs: number): BuyerGroup {
     urgency: ageUrgency(maxAgeSec),
     allDone: pending.length === 0,
     bundleInvite: inviteWhisper(player),
-    bundleSummary: `${bundle.length} eşya · ${sumPlat(bundle)}p`,
+    bundleSummary: `${plural(bundle.length, "item")} · ${sumPlat(bundle)}p`,
   };
 }
 

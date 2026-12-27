@@ -29,7 +29,7 @@ const plain = (key: NumberKey, label: string, hint: string, min: number, max: nu
   ({ key, label, hint, min, max, get: c => c[key], set: (c, value) => ({ ...c, [key]: value }) });
 
 const ducat = (band: keyof SellerConfig["ducatThresholds"], range: string, hint: string): NumberField => ({
-  key: `ducat-${band}`, label: `Dukat eşiği: ${range} (p)`, hint, min: 1, max: 500,
+  key: `ducat-${band}`, label: `Ducat threshold: ${range} (p)`, hint, min: 1, max: 500,
   get: c => c.ducatThresholds[band],
   set: (c, value) => ({ ...c, ducatThresholds: { ...c.ducatThresholds, [band]: value } }),
 });
@@ -40,12 +40,12 @@ const buy = (key: Exclude<keyof BuyConfig, "enabled" | "targets">, label: string
   set: (c, value) => ({ ...c, autoBuy: { ...c.autoBuy, [key]: value } }),
 });
 const BUY_NUMBERS: NumberField[] = [
-  buy("maxBudget", "Toplam bütçe (p)", "Botun açık alım emirlerinin toplamı bunu aşmaz.", 10, 100000),
-  buy("maxOrders", "En çok alım emri (WTB)", "Aynı anda açık tutulan alım emri sayısı.", 1, 10),
-  buy("minProfit", "En az net kâr (p)", "Beklenen satış fiyatı tekliften en az bu kadar yüksek olmalı.", 5, 500),
-  buy("minMarginPct", "En az marj (%)", "Net kârın teklife oranı.", 10, 80),
-  buy("minWeeklySales", "En az haftalık satış", "Aldığını hızlı satabilmen için.", 5, 500),
-  buy("maxItemPrice", "En yüksek eşya fiyatı (p)", "Tek eşyaya bundan fazla teklif verilmez.", 10, 5000),
+  buy("maxBudget", "Total budget (p)", "The bot's open buy orders never add up to more than this.", 10, 100000),
+  buy("maxOrders", "Max buy orders (WTB)", "How many buy orders are kept open at once.", 1, 10),
+  buy("minProfit", "Min net profit (p)", "The expected sale price must beat the bid by at least this much.", 5, 500),
+  buy("minMarginPct", "Min margin (%)", "Net profit relative to the bid.", 10, 80),
+  buy("minWeeklySales", "Min weekly sales", "So that you can resell quickly what you buy.", 5, 500),
+  buy("maxItemPrice", "Max item price (p)", "Never bids more than this on a single item.", 10, 5000),
 ];
 
 const reserveOf = (c: SellerConfig): TradeReserve => c.tradeReserve ?? DEFAULT_TRADE_RESERVE;
@@ -65,54 +65,54 @@ const quiet = (key: "startHour" | "endHour", label: string, hint: string): Numbe
 
 const NUMBERS: NumberField[] = [
   ...BUY_NUMBERS,
-  plain("maxListings", "En çok açık ilan", "Kalanlar sırada bekler, yer açıldıkça ilana girer.", 1, 100),
-  plain("minPrice", "En düşük fiyat (p)", "Bundan ucuz mod, arcane ve relicler satılmaz.", 1, 1000),
-  plain("minWeeklySales", "En az haftalık satış", "Daha az satılan eşyalar uzun süre bekler, o yüzden atlanır.", 0, 10000),
-  plain("dailyTrades", "Günlük takas hakkı", "Ustalık rütben kadar. Dolunca görünmez olur. 0: sınır yok.", 0, 100),
-  plain("cycleMinutes", "Karar aralığı (dakika)", "Fiyatlar ve envanter bu sıklıkta yeniden bakılır.", 5, 240),
-  plain("risingMarginPct", "Yükseliş kâr marjı (%)", "Fiyatı yükselen, çok satan eşyalar ilk 48 saat daha pahalıya konur. 0: kapalı.", 0, 50),
-  ducat("low", "15–25d", "Bu dukat değerindeki prime parçalar en az bu fiyata satılır, altı dukata ayrılır."),
-  ducat("mid", "45–65d", "Aynı kural, orta değerli parçalar için."),
-  ducat("high", "100d", "Aynı kural, en değerli parçalar için."),
-  reserve("reserveTrades", "Son kaç takasta devreye girsin", "Bugün bu kadar veya daha az takas hakkın kalınca koruma başlar.", 1, 20),
-  reserve("minPrice", "Koruma taban fiyatı (p)", "Koruma sürerken bundan ucuz ilanlar (prime parçalar dahil) kapatılır.", 10, 5000),
+  plain("maxListings", "Max open orders", "The rest wait in the queue and are listed as slots free up.", 1, 100),
+  plain("minPrice", "Min price (p)", "Mods, Arcanes and Relics cheaper than this are not sold.", 1, 1000),
+  plain("minWeeklySales", "Min weekly sales", "Items that sell less often sit for a long time, so they are skipped.", 0, 10000),
+  plain("dailyTrades", "Daily trade limit", "Equal to your Mastery Rank. Goes invisible once used up. 0: no limit.", 0, 100),
+  plain("cycleMinutes", "Decision interval (minutes)", "How often prices and inventory are checked again.", 5, 240),
+  plain("risingMarginPct", "Rising price margin (%)", "Best-selling items with a rising price are listed higher for the first 48 hours. 0: off.", 0, 50),
+  ducat("low", "15–25d", "Prime parts worth this many ducats sell for at least this price; cheaper ones are set aside for ducats."),
+  ducat("mid", "45–65d", "Same rule, for mid-value parts."),
+  ducat("high", "100d", "Same rule, for the most valuable parts."),
+  reserve("reserveTrades", "Trades to reserve", "The reserve starts once you have this many trades or fewer left today.", 1, 20),
+  reserve("minPrice", "Reserve minimum price (p)", "While the reserve is active, orders cheaper than this (Prime parts included) are closed.", 10, 5000),
   {
-    key: "dailyPlatGoal", label: "Günlük platin hedefi (p)", hint: "Bugünkü net kazanç (UTC); alımlar düşülür. 0: kapalı.", min: 0, max: 50000,
+    key: "dailyPlatGoal", label: "Daily platinum goal (p)", hint: "Today's net earnings (UTC), purchases deducted. 0: off.", min: 0, max: 50000,
     get: c => c.dailyPlatGoal ?? 0,
     set: (c, value) => ({ ...c, dailyPlatGoal: value }),
   },
-  quiet("startHour", "Başlangıç saati", "0–23, bu saat dahil."),
-  quiet("endHour", "Bitiş saati", "0–23, bu saatte sona erer."),
+  quiet("startHour", "Start hour", "0–23, this hour included."),
+  quiet("endHour", "End hour", "0–23, ends at this hour."),
   // Saved when the field is left, like every number: a 1 on the way to 10 would block buyers at once.
   {
-    key: "lowballStrikes", label: "Otomatik lowball engelleme eşiği",
-    hint: "0 = yalnızca uyarı rozeti; örn. 3 = 3 düşük teklifte otomatik kara liste.", min: 0, max: 10,
+    key: "lowballStrikes", label: "Automatic lowball block threshold",
+    hint: "0 = warning badge only; e.g. 3 = blocked automatically after 3 lowball offers.", min: 0, max: 10,
     get: c => c.autoBlockLowballStrikes ?? 0,
     set: (c, value) => ({ ...c, autoBlockLowballStrikes: value }),
   },
 ];
 
 const SWITCHES: { key: SwitchKey; label: string; hint: string }[] = [
-  { key: "keepUnbuiltSets", label: "Yapmadığım prime'ların parçalarını sakla", hint: "En az yarısı toplanmış setlerden bir takım ayrılır." },
-  { key: "sellSingles", label: "Tek kopya mod ve arcane'leri de sat", hint: "Kapalıyken her birinden bir tane sende kalır." },
-  { key: "autoStatus", label: "Çevrimiçi durumumu yönet", hint: "Warframe açıkken “oyunda”, kapalıyken görünmez." },
-  { key: "resumeOnStart", label: "Program açılınca canlı satışa devam et", hint: "Yalnızca kapanırken canlıysa." },
-  { key: "autoCopyThankYou", label: "Takas bitince teşekkür mesajını otomatik panoya kopyala", hint: "Oyuna tuş basmaz; sadece panoya kopyalar, Ctrl+V + Enter ile gönderirsin." },
-  { key: "minimizeToTray", label: "Pencereyi kapatınca sistem tepsisine küçült", hint: "Kapatma tuşu programı kapatmak yerine tepsiye alır; tamamen çıkmak için tepsi ikonuna sağ tıkla." },
-  { key: "soundAlerts", label: "Yeni teklifte sesli uyarı çal", hint: "Düşük teklifte farklı bir ton çalar. Takas bitince de kısa bir ses duyarsın." },
-  { key: "flashTaskbar", label: "Yeni teklifte görev çubuğunu parlat", hint: "Pencere öndeyken veya tepsideyken parlamaz." },
-  { key: "autoCloseBuyOrders", label: "Alım Sonrası WFM Alım Emrini Otomatik Kapat", hint: "Canlı modda, aldığın eşyayla eşleşen alım emrin (elle açtıkların dahil) kapatılır veya adedi düşürülür." },
+  { key: "keepUnbuiltSets", label: "Keep parts of Primes I have not built", hint: "Sets aside one full set once at least half of it is collected." },
+  { key: "sellSingles", label: "Also sell my only copy of mods and Arcanes", hint: "When off, you keep one of each." },
+  { key: "autoStatus", label: "Manage my online status", hint: "“In Game” while Warframe is open, invisible while it is closed." },
+  { key: "resumeOnStart", label: "Resume live selling when the app starts", hint: "Only if it was live when the app was closed." },
+  { key: "autoCopyThankYou", label: "Copy a thank-you message automatically after a trade", hint: "Never sends key presses to the game; it only copies to the clipboard, and you send it with Ctrl+V + Enter." },
+  { key: "minimizeToTray", label: "Minimize to the system tray when closing the window", hint: "The close button sends the app to the tray instead of quitting; right-click the tray icon to quit." },
+  { key: "soundAlerts", label: "Play a sound for new offers", hint: "Lowball offers play a different tone. You also hear a short sound when a trade completes." },
+  { key: "flashTaskbar", label: "Flash the taskbar for new offers", hint: "Does not flash while the window is in front or in the tray." },
+  { key: "autoCloseBuyOrders", label: "Close the WFM buy order automatically after a purchase", hint: "In Live mode, the buy order matching the item you bought (including ones you posted by hand) is closed or its quantity reduced." },
 ];
 
 const MISSION_STATUS: Record<MissionStatusMode, string> = {
-  off: "Kapalı",
-  online: "Görevde Online, Dojo'da Oyunda",
-  invisible: "Görevde Görünmez, Dojo'da Oyunda",
+  off: "Off",
+  online: "Online on missions, In Game in the Dojo",
+  invisible: "Invisible on missions, In Game in the Dojo",
 };
 const OFFER_COPY: Record<OfferAutoCopy, string> = {
-  off: "Kapalı",
-  invite: "Kabulde /invite kopyala",
-  reply: "Kabulde cevabı kopyala",
+  off: "Off",
+  invite: "Copy /invite for acceptable offers",
+  reply: "Copy the reply for acceptable offers",
 };
 
 const INPUT = "rounded-6 border border-border bg-background px-2 py-1 text-foreground outline-none focus:border-orokin/60";
@@ -142,24 +142,24 @@ function MemoryPanel({ onTrimUiMemory }: { onTrimUiMemory?: () => void }) {
       onTrimUiMemory?.();
       const after = await invoke<MemoryInfo>("app_trim_memory");
       setInfo(after);
-      setResult({ text: `Temizlendi: ${formatMemoryMb(before.rssBytes)} → ${formatMemoryMb(after.rssBytes)}`, failed: false });
+      setResult({ text: `Freed: ${formatMemoryMb(before.rssBytes)} → ${formatMemoryMb(after.rssBytes)}`, failed: false });
     } catch (e) {
-      setResult({ text: `Bellek temizlenemedi: ${e}`, failed: true });
+      setResult({ text: `Could not free memory: ${e}`, failed: true });
     }
     setBusy(false);
   };
 
-  const cached = (held: boolean | undefined) => (held == null ? "—" : held ? "bellekte" : "boş");
+  const cached = (held: boolean | undefined) => (held == null ? "—" : held ? "in memory" : "empty");
   return (
     <div className="flex flex-col items-start gap-1 border-t border-border pt-3">
-      <span className="font-semibold">Bellek Yönetimi</span>
+      <span className="font-semibold">Memory</span>
       <span className="text-muted">
-        Ana süreç: <strong className="tabular-nums text-foreground">{formatMemoryMb(info?.rssBytes)}</strong>
-        {" "}· Oyun verisi: {cached(info?.holdingGameData)} · Eşya kataloğu: {cached(info?.holdingCatalog)}
+        Main process: <strong className="tabular-nums text-foreground">{formatMemoryMb(info?.rssBytes)}</strong>
+        {" "}· Game data: {cached(info?.holdingGameData)} · Item catalog: {cached(info?.holdingCatalog)}
       </span>
-      <button type="button" className={BTN} disabled={busy} onClick={trim}>🧹 Belleği Temizle</button>
+      <button type="button" className={BTN} disabled={busy} onClick={trim}>🧹 Free Memory</button>
       {result && <span className={result.failed ? "text-danger" : "text-success"} role={result.failed ? "alert" : "status"}>{result.text}</span>}
-      <span className="text-muted">Tepsiye küçülünce kendiliğinden temizlenir; satış ve bildirimler sürer. Pencereyi çizen WebView2 süreçleri bu sayıya dahil değildir.</span>
+      <span className="text-muted">Freed automatically when minimized to the tray; selling and notifications keep running. The WebView2 processes that draw the window are not included in this number.</span>
     </div>
   );
 }
@@ -178,7 +178,7 @@ function BackupPanel({ config, onSave }: { config: SellerConfig; onSave: SaveCon
       downloadText(backupFilename(), exportConfigJson(config), "application/json");
       setResult(null);
     } catch (e) {
-      failed(`Yedek indirilemedi: ${e}`);
+      failed(`Could not download the backup: ${e}`);
     }
   };
 
@@ -188,29 +188,29 @@ function BackupPanel({ config, onSave }: { config: SellerConfig; onSave: SaveCon
     e.target.value = "";
     if (!file) return;
     // Checked before reading, so a huge file never gets into memory.
-    if (file.size > MAX_BACKUP_BYTES) return failed("Dosya çok büyük (en fazla 256 KB).");
+    if (file.size > MAX_BACKUP_BYTES) return failed("The file is too large (256 KB at most).");
     setBusy(true);
     setResult(null);
     try {
       const parsed = parseConfigImport(await file.text(), config);
-      if (!parsed.ok) failed(`Geri yüklenemedi: ${parsed.error}`);
-      else if (await onSave(() => parsed.config)) setResult({ text: "Ayarlar yedekten geri yüklendi.", warnings: parsed.warnings, failed: false });
-      else failed("Ayarlar kaydedilemedi, mevcut ayarların değişmedi.");
+      if (!parsed.ok) failed(`Could not restore: ${parsed.error}`);
+      else if (await onSave(() => parsed.config)) setResult({ text: "Settings restored from the backup.", warnings: parsed.warnings, failed: false });
+      else failed("Could not save the settings; your current settings are unchanged.");
     } catch (err) {
-      failed(`Dosya okunamadı: ${err}`);
+      failed(`Could not read the file: ${err}`);
     }
     setBusy(false);
   };
 
   return (
     <>
-      <span className="text-muted">Yedekte parola, oturum veya token bulunmaz; yalnızca bu sayfadaki ayarlar, kilitli eşyalar ve engelli alıcı adları yer alır.</span>
+      <span className="text-muted">The backup contains no password, session or token; only the settings on this page, locked items and the names of blocked buyers.</span>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={BTN} onClick={save}>Ayarları JSON İndir</button>
-        <button type="button" className={BTN} disabled={busy} onClick={() => input.current?.click()}>Yedekten Geri Yükle</button>
-        <input ref={input} type="file" accept=".json,application/json" className="hidden" aria-label="Ayar yedeği dosyası" onChange={restore} />
+        <button type="button" className={BTN} onClick={save}>Download Settings as JSON</button>
+        <button type="button" className={BTN} disabled={busy} onClick={() => input.current?.click()}>Restore from Backup</button>
+        <input ref={input} type="file" accept=".json,application/json" className="hidden" aria-label="Settings backup file" onChange={restore} />
       </div>
-      <span className="text-muted">Geri yükleme mevcut ayarların üzerine yazar ve hemen uygulanır. Dosyada olmayan ayarlar aynı kalır.</span>
+      <span className="text-muted">Restoring overwrites your current settings and applies at once. Settings missing from the file stay the same.</span>
       {result && (
         <div className={result.failed ? "text-danger" : "text-success"} role={result.failed ? "alert" : "status"}>
           {result.text}
@@ -313,14 +313,14 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
   return (
     <div className="flex flex-col gap-3 p-3 text-12">
       <div className="grid items-start gap-3 md:grid-cols-2 xl:grid-cols-3">
-        <Group title="Satış Kuralları">
+        <Group title="Selling Rules">
           {["maxListings", "minWeeklySales", "dailyTrades"].map(numberRow)}
           {(["keepUnbuiltSets", "sellSingles"] as const).map(switchRow)}
         </Group>
-        <Group title="Fiyat & Dukat Stratejisi">
+        <Group title="Price & Ducat Strategy">
           <div className="flex flex-col gap-1">
-            <span className="font-semibold">Satış stratejisi</span>
-            <div className="flex flex-wrap gap-0.5 rounded-8 border border-border bg-background p-0.5" role="group" aria-label="Satış stratejisi">
+            <span className="font-semibold">Selling strategy</span>
+            <div className="flex flex-wrap gap-0.5 rounded-8 border border-border bg-background p-0.5" role="group" aria-label="Selling strategy">
               {(Object.keys(STRATEGIES) as Strategy[]).map(id => (
                 <button key={id} type="button" aria-pressed={config.strategy === id} title={STRATEGIES[id].hint}
                   onClick={() => config.strategy !== id && onSave(c => ({ ...c, strategy: id }))}
@@ -334,41 +334,41 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
           </div>
           {["minPrice", "risingMarginPct", "ducat-low", "ducat-mid", "ducat-high"].map(numberRow)}
         </Group>
-        <Group title="Otomatik Alım (Auto-Buyer · Spread Flipper)">
+        <Group title="Auto-Buyer (Spread Flipper)">
           <label className="flex cursor-pointer items-center gap-4">
-            <span className="flex-1"><span className="font-semibold">Kârlı eşyalara alım emri (WTB) aç</span><br />
-              <span className="text-muted">Canlı modda herkesin göreceği alım emirleri açar; Deneme modunda yalnızca planı gösterir. Kapatınca, canlı moddaki ilk kararda botun alım emirleri kaldırılır.</span></span>
+            <span className="flex-1"><span className="font-semibold">Post buy orders (WTB) for profitable items</span><br />
+              <span className="text-muted">In Live mode it posts buy orders everyone can see; in Trial mode it only shows the plan. When turned off, the bot's buy orders are removed at the next decision in Live mode.</span></span>
             <input type="checkbox" checked={config.autoBuy.enabled} className="size-4 shrink-0 accent-orokin"
               onChange={e => { const { checked } = e.target; onSave(c => ({ ...c, autoBuy: { ...c.autoBuy, enabled: checked } })); }} />
           </label>
           {BUY_NUMBERS.map(f => numberRow(f.key))}
           <label className="flex flex-col gap-1">
-            <span><span className="font-semibold">Hedef eşyalar (slug)</span><br />
-              <span className="text-muted">Virgülle ayır, en çok 20. Boşsa bot çok satan prime, mod ve arcane'lerden kendisi seçer.</span></span>
+            <span><span className="font-semibold">Target items (slug)</span><br />
+              <span className="text-muted">Separate with commas, 20 at most. If empty, the bot picks from best-selling Primes, mods and Arcanes.</span></span>
             <input type="text" value={targets} placeholder="primed_flow, arcane_energize" spellCheck={false}
               onChange={e => setTargets(e.target.value)}
               onBlur={commitTargets}
               onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}
               className={INPUT} />
           </label>
-          <p className="text-muted">Elle açtığın veya elle değiştirdiğin alım emirlerine bot asla dokunmaz. Oyundaki takası yine sen yaparsın.</p>
+          <p className="text-muted">The bot never touches buy orders you posted or edited by hand. You still make the in-game trades yourself.</p>
         </Group>
-        <Group title="Otomasyon & Bildirim">
+        <Group title="Automation & Notifications">
           {numberRow("cycleMinutes")}
           {switchRow("autoStatus")}
-          {selectRow("missionStatusMode", "Görevde WFM Durumu",
-            "Canlı modda, çevrimiçi durumunu yönetme açıkken geçerli. Durum 15 saniye sonra değişir.", MISSION_STATUS)}
-          {selectRow("autoCopyOffer", "Alıcı Teklifinde Otomatik Pano",
-            "Yalnızca kabul edilebilir tekliflerde. Görevdeyken “2 dk” mesajı kopyalanır. Oyuna tuş basmaz.", OFFER_COPY)}
+          {selectRow("missionStatusMode", "WFM Status on Missions",
+            "Applies in Live mode while managing your online status is on. The status changes after 15 seconds.", MISSION_STATUS)}
+          {selectRow("autoCopyOffer", "Auto-Copy on Buyer Offers",
+            "Acceptable offers only. On a mission, the “2 min” message is copied instead. Never sends key presses to the game.", OFFER_COPY)}
           {(["autoCloseBuyOrders", "resumeOnStart", "autoCopyThankYou", "minimizeToTray", "soundAlerts", "flashTaskbar"] as const).map(switchRow)}
           <div className="flex flex-col items-start gap-1">
-            <button type="button" className={BTN} onClick={test}>Test bildirimi gönder</button>
-            <span className="text-muted">Örnek bir teklif gösterir. Parlamayı görmek için bastıktan sonra 3 saniye içinde başka pencereye geç.</span>
+            <button type="button" className={BTN} onClick={test}>Send a test notification</button>
+            <span className="text-muted">Shows a sample offer. To see the taskbar flash, switch to another window within 3 seconds of pressing.</span>
             {testError && <span className="text-danger" role="alert">{testError}</span>}
           </div>
           <label className="flex flex-col gap-1">
-            <span><span className="font-semibold">Takas sonrası teşekkür kalıbı</span><br />
-              <span className="text-muted">Takas bitince /w &lt;oyuncu&gt; ile başlayan kopyalanabilir mesaj üretilir. Boş bırakırsan kapalı.</span></span>
+            <span><span className="font-semibold">Thank-you template after a trade</span><br />
+              <span className="text-muted">Creates a message starting with /w &lt;player&gt; to copy when a trade completes. Leave empty to turn it off.</span></span>
             <input type="text" maxLength={200} value={thankYou}
               onChange={e => setThankYou(e.target.value)}
               onBlur={commitThankYou}
@@ -377,7 +377,7 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
           </label>
           <MemoryPanel onTrimUiMemory={onTrimUiMemory} />
         </Group>
-        <Group title="Sessiz Saatler & Lowball Kalkanı">
+        <Group title="Quiet Hours & Lowball Shield">
           {(() => {
             const q = quietOf(config);
             const setQuiet = (part: Partial<QuietHours>) => onSave(c => ({ ...c, quietHours: { ...quietOf(c), ...part } }));
@@ -385,31 +385,31 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
             return (
               <>
                 <label className="flex cursor-pointer items-center gap-4">
-                  <span className="flex-1"><span className="font-semibold">Sessiz saatleri etkinleştir</span><br />
-                    <span className="text-muted">Belirtilen saatlerde sesleri susturur ve/veya WFM'de görünmez olur (yerel saat).</span></span>
+                  <span className="flex-1"><span className="font-semibold">Enable quiet hours</span><br />
+                    <span className="text-muted">Mutes sounds and/or goes invisible on WFM during these hours (local time).</span></span>
                   <input type="checkbox" checked={q.enabled} onChange={e => setQuiet({ enabled: e.target.checked })} className="size-4 shrink-0 accent-orokin" />
                 </label>
                 {["quiet-startHour", "quiet-endHour"].map(numberRow)}
                 <label className="flex cursor-pointer items-center gap-4">
-                  <span className="flex-1"><span className="font-semibold">Sessiz saatlerde sesleri sustur</span></span>
+                  <span className="flex-1"><span className="font-semibold">Mute sounds during quiet hours</span></span>
                   <input type="checkbox" checked={q.muteSounds} onChange={e => setQuiet({ muteSounds: e.target.checked })} className="size-4 shrink-0 accent-orokin" />
                 </label>
                 <label className="flex cursor-pointer items-center gap-4">
-                  <span className="flex-1"><span className="font-semibold">Sessiz saatlerde WFM görünmez ol</span></span>
+                  <span className="flex-1"><span className="font-semibold">Go invisible on WFM during quiet hours</span></span>
                   <input type="checkbox" checked={q.goInvisible} onChange={e => setQuiet({ goInvisible: e.target.checked })} className="size-4 shrink-0 accent-orokin" />
                 </label>
                 <div className="border-t border-border/50 pt-2">{numberRow("lowballStrikes")}</div>
                 <div className="flex flex-col gap-1">
-                  <span className="font-semibold">Engelli alıcılar ({blocked.length})</span>
+                  <span className="font-semibold">Blocked buyers ({blocked.length})</span>
                   {blocked.length === 0 ? (
-                    <span className="text-muted">Kara listede kimse yok. Teklif kartından tek tıkla ekleyebilirsin.</span>
+                    <span className="text-muted">Nobody is blocked. You can block a buyer with one click in the Buyer Queue.</span>
                   ) : (
                     <ul className="flex max-h-28 flex-wrap gap-1 overflow-y-auto">
                       {blocked.map(name => (
                         <li key={name} className="flex items-center gap-1 rounded-full border border-border bg-background/70 px-2 py-0.5 text-11">
                           <span>{name}</span>
                           <button type="button" className="cursor-pointer text-muted hover:text-danger"
-                            title={`${name} engelini kaldır`}
+                            title={`Unblock ${name}`}
                             onClick={() => onSave(c => ({ ...c, blockedBuyers: (c.blockedBuyers ?? []).filter(b => b !== name) }))}>
                             ×
                           </button>
@@ -422,29 +422,29 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
             );
           })()}
         </Group>
-        <Group title="Son Takas Koruması & Günlük Hedef">
+        <Group title="Trade Reserve & Daily Goal">
           <label className="flex cursor-pointer items-center gap-4">
-            <span className="flex-1"><span className="font-semibold">Son takas haklarını pahalı eşyalara sakla</span><br />
-              <span className="text-muted">Takas hakkın azalınca ucuz ilanlar kapatılır, hak yenilenince (UTC gece yarısı) yeniden açılır.</span></span>
+            <span className="flex-1"><span className="font-semibold">Save the last trades of the day for expensive items</span><br />
+              <span className="text-muted">Cheap orders are closed when you are low on trades and reopened when they reset (midnight UTC).</span></span>
             <input type="checkbox" checked={reserveOf(config).enabled} className="size-4 shrink-0 accent-orokin"
               onChange={e => { const { checked } = e.target; onSave(c => ({ ...c, tradeReserve: { ...reserveOf(c), enabled: checked } })); }} />
           </label>
           {config.dailyTrades === 0 && (
-            <span className="text-warning">Devreye girmesi için yukarıda Günlük takas sınırı (&gt;0) belirleyin.</span>
+            <span className="text-warning">Set a Daily trade limit (&gt;0) above for this to take effect.</span>
           )}
           {["reserve-reserveTrades", "reserve-minPrice", "dailyPlatGoal"].map(numberRow)}
           <label className="flex cursor-pointer items-center gap-4">
-            <span className="flex-1"><span className="font-semibold">Hedefe ulaşınca WFM'de görünmez ol</span><br />
-              <span className="text-muted">Canlı modda, çevrimiçi durumunu yönetme açıkken geçerli.</span></span>
+            <span className="flex-1"><span className="font-semibold">Go invisible on WFM once the goal is reached</span><br />
+              <span className="text-muted">Applies in Live mode while managing your online status is on.</span></span>
             <input type="checkbox" checked={config.invisibleAtDailyGoal ?? false} className="size-4 shrink-0 accent-orokin"
               onChange={e => { const { checked } = e.target; onSave(c => ({ ...c, invisibleAtDailyGoal: checked })); }} />
           </label>
         </Group>
-        <Group title="Ayarları Yedekle / Geri Yükle">
+        <Group title="Back Up / Restore Settings">
           <BackupPanel config={config} onSave={onSave} />
         </Group>
       </div>
-      <p className="text-muted">Kilitli eşya: {config.locked.length || "yok"}{config.locked.length > 0 && ". Kilidi Tutulan sekmesinden açabilirsin."}</p>
+      <p className="text-muted">Locked items: {config.locked.length || "none"}{config.locked.length > 0 && ". You can unlock them in the Kept tab."}</p>
     </div>
   );
 }

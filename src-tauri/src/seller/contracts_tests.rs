@@ -505,7 +505,7 @@ fn no_sliding_window_ever_holds_more_than_the_limit() {
 
 #[test]
 fn sanitizing_twice_changes_nothing_and_every_field_is_in_range() {
-    const PIECES: [&str; 8] = ["a", " ", "\n", "\t", "\u{2028}", "\u{a0}", "ğ", "{player}"];
+    const PIECES: [&str; 8] = ["a", " ", "\n", "\t", "\u{2028}", "\u{a0}", "é", "{player}"];
     for case in 0..5_000 {
         let r = &mut Rng::new(case);
         let number = |r: &mut Rng| match r.below(4) {

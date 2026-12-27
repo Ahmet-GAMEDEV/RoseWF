@@ -11,6 +11,7 @@ import {
   type FissureMatchOptions, type FissureSpeedTag, type FissureValueMode, type LiveFissure, type LiveWorldState,
   type MatchedFissure, type MatchedRelicPick, type SteelPathFilter, type WorldCycle,
 } from "./fissureMatch";
+import { counted } from "./helpers";
 import { Segments, Select } from "./templates";
 import type { RelicAdvisorRow } from "./types";
 
@@ -35,24 +36,24 @@ const TIER_TONES: Record<string, string> = {
 };
 
 const SPEEDS: Record<FissureSpeedTag, [string, string]> = {
-  fast: ["⚡ Hızlı", "text-success"],
-  medium: ["Orta", "text-info"],
-  slow: ["Yavaş", "text-warning"],
+  fast: ["⚡ Fast", "text-success"],
+  medium: ["Medium", "text-info"],
+  slow: ["Slow", "text-warning"],
 };
 
-const decimal = (n: number) => n.toLocaleString("tr-TR", { maximumFractionDigits: 1 });
-const perRun = (n: number, mode: FissureValueMode) => `${decimal(n)}${mode === "ducats" ? " dukat" : "p"}`;
-const rateUnit = (mode: FissureValueMode) => (mode === "ducats" ? "dukat/saat" : "p/saat");
+const decimal = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 1 });
+const perRun = (n: number, mode: FissureValueMode) => `${decimal(n)}${mode === "ducats" ? " ducats" : "p"}`;
+const rateUnit = (mode: FissureValueMode) => (mode === "ducats" ? "d/h" : "p/h");
 const rateTone = (mode: FissureValueMode) => (mode === "ducats" ? "text-ducat" : "text-orokin-bright");
-const perHour = (n: number) => (n > 0 ? Math.round(n).toLocaleString("tr-TR") : "—");
+const perHour = (n: number) => (n > 0 ? Math.round(n).toLocaleString("en-US") : "—");
 
 function clock(iso: string | null): string | undefined {
   const at = iso == null ? NaN : Date.parse(iso);
-  return Number.isFinite(at) ? new Date(at).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" }) : undefined;
+  return Number.isFinite(at) ? new Date(at).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }) : undefined;
 }
 const endsAt = (iso: string | null) => {
   const time = clock(iso);
-  return time && `Bitiş: ${time}`;
+  return time && `Ends at ${time}`;
 };
 
 /** Fissures drop out of the list in their last second. */
@@ -75,7 +76,7 @@ function Check({ checked, disabled, title, onChange, children }: {
 }
 
 function CycleCard({ name, cycle, nowMs }: { name: string; cycle: WorldCycle | undefined; nowMs: number }) {
-  if (!cycle) return <Kpi label={name} value="—" tone="text-muted" note="veri yok" />;
+  if (!cycle) return <Kpi label={name} value="—" tone="text-muted" note="no data" />;
   const over = isOver(cycle.expiry, nowMs);
   // Once the clock has passed the end, the state is no longer the one shown.
   const bonus = cycle.is_bonus && !over;
@@ -83,8 +84,8 @@ function CycleCard({ name, cycle, nowMs }: { name: string; cycle: WorldCycle | u
     <div className={bonus ? "rounded-10 bg-orokin/10 shadow-lg shadow-orokin/25 ring-2 ring-orokin" : ""}>
       <Kpi label={bonus ? `★ ${cycle.name}` : cycle.name} value={cycle.state_label} title={endsAt(cycle.expiry)}
         tone={over ? "text-muted" : bonus ? "text-orokin-bright" : STATE_TONES[cycle.state]}
-        note={over ? "döngü değişti, yeni veri bekleniyor" : (
-          <>Kalan: <b className="text-foreground tabular-nums">{formatRemaining(remainingSeconds(cycle.expiry, nowMs))}</b></>
+        note={over ? "cycle changed, waiting for new data" : (
+          <>Time left: <b className="text-foreground tabular-nums">{formatRemaining(remainingSeconds(cycle.expiry, nowMs))}</b></>
         )} />
     </div>
   );
@@ -93,7 +94,7 @@ function CycleCard({ name, cycle, nowMs }: { name: string; cycle: WorldCycle | u
 function Cycles({ cycles, nowMs }: { cycles: WorldCycle[]; nowMs: number }) {
   const extra = cycles.filter(c => !CYCLES.some(([id]) => id === c.id));
   return (
-    <Panel title="Canlı Dünya Döngüleri" hint="altın çerçeve: değerlendirilecek zaman">
+    <Panel title="Live World Cycles" hint="gold frame: a good time to play">
       <div className="grid grid-cols-2 gap-2 min-[980px]:grid-cols-4">
         {CYCLES.map(([id, name]) => <CycleCard key={id} name={name} cycle={cycles.find(c => c.id === id)} nowMs={nowMs} />)}
         {extra.map(c => <CycleCard key={c.id} name={c.name} cycle={c} nowMs={nowMs} />)}
@@ -118,9 +119,9 @@ function RelicName({ relic, onInspect }: { relic: RelicAdvisorRow; onInspect: In
 }
 
 function noPickReason({ ownedMatchCount, usedCatalogFallback }: MatchedFissure, onlyOwned: boolean): string {
-  if (ownedMatchCount > 0) return "Elindeki relic'lerin değeri bilinmiyor.";
-  if (onlyOwned) return "Envanterinde bu Era'dan relic yok.";
-  return usedCatalogFallback ? "Bu Era'nın relic değerleri bilinmiyor." : "Bu Era için relic verisi yok.";
+  if (ownedMatchCount > 0) return "The value of your relics is unknown.";
+  if (onlyOwned) return "You own no relics of this era.";
+  return usedCatalogFallback ? "Relic values for this era are unknown." : "No relic data for this era.";
 }
 
 const RelicChips = memo(function RelicChips({ picks, mode, onInspect }: {
@@ -134,8 +135,8 @@ const RelicChips = memo(function RelicChips({ picks, mode, onInspect }: {
           <RelicName relic={relic} onInspect={onInspect} />
           <span className={mode === "ducats" ? "text-ducat" : "text-price-platinum"}>{perRun(valuePerRun, mode)}</span>
           {ownedTotal > 0
-            ? <b className="text-owned" title="Envanterindeki adet">×{ownedTotal}</b>
-            : <span className="text-muted" title="Envanterinde yok; tüm relicler içinden önerildi">yok</span>}
+            ? <b className="text-owned" title="Copies in your inventory">×{ownedTotal}</b>
+            : <span className="text-muted" title="Not in your inventory; suggested from all relics">not owned</span>}
         </span>
       ))}
     </span>
@@ -147,9 +148,9 @@ function Hero({ best, mode, onlyOwned, nowMs, onInspect }: {
 }) {
   const { fissure, topRelics: [pick] } = best;
   return (
-    <section className="orokin-card flex flex-wrap items-center gap-x-6 gap-y-2 border-orokin/50 p-3" aria-label="Şu An En Kârlı Fissure">
+    <section className="orokin-card flex flex-wrap items-center gap-x-6 gap-y-2 border-orokin/50 p-3" aria-label="Best Fissure Right Now">
       <div className="min-w-0 flex-1">
-        <div className="orokin-eyebrow">{pick ? "Şu An En Kârlı Fissure" : "Şu An En Hızlı Fissure"}</div>
+        <div className="orokin-eyebrow">{pick ? "Most Profitable Fissure Right Now" : "Fastest Fissure Right Now"}</div>
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           <span className="text-18 font-bold text-orokin-bright">{fissure.mission_type}</span>
           <span className="text-13 font-semibold">{fissure.node}</span>
@@ -158,11 +159,11 @@ function Hero({ best, mode, onlyOwned, nowMs, onInspect }: {
         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-12">
           {pick ? (
             <>
-              <span className="text-muted">En iyi relic:</span>
+              <span className="text-muted">Best relic:</span>
               <RelicName relic={pick.relic} onInspect={onInspect} />
               {pick.ownedTotal > 0
-                ? <span className="orokin-badge text-owned" title={`Bu fissure'a uyan toplam relic: ${best.ownedMatchCount}`}>envanterde ×{pick.ownedTotal}</span>
-                : <span className="orokin-badge text-muted">envanterinde yok</span>}
+                ? <span className="orokin-badge text-owned" title={`Relics you own that fit this fissure: ${best.ownedMatchCount}`}>owned ×{pick.ownedTotal}</span>
+                : <span className="orokin-badge text-muted">not owned</span>}
             </>
           ) : <span className="text-muted">{noPickReason(best, onlyOwned)}</span>}
         </div>
@@ -172,8 +173,8 @@ function Hero({ best, mode, onlyOwned, nowMs, onInspect }: {
           {perHour(best.estPerHour)} <span className="text-13">{rateUnit(mode)}</span>
         </div>
         <div className="text-11 text-muted" title={endsAt(fissure.expiry)}>
-          {pick && `${perRun(best.bestValuePerRun, mode)} / koşu · `}~{decimal(fissure.est_minutes)} dk
-          {" · "}Kalan: <b className="text-foreground">{formatRemaining(remainingSeconds(fissure.expiry, nowMs))}</b>
+          {pick && `${perRun(best.bestValuePerRun, mode)} / run · `}~{decimal(fissure.est_minutes)}m
+          {" · "}Time left: <b className="text-foreground">{formatRemaining(remainingSeconds(fissure.expiry, nowMs))}</b>
         </div>
       </div>
     </section>
@@ -204,7 +205,7 @@ const Row = memo(function Row({ row, mode, onlyOwned, onInspect }: {
       <span role="cell" className="flex flex-wrap gap-1"><FissureBadges fissure={fissure} /></span>
       <span role="cell">
         <span className={`orokin-badge whitespace-nowrap ${tone}`}>{speed}</span>
-        <span className="block text-10 text-muted">~{decimal(fissure.est_minutes)} dk</span>
+        <span className="block text-10 text-muted">~{decimal(fissure.est_minutes)}m</span>
       </span>
       <TimeLeftCell expiry={fissure.expiry} title={endsAt(fissure.expiry)} />
       <span role="cell" className={`text-right font-bold ${rateTone(mode)}`}>
@@ -275,17 +276,17 @@ export function FissuresWorldTemplate({ relics, onInspect, visible = true }: {
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-11 text-muted">Canlı Void Fissure'lar ve dünya döngüleri · 2 dakikada bir yenilenir</span>
+        <span className="text-11 text-muted">Live Void Fissures and world cycles · refreshes every 2 minutes</span>
         <span className="ml-auto flex items-center gap-2">
-          {loading && <span className="text-11 text-muted" role="status">Yükleniyor…</span>}
-          {updated && <span className="orokin-badge text-void-teal">Güncellendi: {updated}</span>}
-          <button className={BTN} disabled={loading} onClick={() => load(true)}>Yenile</button>
+          {loading && <span className="text-11 text-muted" role="status">Loading…</span>}
+          {updated && <span className="orokin-badge text-void-teal">Updated: {updated}</span>}
+          <button className={BTN} disabled={loading} onClick={() => load(true)}>Refresh</button>
         </span>
       </div>
 
       {error && (
         <div role="alert" className="rounded-6 border border-danger/40 bg-danger/10 px-3 py-1.5 text-12 text-danger">
-          Canlı dünya durumu alınamadı{world && "; son alınan veri gösteriliyor"}: {error}
+          Could not load the live world state{world && "; showing the last data received"}: {error}
         </div>
       )}
       {world && world.notes.length > 0 && (
@@ -295,45 +296,45 @@ export function FissuresWorldTemplate({ relics, onInspect, visible = true }: {
       )}
 
       {!world ? (
-        <Panel title="Canlı Fissure & Dünya Döngüleri">
-          <Empty>{loading ? "Canlı fissure'lar ve dünya döngüleri alınıyor…" : "Canlı veri yok; Yenile ile tekrar deneyin."}</Empty>
+        <Panel title="Live Fissures & World Cycles">
+          <Empty>{loading ? "Loading live fissures and world cycles…" : "No live data; press Refresh to try again."}</Empty>
         </Panel>
       ) : (
         <>
           <Cycles cycles={world.cycles} nowMs={nowMs} />
           {best && <Hero best={best} mode={mode} onlyOwned={onlyOwned} nowMs={nowMs} onInspect={onInspect} />}
 
-          <Panel title="Aktif Fissure'lar" hint={`${matched.length} fissure · relic değeri ÷ tahmini süre`}>
+          <Panel title="Active Fissures" hint={`${counted(matched.length, "fissure")} · relic value ÷ estimated time`}>
             <div className="mb-2 flex flex-wrap items-center gap-2">
-              <Segments<FissureValueMode> value={mode} onChange={next => change({ mode: next })} label="Mod"
-                options={[["radshare", "4'lü Radshare"], ["soloIntact", "Solo Intact"], ["ducats", "Dukat"]]} />
-              <Segments<SteelPathFilter> value={filter.steelPath} onChange={steelPath => change({ steelPath })} label="Zorluk"
-                options={[["all", "Tümü"], ["normal", "Normal"], ["sp", "Steel Path"]]} />
+              <Segments<FissureValueMode> value={mode} onChange={next => change({ mode: next })} label="Mode"
+                options={[["radshare", "4-Player Radshare"], ["soloIntact", "Solo Intact"], ["ducats", "Ducats"]]} />
+              <Segments<SteelPathFilter> value={filter.steelPath} onChange={steelPath => change({ steelPath })} label="Difficulty"
+                options={[["all", "All"], ["normal", "Normal"], ["sp", "Steel Path"]]} />
               <Select value={filter.tier} onChange={tier => change({ tier })} label="Era"
-                options={[["all", "Tüm Era'lar"], ...TIERS.map((t): [string, string] => [t, t])]} />
+                options={[["all", "All eras"], ...TIERS.map((t): [string, string] => [t, t])]} />
               <Check checked={filter.includeStorm} onChange={includeStorm => change({ includeStorm })}>Railjack Storm</Check>
               <Check checked={onlyOwned} disabled={!ownsAny} onChange={value => change({ onlyOwned: value })}
-                title={ownsAny ? undefined : "FrameForge envanter önbelleğinde relic bulunamadı"}>Sadece Envanterim</Check>
+                title={ownsAny ? undefined : "No relics found in the FrameForge inventory cache"}>My Inventory Only</Check>
             </div>
 
             {relics.length > 0 && !ownsAny && (
-              <p className="mb-2 text-11 text-muted">Envanterinde relic bulunamadı; öneriler tüm relicler içinden yapılıyor.</p>
+              <p className="mb-2 text-11 text-muted">No relics found in your inventory; suggestions are drawn from all relics.</p>
             )}
 
             {matched.length === 0 ? (
-              <Empty>{anyOpen ? "Bu filtrelere uyan aktif fissure yok." : "Şu an aktif fissure görünmüyor; Yenile ile tekrar deneyin."}</Empty>
+              <Empty>{anyOpen ? "No active fissures match these filters." : "No active fissures right now; press Refresh to try again."}</Empty>
             ) : (
               <div className="overflow-x-auto">
-                <div role="table" aria-label="Aktif fissure'lar" className="min-w-220 text-12 tabular-nums">
+                <div role="table" aria-label="Active fissures" className="min-w-220 text-12 tabular-nums">
                   <div role="row" className={`${COLUMNS} py-1.5 text-11 font-semibold text-muted`}>
-                    <span role="columnheader">Görev</span>
+                    <span role="columnheader">Mission</span>
                     <span role="columnheader">Era</span>
-                    <span role="columnheader">Hız</span>
-                    <span role="columnheader" className="text-right" title="Bir saatten azsa dakika ve saniye, değilse saat ve dakika">Kalan</span>
-                    <span role="columnheader" className="text-right" title="En iyi relic'in koşu başına değeri ÷ tahmini görev süresi">
-                      {mode === "ducats" ? "Dukat / Saat" : "Platin / Saat"}
+                    <span role="columnheader">Speed</span>
+                    <span role="columnheader" className="text-right" title="Minutes and seconds under an hour, otherwise hours and minutes">Time Left</span>
+                    <span role="columnheader" className="text-right" title="Value per run of the best relic ÷ estimated mission time">
+                      {mode === "ducats" ? "Ducats / Hour" : "Plat / Hour"}
                     </span>
-                    <span role="columnheader">En İyi Relic'ler</span>
+                    <span role="columnheader">Best Relics</span>
                   </div>
                   <Now value={nowMs}>
                     {matched.map(row => (
@@ -344,8 +345,8 @@ export function FissuresWorldTemplate({ relics, onInspect, visible = true }: {
               </div>
             )}
             <p className="mt-2 text-10 text-muted">
-              Süreler tahminidir; değerler çok sayıda açılışın ortalamasıdır, yükleme ve satış süresi dahil değildir.
-              {mode === "radshare" && " Radshare, dört kişinin aynı Radiant relic'i açtığını varsayar; void trace maliyeti dahil değildir."}
+              Times are estimates; values are averages over many openings and do not include loading or selling time.
+              {mode === "radshare" && " Radshare assumes four players open the same Radiant relic; void trace cost is not included."}
             </p>
           </Panel>
         </>

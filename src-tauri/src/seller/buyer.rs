@@ -173,9 +173,9 @@ fn price_line(
         return Ok(None);
     }
     let reason = match top_competitor_bid {
-        Some(c) if bid > c => format!("rakip {c}p veriyor, 1p üstüne çıkılıyor"),
-        Some(c) => format!("rakip {c}p veriyor; kâr sınırı {max_bid}p, üstüne çıkılmıyor"),
-        None => "rakip alıcı yok, kâr sınırındaki teklif".into(),
+        Some(c) if bid > c => format!("top competitor bids {c}p, outbidding by 1p"),
+        Some(c) => format!("top competitor bids {c}p; not going above the profit limit of {max_bid}p"),
+        None => "no competing buyer, bidding at the profit limit".into(),
     };
     Ok(Some(BuyLine {
         key: listing_key(&item.slug, rank, subtype),
@@ -228,7 +228,7 @@ pub fn plan_buys(
         match price_line(item, rank, subtype, market, cfg) {
             Ok(line) => found.extend(line),
             Err(e) => {
-                tracing::warn!("{} alım için fiyatlanamadı: {e}", item.slug);
+                tracing::warn!("could not price {} for buying: {e}", item.slug);
                 unknown.insert(listing_key(&item.slug, rank, subtype));
             }
         }

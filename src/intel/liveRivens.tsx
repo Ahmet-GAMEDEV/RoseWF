@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BTN, CopyButton } from "../seller/tableTools";
-import { formatPlat } from "./helpers";
+import { counted, formatPlat } from "./helpers";
 import { createRequestCache } from "./requestCache";
 import { rivenWhisper } from "./rivenHelpers";
 import type { LiveRivenAuction } from "./types";
@@ -21,10 +21,10 @@ const loadAuctions = createRequestCache<LiveRivenAuction[]>({
 });
 
 const STATUS: Record<string, { label: string; tone: string }> = {
-  ingame: { label: "Oyunda", tone: "text-success" },
-  online: { label: "Çevrimiçi", tone: "text-info" },
+  ingame: { label: "In Game", tone: "text-success" },
+  online: { label: "Online", tone: "text-info" },
 };
-const OFFLINE = { label: "Çevrimdışı", tone: "text-inactive" };
+const OFFLINE = { label: "Offline", tone: "text-inactive" };
 
 /** Give it `key={slug}`: the state is that of one weapon. */
 export function LiveRivens({ slug, weapon }: { slug: string; weapon: string }) {
@@ -45,17 +45,17 @@ export function LiveRivens({ slug, weapon }: { slug: string; weapon: string }) {
   return (
     <div className="rounded-6 border border-void-teal/30 bg-background/70 p-2">
       <div className="mb-1 text-11 text-muted">
-        <span className="font-bold text-void-teal">{weapon}</span> · canlı hemen-al ilanları, en ucuz önce (en fazla 25)
+        <span className="font-bold text-void-teal">{weapon}</span> · live buyout listings, cheapest first (up to 25)
       </div>
       {error ? (
         <div className="flex flex-wrap items-center gap-2 text-12 text-danger">
           {error}
-          <button className={BTN} onClick={() => setAttempt(a => a + 1)}>Tekrar dene</button>
+          <button className={BTN} onClick={() => setAttempt(a => a + 1)}>Try again</button>
         </div>
       ) : !list ? (
-        <div className="text-12 text-muted">İlanlar alınıyor… Art arda aramada hız sınırı nedeniyle bir dakikaya kadar bekleyebilir.</div>
+        <div className="text-12 text-muted">Loading listings… Repeated searches may wait up to a minute because of the rate limit.</div>
       ) : list.length === 0 ? (
-        <div className="text-12 text-muted">Şu an açık hemen-al ilanı yok.</div>
+        <div className="text-12 text-muted">No open buyout listings right now.</div>
       ) : (
         <ul className="max-h-72 overflow-y-auto">
           {list.map(a => {
@@ -67,7 +67,7 @@ export function LiveRivens({ slug, weapon }: { slug: string; weapon: string }) {
                 <span className="min-w-40 flex-1">
                   <span className="font-semibold">{a.name ?? "?"}</span>
                   <span className="ml-2 text-11 text-muted">
-                    {a.rerolls ?? 0} roll · seviye {a.mod_rank ?? 0} · MR {a.mastery_level ?? "?"}{a.polarity && ` · ${a.polarity}`}
+                    {counted(a.rerolls ?? 0, "roll")} · rank {a.mod_rank ?? 0} · MR {a.mastery_level ?? "?"}{a.polarity && ` · ${a.polarity}`}
                   </span>
                   <span className="flex flex-wrap gap-x-2 text-11">
                     {a.attributes?.map((s, i) => (
@@ -79,7 +79,7 @@ export function LiveRivens({ slug, weapon }: { slug: string; weapon: string }) {
                 </span>
                 <span className="max-w-32 truncate text-11" title={a.owner_name ?? undefined}>{a.owner_name ?? "?"}</span>
                 <span className={`orokin-badge ${status.tone}`}>{status.label}</span>
-                <CopyButton text={whisper} label="/w kopyala" disabled={!whisper} />
+                <CopyButton text={whisper} label="Copy /w" disabled={!whisper} />
               </li>
             );
           })}

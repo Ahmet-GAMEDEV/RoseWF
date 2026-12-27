@@ -4,7 +4,7 @@ import { Empty, Panel } from "../seller/cards";
 import type { InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
 import {
-  buildDonutSlices, CATEGORY_COLORS, formatCompact, formatPlat, windowChange, type Metric, type WindowDays,
+  buildDonutSlices, CATEGORY_COLORS, counted, formatCompact, formatPlat, windowChange, type Metric, type WindowDays,
 } from "./helpers";
 import { Leaders as LeadersTemplate, Segments } from "./templates";
 import type { CategoryShare, IntelCategory, MarketIntelReport } from "./types";
@@ -29,19 +29,19 @@ type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics" | "s
   | "fissures";
 
 const TEMPLATES: [Template, string][] = [
-  ["leaders", "📊 Piyasa Liderleri"],
+  ["leaders", "📊 Market Leaders"],
   ["prime", "💎 Prime & Relic Farm"],
-  ["mods", "⚡ Kârlı Mod Farm"],
-  ["rivens", "🔥 Canlı Riven Piyasası"],
-  ["mine", "🎒 Rivenlerim & Hesaplayıcı"],
-  ["relics", "🔮 Relic Danışmanı"],
-  ["sets", "⚖️ Set vs Parça"],
-  ["stockpile", "📈 Stokla & Grafikler"],
-  ["baro", "🏛️ Sendika & Baro"],
+  ["mods", "⚡ Profitable Mod Farm"],
+  ["rivens", "🔥 Live Riven Market"],
+  ["mine", "🎒 My Rivens & Valuator"],
+  ["relics", "🔮 Relic Advisor"],
+  ["sets", "⚖️ Set vs Parts"],
+  ["stockpile", "📈 Stockpile & Charts"],
+  ["baro", "🏛️ Syndicates & Baro"],
   ["endo", "⚡ Endo & Vosfor"],
   ["resurgence", "👑 Resurgence & Lich"],
-  ["farm", "⏱️ Platin/Saat Farm"],
-  ["fissures", "🌀 Canlı Fissure & Döngüler"],
+  ["farm", "⏱️ Plat/Hour Farm"],
+  ["fissures", "🌀 Live Fissures & Cycles"],
 ];
 
 function Shares({ shares, metric }: { shares: CategoryShare[]; metric: Metric }) {
@@ -49,7 +49,7 @@ function Shares({ shares, metric }: { shares: CategoryShare[]; metric: Metric })
   const slices = buildDonutSlices(shares, metric);
   const focus = slices.find(s => s.category === hovered);
   const total = focus?.value ?? slices.reduce((sum, s) => sum + s.value, 0);
-  const unit = metric === "turnover" ? "p" : " adet";
+  const unit = metric === "turnover" ? "p" : " units";
   // A sliver of the surface between neighbours.
   const gap = slices.length > 1 ? 0.6 : 0;
 
@@ -57,7 +57,7 @@ function Shares({ shares, metric }: { shares: CategoryShare[]; metric: Metric })
     <div className="flex flex-wrap items-center gap-4">
       <div className="relative size-48 shrink-0">
         <svg viewBox="0 0 42 42" className="size-full -rotate-90" role="img"
-          aria-label={slices.map(s => `${s.label} %${s.pct.toFixed(1)}`).join(", ")}>
+          aria-label={slices.map(s => `${s.label} ${s.pct.toFixed(1)}%`).join(", ")}>
           {/* r = 100 / 2π, so dash lengths are percentages. */}
           <circle cx="21" cy="21" r="15.9155" fill="none" stroke="var(--color-border)" strokeWidth="0.5" />
           {slices.map(s => {
@@ -66,19 +66,19 @@ function Shares({ shares, metric }: { shares: CategoryShare[]; metric: Metric })
               <circle key={s.category} cx="21" cy="21" r="15.9155" fill="none" stroke={s.color}
                 strokeWidth={hovered === s.category ? 7 : 5.5} strokeDasharray={`${dash} ${100 - dash}`} strokeDashoffset={-s.offset}
                 onMouseEnter={() => setHovered(s.category)} onMouseLeave={() => setHovered(null)}>
-                <title>{`${s.label}: %${s.pct.toFixed(1)} · ${formatCompact(s.value)}${unit}`}</title>
+                <title>{`${s.label}: ${s.pct.toFixed(1)}% · ${formatCompact(s.value)}${unit}`}</title>
               </circle>
             );
           })}
         </svg>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
           <span className="text-22 font-bold text-orokin-bright tabular-nums">{formatCompact(total)}</span>
-          <span className="text-10 text-muted">{focus?.label ?? (metric === "turnover" ? "platin cirosu" : "işlem hacmi")}</span>
+          <span className="text-10 text-muted">{focus?.label ?? (metric === "turnover" ? "plat turnover" : "trade volume")}</span>
         </div>
       </div>
       <table className="min-w-80 flex-1 text-12 tabular-nums">
         <thead className="sr-only">
-          <tr><th>Kategori</th><th>Pay</th><th>Çubuk</th><th>Ortalama birim fiyat</th><th>Eşya sayısı</th></tr>
+          <tr><th>Category</th><th>Share</th><th>Bar</th><th>Average unit price</th><th>Item count</th></tr>
         </thead>
         <tbody>
           {shares.map(s => {
@@ -90,14 +90,14 @@ function Shares({ shares, metric }: { shares: CategoryShare[]; metric: Metric })
                   <span className="mr-1.5 inline-block size-2.5 rounded-2" style={{ background: CATEGORY_COLORS[s.category] }} />
                   {s.label}
                 </td>
-                <td className="w-12 text-right font-bold">%{pct.toFixed(1)}</td>
+                <td className="w-12 text-right font-bold">{pct.toFixed(1)}%</td>
                 <td className="w-full px-2">
                   <div className="h-1.5 overflow-hidden rounded-full bg-white/8">
                     <div className="h-full rounded-full" style={{ width: `${Math.min(pct, 100)}%`, background: CATEGORY_COLORS[s.category] }} />
                   </div>
                 </td>
-                <td className="whitespace-nowrap text-right text-price-platinum" title="Ortalama birim fiyat">ort. {formatPlat(s.avg_price)}</td>
-                <td className="whitespace-nowrap pl-2 text-right text-muted">{formatCompact(s.item_count)} eşya</td>
+                <td className="whitespace-nowrap text-right text-price-platinum" title="Average unit price">avg. {formatPlat(s.avg_price)}</td>
+                <td className="whitespace-nowrap pl-2 text-right text-muted">{formatCompact(s.item_count)} {s.item_count === 1 ? "item" : "items"}</td>
               </tr>
             );
           })}
@@ -108,8 +108,8 @@ function Shares({ shares, metric }: { shares: CategoryShare[]; metric: Metric })
 }
 
 function sourceBadge(report: MarketIntelReport) {
-  if (report.price_source === "relics.run") return `relics.run · ${report.sampled_days} gün`;
-  return report.price_source === "mirror" ? "Fiyat aynası" : "Fiyat verisi yok";
+  if (report.price_source === "relics.run") return `relics.run · ${counted(report.sampled_days, "day")}`;
+  return report.price_source === "mirror" ? "Price mirror" : "No price data";
 }
 
 /** Mounted when the tab is first opened: until then it costs no memory and no request. */
@@ -161,13 +161,13 @@ function MarketIntelView({ onInspect, visible = true }: {
   return (
     <div className="h-full space-y-2 overflow-y-auto p-2">
       <div className="flex flex-wrap items-center gap-2">
-        <Segments value={windowDays} onChange={choose} label="Dönem" options={[[7, "1 Hafta (7 Gün)"], [30, "1 Ay (30 Gün)"]]} />
-        <Segments value={metric} onChange={setMetric} label="Metrik"
-          options={[["turnover", "Platin Cirosu (%)"], ["volume", "İşlem Hacmi (%)"]]} />
+        <Segments value={windowDays} onChange={choose} label="Period" options={[[7, "7 Days"], [30, "30 Days"]]} />
+        <Segments value={metric} onChange={setMetric} label="Metric"
+          options={[["turnover", "Plat Turnover %"], ["volume", "Trade Volume %"]]} />
         <span className="ml-auto flex items-center gap-2">
-          {loading && <span className="text-11 text-muted" role="status">Yükleniyor…</span>}
+          {loading && <span className="text-11 text-muted" role="status">Loading…</span>}
           {report && <span className="orokin-badge text-void-teal">{sourceBadge(report)}</span>}
-          <button className={BTN} disabled={loading} onClick={() => load(windowDays, true)}>Yenile</button>
+          <button className={BTN} disabled={loading} onClick={() => load(windowDays, true)}>Refresh</button>
         </span>
       </div>
 
@@ -179,13 +179,13 @@ function MarketIntelView({ onInspect, visible = true }: {
       )}
 
       {!report ? (
-        <Empty>{loading ? "Piyasa verisi hazırlanıyor. İlk açılışta indirme biraz sürebilir." : "Piyasa verisi alınamadı; Yenile ile tekrar deneyin."}</Empty>
+        <Empty>{loading ? "Preparing market data. The first download may take a moment." : "Could not load market data; press Refresh to try again."}</Empty>
       ) : (
         <>
-          <Panel title="Piyasa Payı" hint={`son ${report.window_days} günün tahmini${metric === "turnover" ? " platin cirosu" : " işlem hacmi"}`}>
+          <Panel title="Market Share" hint={`estimated ${metric === "turnover" ? "plat turnover" : "trade volume"} over the last ${report.window_days} days`}>
             <Shares shares={report.category_shares} metric={metric} />
           </Panel>
-          <nav className="flex flex-wrap gap-1" aria-label="Şablonlar">
+          <nav className="flex flex-wrap gap-1" aria-label="Templates">
             {TEMPLATES.map(([id, label]) => (
               <button key={id} onClick={() => setTemplate(id)} aria-current={template === id ? "page" : undefined}
                 className={`${BTN} font-semibold ${template === id ? "border-orokin/70 bg-orokin/12 text-orokin-bright" : ""}`}>
@@ -194,7 +194,7 @@ function MarketIntelView({ onInspect, visible = true }: {
             ))}
           </nav>
           {template === "leaders" && <Leaders report={report} onInspect={onInspect} />}
-          <Suspense fallback={<Empty>Yükleniyor…</Empty>}>
+          <Suspense fallback={<Empty>Loading…</Empty>}>
             {template === "prime" && <PrimeFarms report={report} onInspect={onInspect} />}
             {template === "mods" && <ModFarms report={report} onInspect={onInspect} />}
             {template === "rivens" && <RivenMarket report={report} />}

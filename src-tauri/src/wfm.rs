@@ -739,7 +739,7 @@ impl Wfm {
             }
         }
         if report.is_empty() && failures > 0 {
-            return Err("Rakip ilanlar alınamadı, biraz sonra yeniden dene.".into());
+            return Err("Could not fetch competing listings. Try again shortly.".into());
         }
         Ok(report)
     }
@@ -2406,7 +2406,7 @@ pub(crate) mod tests {
             ("set-cookie: JWT=abc123; Path=/", "set-cookie: JWT=[REDACTED]; Path=/"),
             ("sent jwt abc123, again JWT xyz", "sent jwt [REDACTED], again JWT [REDACTED]"),
             ("bad token eyJhbGci.eyJzdWIi.c2ln-_9!", "bad token [REDACTED_JWT]!"),
-            ("ışık eyJa.b.c ve eyJd.e.f", "ışık [REDACTED_JWT] ve [REDACTED_JWT]"),
+            ("naïve eyJa.b.c and eyJd.e.f", "naïve [REDACTED_JWT] and [REDACTED_JWT]"),
             (
                 r#"{"refreshToken":"r1","password": "p\"w","n":1}"#,
                 r#"{"refreshToken":"[REDACTED]","password": "[REDACTED]","n":1}"#,
@@ -2512,7 +2512,7 @@ pub(crate) mod tests {
             "id": id, "type": kind, "platinum": platinum, "quantity": 2, "visible": true,
             "createdAt": "2024-01-01T00:00:00Z", "creationDate": "2024-01-01", "updatedAt": "2024-01-02T00:00:00Z",
             "itemId": "54aae292e7798909064f1575", "group": "all", "region": "en", "platform": "pc",
-            "note": "quote \" slash \\ ışık \u{1F600}", "tags": ["a", { "b": [1, 2.5, null] }], "closed": false,
+            "note": "quote \" slash \\ naïve \u{1F600}", "tags": ["a", { "b": [1, 2.5, null] }], "closed": false,
             "user": {
                 "id": "u1", "ingameName": format!("Tenno-{id}"), "slug": "tenno", "avatar": "user/avatar/x.png",
                 "reputation": 7, "platform": "pc", "crossplay": true, "locale": "en", "status": status,

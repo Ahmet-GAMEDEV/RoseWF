@@ -17,7 +17,7 @@ const config = (over: Partial<SellerConfig> = {}): SellerConfig => ({
   cycleMinutes: 10,
   locked: ["flow", "serration"],
   risingMarginPct: 15,
-  thankYouMessage: "Teşekkürler!",
+  thankYouMessage: "Thanks!",
   autoCopyThankYou: true,
   ducatThresholds: { low: 6, mid: 8, high: 10 },
   minimizeToTray: true,

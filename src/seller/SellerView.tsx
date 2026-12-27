@@ -6,7 +6,7 @@ import { useActiveInterval } from "../shared/useActiveInterval";
 import { useFlash } from "../shared/useFlash";
 import { useWindowActive } from "../shared/useWindowActive";
 import type { BuyConfig, BuyLine, DucatLine, KeepLine, Managed, Mode, Offer, OfferStage, Sale, SalesSummary, SellerState, SellLine, TradeCompleted } from "./types";
-import { busyWhisper, buyerWhisper, detail, inviteWhisper, ItemName, KINDS, signed, STRATEGIES, totalValue, TrendBadge, type InspectedItem } from "./lines";
+import { busyWhisper, buyerWhisper, detail, inviteWhisper, ItemName, KINDS, plural, signed, STRATEGIES, totalValue, TrendBadge, type InspectedItem } from "./lines";
 import SellerSettings from "./SellerSettings";
 import { BTN, CopyButton, NUM, PLAIN_VIEW, SortHeader, TH, Toolbar, useRows, type Columns, type View } from "./tableTools";
 import {
@@ -17,9 +17,9 @@ import { applyPreset, detectActivePreset, TRADE_PRESETS } from "./presets";
 import { createConfigTracker, type ConfigChange } from "./settingsDraft";
 
 const MODES: { id: Mode; label: string; hint: string; active: string }[] = [
-  { id: "stopped", label: "Durdur", hint: "Hiçbir şey yapmaz. Açık ilanlar yerinde kalır.", active: "bg-white/12 text-foreground" },
-  { id: "trial", label: "Deneme", hint: "Ne yapacağına karar verir ve gösterir, ilan açmaz.", active: "bg-orokin text-background" },
-  { id: "live", label: "Canlı", hint: "İlanları kendisi açar, fiyatlarını günceller ve kaldırır.", active: "bg-success text-background" },
+  { id: "stopped", label: "Stop", hint: "Does nothing. Open listings stay up.", active: "bg-white/12 text-foreground" },
+  { id: "trial", label: "Trial", hint: "Decides and shows what it would do, without posting listings.", active: "bg-orokin text-background" },
+  { id: "live", label: "Live", hint: "Posts, reprices and removes listings by itself.", active: "bg-success text-background" },
 ];
 
 const TD = "border-t border-border/50 px-2 py-1.5 align-top";
@@ -46,13 +46,13 @@ const ducatTexts = (d: DucatLine) => [d.name];
 const keptTexts = (k: KeepLine) => [k.name, k.reason];
 const saleTexts = (s: Sale) => [...s.items, s.player];
 
-const NO_MATCH = "Aramana veya filtrene uyan satır yok.";
+const NO_MATCH = "No rows match your search or filter.";
 
 function SalesStats({ summary }: { summary: SalesSummary }) {
   const cards: [string, number, number, string?][] = [
-    ["Bugün", summary.todayPlat, summary.todayCount, "UTC gününe göre"],
-    ["Son 7 gün", summary.weekPlat, summary.weekCount, "Bugün ve önceki 6 gün (UTC)"],
-    ["Toplam", summary.totalPlat, summary.totalCount, "Kayıtlı son 1000 takas"],
+    ["Today", summary.todayPlat, summary.todayCount, "By UTC day"],
+    ["Last 7 days", summary.weekPlat, summary.weekCount, "Today and the previous 6 days (UTC)"],
+    ["Total", summary.totalPlat, summary.totalCount, "Last 1000 recorded trades"],
   ];
   return (
     <div className="flex flex-wrap items-stretch gap-2 p-2 text-12">
@@ -60,12 +60,12 @@ function SalesStats({ summary }: { summary: SalesSummary }) {
         <div key={label} title={hint} className="min-w-28 rounded-6 border border-border bg-background px-3 py-2">
           <div className="text-11 text-muted">{label}</div>
           <div className={`text-13 font-semibold tabular-nums ${plat >= 0 ? "text-price-platinum" : "text-danger"}`}>{signed(plat)}</div>
-          <div className="text-11 text-muted">{count} takas</div>
+          <div className="text-11 text-muted">{plural(count, "trade")}</div>
         </div>
       ))}
       {summary.topItems.length > 0 && (
         <div className="min-w-60 flex-1 rounded-6 border border-border bg-background px-3 py-2">
-          <div className="text-11 text-muted">En çok kazandıranlar</div>
+          <div className="text-11 text-muted">Top earners</div>
           <ol>
             {summary.topItems.map(item => (
               <li key={item.name} className="flex justify-between gap-3">
@@ -82,10 +82,10 @@ function SalesStats({ summary }: { summary: SalesSummary }) {
 
 function time(iso: string) {
   const d = new Date(iso);
-  const clock = d.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
+  const clock = d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
   return d.toDateString() === new Date().toDateString()
     ? clock
-    : `${d.toLocaleDateString("tr-TR", { day: "numeric", month: "short" })} ${clock}`;
+    : `${d.toLocaleDateString("en-US", { day: "numeric", month: "short" })} ${clock}`;
 }
 
 function Metric({ label, value, tone, title }: { label: string; value: ReactNode; tone: string; title: string }) {
@@ -100,13 +100,13 @@ function Metric({ label, value, tone, title }: { label: string; value: ReactNode
 function TradeAllowance({ used, limit }: { used: number; limit: number }) {
   const full = limit > 0 && used >= limit;
   return (
-    <div className="min-w-36" title="Bugün kullanılan takas hakkı (UTC)">
+    <div className="min-w-36" title="Trades used today (UTC)">
       <div className="flex justify-between gap-3 text-11">
-        <span className="text-muted">Günlük takas</span>
-        <span className={`font-semibold tabular-nums ${full ? "text-warning" : ""}`}>{used}{limit > 0 ? `/${limit}` : " · sınırsız"}</span>
+        <span className="text-muted">Daily trades</span>
+        <span className={`font-semibold tabular-nums ${full ? "text-warning" : ""}`}>{used}{limit > 0 ? `/${limit}` : " · unlimited"}</span>
       </div>
       {limit > 0 && (
-        <div className="mt-1 h-1.5 overflow-hidden rounded-3 bg-white/8" role="progressbar" aria-label="Günlük takas"
+        <div className="mt-1 h-1.5 overflow-hidden rounded-3 bg-white/8" role="progressbar" aria-label="Daily trades"
           aria-valuemin={0} aria-valuemax={limit} aria-valuenow={Math.min(used, limit)}>
           <div className={`h-full rounded-r-3 ${full ? "bg-warning" : "bg-void-teal"}`} style={{ width: `${Math.min(100, (used / limit) * 100)}%` }} />
         </div>
@@ -119,12 +119,12 @@ function TradeAllowance({ used, limit }: { used: number; limit: number }) {
 function DailyGoal({ plat, goal, reached }: { plat: number; goal: number; reached: boolean }) {
   const shown = Math.min(goal, Math.max(0, plat));
   return (
-    <div className="min-w-36" title="Bugünkü net platin / günlük hedef (UTC)">
+    <div className="min-w-36" title="Today's net platinum / daily goal (UTC)">
       <div className="flex justify-between gap-3 text-11">
-        <span className="font-semibold tabular-nums">Bugün: {plat}/{goal}p</span>
-        {reached && <span className="font-semibold text-success">✓ Hedef tamam!</span>}
+        <span className="font-semibold tabular-nums">Today: {plat}/{goal}p</span>
+        {reached && <span className="font-semibold text-success">✓ Goal reached!</span>}
       </div>
-      <div className="mt-1 h-1.5 overflow-hidden rounded-3 bg-white/8" role="progressbar" aria-label="Günlük platin hedefi"
+      <div className="mt-1 h-1.5 overflow-hidden rounded-3 bg-white/8" role="progressbar" aria-label="Daily platinum goal"
         aria-valuemin={0} aria-valuemax={goal} aria-valuenow={shown}>
         <div className={`h-full rounded-r-3 ${reached ? "bg-success" : "bg-orokin"}`} style={{ width: `${(shown / goal) * 100}%` }} />
       </div>
@@ -142,46 +142,46 @@ function BuyPanel({ lines, managed, config, onInspect }: {
   const total = lines.reduce((sum, l) => sum + l.bid * l.quantity, 0);
   const live = managed.reduce((sum, m) => sum + m.price * m.quantity, 0);
   return (
-    <section className="orokin-card p-3" aria-label="Alım planı">
+    <section className="orokin-card p-3" aria-label="Buy plan">
       <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1">
-        <h2 className="text-13 font-bold text-orokin-bright">Alım Planı (Auto-Buyer · WTB)</h2>
-        <div className="min-w-48 flex-1" title="Planlanan alım emirlerinin toplamı / ayarlardaki bütçe">
+        <h2 className="text-13 font-bold text-orokin-bright">Buy Plan (Auto-Buyer · WTB)</h2>
+        <div className="min-w-48 flex-1" title="Total of the planned buy orders / budget from the settings">
           <div className="flex justify-between gap-3 text-11">
-            <span className="text-muted">Bütçe · {lines.length}/{config.maxOrders} emir</span>
+            <span className="text-muted">Budget · {lines.length}/{config.maxOrders} orders</span>
             <span className="font-semibold tabular-nums">{total}/{config.maxBudget}p</span>
           </div>
-          <div className="mt-1 h-1.5 overflow-hidden rounded-3 bg-white/8" role="progressbar" aria-label="Alım bütçesi"
+          <div className="mt-1 h-1.5 overflow-hidden rounded-3 bg-white/8" role="progressbar" aria-label="Buy budget"
             aria-valuemin={0} aria-valuemax={config.maxBudget} aria-valuenow={Math.min(total, config.maxBudget)}>
             <div className="h-full rounded-r-3 bg-void-teal" style={{ width: `${Math.min(100, (total / config.maxBudget) * 100)}%` }} />
           </div>
         </div>
-        <span className="text-11 text-muted">Canlı WTB: <strong className="tabular-nums text-foreground">{managed.length} emir, {live}p</strong></span>
+        <span className="text-11 text-muted">Live WTB: <strong className="tabular-nums text-foreground">{plural(managed.length, "order")},{live}p</strong></span>
       </div>
       <div className="max-h-60 overflow-auto">
-        <Table empty={config.enabled ? "Şu an kâr bırakan bir alım fırsatı yok." : "Otomatik alım kapalı. Ayarlar sekmesinden açabilirsin."} head={<>
-          <th className={TH}>Eşya</th><th className={`${TH} ${NUM}`}>Teklif</th><th className={`${TH} ${NUM}`}>Rakip</th>
-          <th className={`${TH} ${NUM}`}>Beklenen satış</th><th className={`${TH} ${NUM}`}>Net kâr</th><th className={`${TH} ${NUM}`}>Haftalık</th>
+        <Table empty={config.enabled ? "No profitable buying opportunities right now." : "Auto-buy is off. You can turn it on in the Settings tab."} head={<>
+          <th className={TH}>Item</th><th className={`${TH} ${NUM}`}>Bid</th><th className={`${TH} ${NUM}`}>Competitor</th>
+          <th className={`${TH} ${NUM}`}>Expected sale</th><th className={`${TH} ${NUM}`}>Net profit</th><th className={`${TH} ${NUM}`}>Weekly</th>
         </>}>
           {lines.map(l => (
             <tr key={l.key} className={ROW}>
               <td className={TD}>
                 <div className="flex flex-wrap items-center gap-1.5 font-semibold">
                   <ItemName item={l} onInspect={onInspect} />
-                  {open.has(l.key) && <span className="orokin-badge text-void-teal">canlı WTB · {open.get(l.key)!.price}p</span>}
+                  {open.has(l.key) && <span className="orokin-badge text-void-teal">live WTB ·{open.get(l.key)!.price}p</span>}
                 </div>
                 <div className="text-11 text-muted">{l.reason}</div>
               </td>
-              <td className={`${TD} ${NUM} font-semibold text-price-platinum`} title={`Kâr sınırı: ${l.maxBid}p`}>{l.bid}p</td>
+              <td className={`${TD} ${NUM} font-semibold text-price-platinum`} title={`Highest profitable bid: ${l.maxBid}p`}>{l.bid}p</td>
               <td className={`${TD} ${NUM} text-muted`}>{l.topCompetitorBid == null ? "–" : `${l.topCompetitorBid}p`}</td>
-              <td className={`${TD} ${NUM} text-muted`} title={`En ucuz satıcı: ${l.lowestAsk}p`}>{l.expectedSell.toFixed(1)}p</td>
-              <td className={`${TD} ${NUM} font-semibold text-success`}>+{l.expectedProfit}p · %{Math.round(l.marginPct)}</td>
+              <td className={`${TD} ${NUM} text-muted`} title={`Cheapest seller:${l.lowestAsk}p`}>{l.expectedSell.toFixed(1)}p</td>
+              <td className={`${TD} ${NUM} font-semibold text-success`}>+{l.expectedProfit}p · {Math.round(l.marginPct)}%</td>
               <td className={`${TD} ${NUM} text-muted`}>{Math.round(l.weekly)}</td>
             </tr>
           ))}
         </Table>
       </div>
       {others.length > 0 && (
-        <p className="mt-2 text-11 text-muted">Planda olmayan canlı WTB: {others.map(m => `${m.name} (${m.price}p)`).join(", ")}</p>
+        <p className="mt-2 text-11 text-muted">Live WTB outside the plan:{others.map(m => `${m.name} (${m.price}p)`).join(", ")}</p>
       )}
     </section>
   );
@@ -231,18 +231,18 @@ function WhisperQueuePanel({ offers, visible, onStage, onDismiss, onNextInvite, 
   };
 
   return (
-    <section className="orokin-card p-3" aria-label="Alıcı fısıltı kuyruğu">
+    <section className="orokin-card p-3" aria-label="Buyer whisper queue">
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <h2 className="text-13 font-bold text-orokin-bright">Alıcı Kuyruğu</h2>
-        <span className="orokin-badge text-foreground">{stats.pending} bekleyen · {stats.pendingPlat}p</span>
-        {stats.invited > 0 && <span className="orokin-badge text-void-teal">{stats.invited} davetli</span>}
-        {stats.stale > 0 && <span className="orokin-badge text-danger">{stats.stale} geciken (&gt;4 dk)</span>}
-        {copyFailed && <span className="text-11 text-danger" role="alert">Panoya kopyalanamadı, tekrar dene</span>}
+        <h2 className="text-13 font-bold text-orokin-bright">Buyer Queue</h2>
+        <span className="orokin-badge text-foreground">{stats.pending} pending · {stats.pendingPlat}p</span>
+        {stats.invited > 0 && <span className="orokin-badge text-void-teal">{stats.invited} invited</span>}
+        {stats.stale > 0 && <span className="orokin-badge text-danger">{stats.stale} overdue (&gt;4 min)</span>}
+        {copyFailed && <span className="text-11 text-danger" role="alert">Could not copy to the clipboard, try again</span>}
         {nextUp && (
           <button type="button" onClick={onNextInvite}
-            title={`En uzun bekleyen kabul edilebilir alıcıya /invite kopyala (${nextUp.from})`}
+            title={`Copy /invite for the acceptable buyer who has waited longest (${nextUp.from})`}
             className="ml-auto cursor-pointer rounded-6 border border-void-teal/60 bg-void-teal/15 px-2.5 py-1 text-11 font-bold text-void-teal hover:bg-void-teal/25">
-            Sıradakini davet et (/invite {nextUp.from})
+            Invite next (/invite {nextUp.from})
           </button>
         )}
       </div>
@@ -257,26 +257,26 @@ function WhisperQueuePanel({ offers, visible, onStage, onDismiss, onNextInvite, 
                 <span className="font-bold text-orokin-bright">{group.player}</span>
                 <span className="orokin-badge text-price-platinum">{group.bundleSummary}</span>
                 {maxStrikes >= 2 && (
-                  <span className="orokin-badge text-danger" title="Bu alıcı birden fazla kez düşük teklif gönderdi">
-                    ⚠️ ×{maxStrikes} düşük teklif
+                  <span className="orokin-badge text-danger" title="This buyer has sent more than one lowball offer">
+                    ⚠️ ×{maxStrikes} lowballs
                   </span>
                 )}
                 {!group.allDone && (
                   <span className={`text-11 tabular-nums ${URGENCY_TONE[group.urgency]}`}>
-                    bekliyor: {formatOfferAge(group.maxAgeSec)}
+                    waiting: {formatOfferAge(group.maxAgeSec)}
                   </span>
                 )}
                 <div className="ml-auto flex items-center gap-1.5">
                   {group.offers.length > 1 && !group.allDone && (
                     <button type="button" className={BTN}
                       onClick={() => copyAndStage(group.bundleInvite, pendingIds, "invited")}>
-                      Toplu /invite ({group.pendingCount})
+                      Bulk /invite ({group.pendingCount})
                     </button>
                   )}
                   <button type="button" className={`${BTN} hover:border-danger/60 hover:text-danger`}
-                    title={`${group.player} kara listeye al (gelecek fısıltıları sessizce engelle)`}
+                    title={`Blacklist ${group.player} (silently block future whispers)`}
                     onClick={() => onBlock(group.player)}>
-                    Engelle
+                    Block
                   </button>
                 </div>
               </div>
@@ -291,34 +291,34 @@ function WhisperQueuePanel({ offers, visible, onStage, onDismiss, onNextInvite, 
                       <span className="font-bold text-price-platinum">{o.price}p</span>
                       {o.listedPrice != null && o.diffPct != null && (
                         <span className={`orokin-badge ${o.diffPct < 0 ? "text-warning" : "text-success"}`}>
-                          ilan {o.listedPrice}p · {o.diffPct > 0 ? "+" : ""}{o.diffPct}%
+                          listed {o.listedPrice}p · {o.diffPct > 0 ? "+" : ""}{o.diffPct}%
                         </span>
                       )}
                       <TrendBadge line={o} />
                       <span className={`flex-1 ${o.accept ? "text-success" : "text-warning"}`}>{o.verdict}</span>
                       <button type="button" className={BTN}
                         onClick={() => copyAndStage(inviteWhisper(o.from), [o.id], "invited")}>
-                        Davet
+                        Invite
                       </button>
-                      <CopyButton label="Cevap" text={o.reply} />
-                      <button type="button" className={BTN} title="Görevdeyim mesajını kopyala ve işaretle"
+                      <CopyButton label="Reply" text={o.reply} />
+                      <button type="button" className={BTN} title="Copy the “in a mission” message and mark the offer"
                         onClick={() => copyAndStage(busyWhisper(o.from), [o.id], "busy")}>
-                        2 dk
+                        2 min
                       </button>
                       {o.counterReply && (
                         <button type="button" className={`${BTN} border-warning/60 text-warning`}
-                          title="Karşı teklif fısıltısını kopyala ve işaretle"
+                          title="Copy the counteroffer whisper and mark the offer"
                           onClick={() => copyAndStage(o.counterReply!, [o.id], "countered")}>
-                          Karşı teklif
+                          Counteroffer
                         </button>
                       )}
                       {stage !== "done" && (
-                        <button type="button" className={BTN} title="Tamamlandı işaretle"
+                        <button type="button" className={BTN} title="Mark as done"
                           onClick={() => onStage(o.id, "done")}>
-                          Bitti
+                          Done
                         </button>
                       )}
-                      <button type="button" className={BTN} onClick={() => onDismiss(o.id)}>Kapat</button>
+                      <button type="button" className={BTN} onClick={() => onDismiss(o.id)}>Dismiss</button>
                     </div>
                   );
                 })}
@@ -424,9 +424,9 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
   const lockButton = (slug: string, name: string) => {
     const locked = config.locked.includes(slug);
     return (
-      <button className={BTN} onClick={() => setLock(slug, !locked)} aria-label={`${name}: ${locked ? "kilidi aç" : "kilitle"}`}
-        title={locked ? "Bot bu eşyaya tekrar karar verebilir" : "Bot bu eşyaya hiç dokunmasın"}>
-        {locked ? "Kilidi aç" : "Kilitle"}
+      <button className={BTN} onClick={() => setLock(slug, !locked)} aria-label={`${name}: ${locked ? "unlock" : "lock"}`}
+        title={locked ? "Let the bot decide on this item again" : "Keep the bot from touching this item"}>
+        {locked ? "Unlock" : "Lock"}
       </button>
     );
   };
@@ -439,16 +439,16 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
     const th = sortHeader(id);
     return (
     <Table empty={plan?.[id].length ? NO_MATCH : empty} head={<>
-      {th("name", "Eşya")}{th("quantity", "Adet", true)}{th("price", "Fiyat", true)}
-      {th("value", "Gerçek satış", true, "Son satışların ortalaması")}
-      {th("weekly", "Haftalık", true)}<th className={TH}>Neden</th><th className={TH} />
+      {th("name", "Item")}{th("quantity", "Qty", true)}{th("price", "Price", true)}
+      {th("value", "Actual sales", true, "Average of recent sales")}
+      {th("weekly", "Weekly", true)}<th className={TH}>Reason</th><th className={TH} />
     </>}>
       {lines.map(l => (
         <tr key={l.key} className={ROW}>
           <td className={TD}>
             <div className="flex flex-wrap items-center gap-1.5 font-semibold">
               <ItemName item={l} onInspect={onInspect} />
-              {listed.has(l.key) && <span className="orokin-badge text-void-teal">ilanda</span>}
+              {listed.has(l.key) && <span className="orokin-badge text-void-teal">listed</span>}
               <TrendBadge line={l} />
             </div>
             <div className="text-11 text-muted">{detail(l)}</div>
@@ -462,8 +462,8 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
             {l.marginNote && <div className={l.trend === "falling" ? "text-danger" : "text-success"}>{l.marginNote}</div>}
             {l.buyer && (
               <div className="mt-1 flex flex-wrap items-center gap-2">
-                <span className="orokin-badge text-success">{l.buyer.user} şu an {l.buyer.price}p veriyor</span>
-                <CopyButton label="Fısıltı kopyala" text={buyerWhisper(l, l.buyer)} />
+                <span className="orokin-badge text-success">{l.buyer.user} is offering {l.buyer.price}p now</span>
+                <CopyButton label="Copy whisper" text={buyerWhisper(l, l.buyer)} />
               </div>
             )}
           </td>
@@ -475,20 +475,20 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
   };
 
   const tabs: [Tab, string][] = [
-    ["sell", `Satılacak${plan ? ` (${plan.sell.length})` : ""}`],
-    ["waiting", `Sırada${plan ? ` (${plan.waiting.length})` : ""}`],
-    ["ducats", `Dukat${plan ? ` (${ducats})` : ""}`],
-    ["kept", "Tutulan"],
-    ["sales", "Satışlar"],
-    ["log", "Kayıt"],
-    ["settings", "Ayarlar"],
+    ["sell", `For sale${plan ? ` (${plan.sell.length})` : ""}`],
+    ["waiting", `Queued${plan ? ` (${plan.waiting.length})` : ""}`],
+    ["ducats", `Ducats${plan ? ` (${ducats})` : ""}`],
+    ["kept", "Kept"],
+    ["sales", "Sales"],
+    ["log", "Log"],
+    ["settings", "Settings"],
   ];
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3">
       <section className="orokin-card flex flex-col gap-2 p-3">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <div className="flex gap-0.5 rounded-8 border border-border bg-background p-0.5" role="group" aria-label="Çalışma modu">
+          <div className="flex gap-0.5 rounded-8 border border-border bg-background p-0.5" role="group" aria-label="Operating mode">
             {MODES.map(m => (
               <button key={m.id} title={m.hint} aria-pressed={state.mode === m.id} onClick={() => chooseMode(m.id)}
                 className={`cursor-pointer rounded-6 px-3.5 py-1.5 text-13 font-bold transition-colors ${state.mode === m.id
@@ -502,26 +502,26 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
             <DailyGoal plat={state.salesSummary.todayPlat} goal={dailyGoal} reached={state.dailyGoalReached ?? false} />
           )}
           {state.reserveActive && (
-            <span className="orokin-badge text-orokin-bright" title="Son takas koruması aktif: ucuz ilanlar takas hakkın yenilenene kadar (UTC gece yarısı) kapalı">
-              🛡️ Son {Math.max(0, config.dailyTrades - state.tradesToday)} takas: ≥{reserveFloor}p
+            <span className="orokin-badge text-orokin-bright" title="Trade reserve active: cheap listings stay closed until your trades reset (midnight UTC)">
+              🛡️ {plural(Math.max(0, config.dailyTrades - state.tradesToday), "trade")} left: ≥{reserveFloor}p
             </span>
           )}
           {state.gameRunning && (
-            <span className={`orokin-badge ${state.inMission ? "text-warning" : "text-void-teal"}`} title="EE.log'a göre">
-              {state.inMission ? "Görevde" : "Dojo · Orbiter"}
+            <span className={`orokin-badge ${state.inMission ? "text-warning" : "text-void-teal"}`} title="According to EE.log">
+              {state.inMission ? "In mission" : "Dojo · Orbiter"}
             </span>
           )}
           {state.inQuietHours && (
-            <span className="orokin-badge text-info" title="Sessiz saatler aktif">
-              🌙 Sessiz saat
+            <span className="orokin-badge text-info" title="Quiet hours active">
+              🌙 Quiet hours
             </span>
           )}
           <div className="flex flex-wrap gap-2">
-            <Metric label="Aktif ilan" tone="text-void-teal" title="Botun yönettiği ilanlar / en çok açık ilan"
+            <Metric label="Active listings" tone="text-void-teal" title="Listings managed by the bot / maximum open listings"
               value={`${state.managed.length}/${config.maxListings}`} />
-            <Metric label="Toplam platin" tone="text-price-platinum" title="Satılacak ve sıradaki eşyalar"
+            <Metric label="Total platinum" tone="text-price-platinum" title="Items for sale and queued"
               value={plan ? `${totals.sell + totals.waiting}p` : "–"} />
-            <Metric label="Dukat" tone="text-ducat" title="Baro kiosku için ayrılan parçalar" value={plan ? ducats : "–"} />
+            <Metric label="Ducats" tone="text-ducat" title="Parts set aside for Baro's kiosk" value={plan ? ducats : "–"} />
           </div>
           {config.strategy !== "balanced" && (
             <span className="orokin-badge text-orokin-bright" title={STRATEGIES[config.strategy].hint}>
@@ -530,15 +530,15 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
           )}
           <div className="ml-auto flex flex-wrap gap-2">
             <button className={BTN} disabled={state.mode === "stopped" || state.busy} onClick={() => run("seller_run_now")}>
-              {state.busy ? "Hesaplıyor…" : "Şimdi hesapla"}
+              {state.busy ? "Calculating…" : "Calculate now"}
             </button>
             {botOrders > 0 && (
-              <button className={BTN} onClick={() => setConfirming("clear")}>Botun ilanlarını kaldır</button>
+              <button className={BTN} onClick={() => setConfirming("clear")}>Remove the bot's listings</button>
             )}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 text-11" role="group" aria-label="Hızlı ticaret profilleri">
-          <span className="orokin-eyebrow mr-1">Profil</span>
+        <div className="flex flex-wrap items-center gap-1.5 text-11" role="group" aria-label="Quick trade profiles">
+          <span className="orokin-eyebrow mr-1">Profile</span>
           {(() => {
             const activePreset = detectActivePreset(config);
             return TRADE_PRESETS.map(p => (
@@ -553,44 +553,44 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
           })()}
           <span className="ml-auto text-muted">
             {MODES.find(m => m.id === state.mode)?.hint}
-            {plan ? <> · Envanter {time(plan.inventoryAt)}</> : null}
-            {state.lastCycle ? <> · son karar {time(state.lastCycle)}</> : null}
+            {plan ? <> · Inventory {time(plan.inventoryAt)}</> : null}
+            {state.lastCycle ? <> · last decision {time(state.lastCycle)}</> : null}
           </span>
         </div>
       </section>
 
       {confirming === "live" && (
-        <section className="flex flex-wrap items-center gap-3 rounded-8 border border-warning/60 bg-warning/10 p-3" role="alertdialog" aria-label="Canlı modu onayla">
+        <section className="flex flex-wrap items-center gap-3 rounded-8 border border-warning/60 bg-warning/10 p-3" role="alertdialog" aria-label="Confirm live mode">
           <p className="min-w-60 flex-1 text-12">
-            Bot warframe.market hesabında herkesin göreceği ilanlar açacak
-            {plan ? `: şu anki plana göre ${plan.sell.length} ilan, toplam ${totals.sell}p` : ""}.
-            {config.autoBuy.enabled && ` Otomatik alım açık: ${config.autoBuy.maxBudget}p bütçeyle en çok ${config.autoBuy.maxOrders} alım emri de açacak.`} Senin elle açtığın
-            ilanlara dokunmaz. Oyundaki takası yine sen yaparsın.
+            The bot will post public listings on your warframe.market account
+            {plan ? `: ${plural(plan.sell.length, "listing")} worth ${totals.sell}p under the current plan` : ""}.
+            {config.autoBuy.enabled && ` Auto-buy is on: it will also post up to ${plural(config.autoBuy.maxOrders, "buy order")} with a budget of ${config.autoBuy.maxBudget}p.`} It
+            never touches listings you posted by hand. You still make the in-game trades yourself.
           </p>
-          <button className={`${BTN} !border-success/60 text-success`} onClick={() => run("seller_set_mode", { mode: "live" })}>Canlı satışı başlat</button>
-          <button className={BTN} onClick={() => setConfirming(null)}>Vazgeç</button>
+          <button className={`${BTN} !border-success/60 text-success`} onClick={() => run("seller_set_mode", { mode: "live" })}>Start live selling</button>
+          <button className={BTN} onClick={() => setConfirming(null)}>Cancel</button>
         </section>
       )}
       {confirming === "clear" && (
-        <section className="flex flex-wrap items-center gap-3 rounded-8 border border-danger/60 bg-danger/10 p-3" role="alertdialog" aria-label="İlanları kaldırmayı onayla">
-          <p className="min-w-60 flex-1 text-12">Botun açtığı {botOrders} ilan{state.managedBuys.length > 0 && ` (${state.managedBuys.length} alım emri dahil)`} silinecek ve bot duracak. Kendi ilanların kalır.</p>
-          <button className={`${BTN} !border-danger/60 text-danger`} onClick={() => run("seller_clear_listings")}>{botOrders} ilanı kaldır</button>
-          <button className={BTN} onClick={() => setConfirming(null)}>Vazgeç</button>
+        <section className="flex flex-wrap items-center gap-3 rounded-8 border border-danger/60 bg-danger/10 p-3" role="alertdialog" aria-label="Confirm removing listings">
+          <p className="min-w-60 flex-1 text-12">{plural(botOrders, "listing")} posted by the bot{state.managedBuys.length > 0 && ` (including ${plural(state.managedBuys.length, "buy order")})`} will be deleted and the bot will stop. Your own listings stay up.</p>
+          <button className={`${BTN} !border-danger/60 text-danger`} onClick={() => run("seller_clear_listings")}>Remove {plural(botOrders, "listing")}</button>
+          <button className={BTN} onClick={() => setConfirming(null)}>Cancel</button>
         </section>
       )}
       {shownError && <p className="rounded-6 border border-danger/50 bg-danger/10 px-3 py-2 text-12 text-danger" role="alert">{shownError}</p>}
 
       {lastTrade && (
-        <section className="flex flex-wrap items-center gap-2 rounded-8 border border-success/60 bg-success/10 px-3 py-2 text-12" aria-label="Son takas teşekkürü">
-          <span className="font-semibold">Son takas teşekkürü</span>
+        <section className="flex flex-wrap items-center gap-2 rounded-8 border border-success/60 bg-success/10 px-3 py-2 text-12" aria-label="Thank-you for the last trade">
+          <span className="font-semibold">Thank-you for the last trade</span>
           <span>{lastTrade.player}</span>
           <span className="text-price-platinum">{lastTrade.platinum > 0 ? "+" : ""}{lastTrade.platinum}p</span>
           <code className="min-w-40 flex-1 select-all break-all">{lastTrade.thankYou}</code>
           <span role="status" className={thankYouCopy === "failed" ? "text-warning" : "text-success"}>
-            {thankYouCopy === "copied" ? "Panoya kopyalandı" : thankYouCopy === "failed" ? "Kopyalanamadı, düğmeye bas" : ""}
+            {thankYouCopy === "copied" ? "Copied to the clipboard" : thankYouCopy === "failed" ? "Could not copy, press the button" : ""}
           </span>
-          <button className={BTN} onClick={() => copyThankYou(lastTrade.thankYou)}>Teşekkürü kopyala</button>
-          <button className={BTN} onClick={() => setLastTrade(null)}>Kapat</button>
+          <button className={BTN} onClick={() => copyThankYou(lastTrade.thankYou)}>Copy thank-you</button>
+          <button className={BTN} onClick={() => setLastTrade(null)}>Close</button>
         </section>
       )}
 
@@ -619,7 +619,7 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
           ))}
           {plan && (tab === "sell" || tab === "waiting") && (
             <span className="ml-auto self-center pr-2 text-12 text-muted">
-              Toplam <strong className="text-price-platinum">{totals[tab]}p</strong>
+              Total <strong className="text-price-platinum">{totals[tab]}p</strong>
             </span>
           )}
         </nav>
@@ -627,7 +627,7 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
         {plan && tab === "kept" && <Toolbar view={views.kept} onChange={setView("kept")} />}
         {plan && tab === "ducats" && (
           <Toolbar view={views.ducats} onChange={setView("ducats")}>
-            <CopyButton label="Listeyi kopyala" title="Baro kiosku için: görünen liste, görünen sırayla" disabled={ducatRows.length === 0}
+            <CopyButton label="Copy list" title="For Baro's kiosk: the list as shown, in the order shown" disabled={ducatRows.length === 0}
               text={ducatRows.map(d => `${d.name} ×${d.quantity} (${d.ducats * d.quantity}D)`).join("\n")} />
           </Toolbar>
         )}
@@ -635,16 +635,16 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
         <div className="min-h-0 flex-1 overflow-y-auto" role="tabpanel">
           {!plan && ["sell", "waiting", "ducats", "kept"].includes(tab) && (
             <p className="p-6 text-center text-muted">
-              {state.busy ? "Envanterine ve piyasaya bakıyor, bir dakika kadar sürebilir…" : "Henüz plan yok. Deneme moduna geçince burada görünür."}
+              {state.busy ? "Reading your inventory from FrameForge's local cache and checking the market. This can take up to a minute…" : "No plan yet. It appears here once you switch to Trial mode."}
             </p>
           )}
-          {plan && tab === "sell" && sellTable("sell", sellRows, "Şu an satmaya değer bir şey yok.")}
-          {plan && tab === "waiting" && sellTable("waiting", waitingRows, "Sırada bekleyen yok, hepsi ilanda.")}
+          {plan && tab === "sell" && sellTable("sell", sellRows, "Nothing worth selling right now.")}
+          {plan && tab === "waiting" && sellTable("waiting", waitingRows, "Nothing queued, everything is listed.")}
           {plan && tab === "ducats" && (
-            <Table empty={plan.ducats.length ? NO_MATCH : "Dukata çevrilecek parça yok."} head={<>
-              {sortHeader("ducats")("name", "Parça")}{sortHeader("ducats")("quantity", "Adet", true)}
-              {sortHeader("ducats")("ducats", "Dukat", true)}
-              {sortHeader("ducats")("ratio", "p/100d", true, "100 dukat başına platin: yüksekse satmak daha kârlı olabilir")}
+            <Table empty={plan.ducats.length ? NO_MATCH : "No parts to turn into ducats."} head={<>
+              {sortHeader("ducats")("name", "Part")}{sortHeader("ducats")("quantity", "Qty", true)}
+              {sortHeader("ducats")("ducats", "Ducats", true)}
+              {sortHeader("ducats")("ratio", "p/100d", true, "Platinum per 100 ducats: when high, selling may be more profitable")}
               <th className={TH} />
             </>}>
               {ducatRows.map(d => (
@@ -659,9 +659,9 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
             </Table>
           )}
           {plan && tab === "kept" && (
-            <Table empty={plan.kept.length ? NO_MATCH : "Ayrılan eşya yok."} head={<>
-              {sortHeader("kept")("name", "Eşya")}{sortHeader("kept")("quantity", "Adet", true)}
-              {sortHeader("kept")("reason", "Neden")}<th className={TH} />
+            <Table empty={plan.kept.length ? NO_MATCH : "No items set aside."} head={<>
+              {sortHeader("kept")("name", "Item")}{sortHeader("kept")("quantity", "Qty", true)}
+              {sortHeader("kept")("reason", "Reason")}<th className={TH} />
             </>}>
               {keptRows.map(k => (
                 <tr key={`${k.slug}${k.reason}`} className={ROW}>
@@ -675,9 +675,9 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
           )}
           {tab === "sales" && <SalesStats summary={state.salesSummary} />}
           {tab === "sales" && (
-            <Table empty={state.sales.length ? NO_MATCH : "Program açıkken yaptığın takaslar burada listelenir."} head={<>
-              {sortHeader("sales")("at", "Zaman")}<th className={TH}>Verdiğin</th>
-              {sortHeader("sales")("player", "Oyuncu")}{sortHeader("sales")("platinum", "Platin", true)}<th className={TH} />
+            <Table empty={state.sales.length ? NO_MATCH : "Trades you make while the app is open are listed here."} head={<>
+              {sortHeader("sales")("at", "Time")}<th className={TH}>You gave</th>
+              {sortHeader("sales")("player", "Player")}{sortHeader("sales")("platinum", "Platinum", true)}<th className={TH} />
             </>}>
               {saleRows.map(s => (
                 <tr key={`${s.at}${s.player}`} className={ROW}>
@@ -686,7 +686,7 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
                   <td className={TD}>{s.player}</td>
                   <td className={`${TD} ${NUM} ${s.platinum >= 0 ? "text-success" : "text-danger"}`}>{s.platinum > 0 ? "+" : ""}{s.platinum}p</td>
                   <td className={`${TD} text-right`}>
-                    {s.thankYou && <CopyButton label="Teşekkür kopyala" text={s.thankYou} />}
+                    {s.thankYou && <CopyButton label="Copy thank-you" text={s.thankYou} />}
                   </td>
                 </tr>
               ))}
@@ -694,7 +694,7 @@ function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible }: Pr
           )}
           {tab === "log" && (
             <ul className="p-2 text-12">
-              {state.log.length === 0 && <li className="p-4 text-center text-muted">Henüz kayıt yok.</li>}
+              {state.log.length === 0 && <li className="p-4 text-center text-muted">No log entries yet.</li>}
               {state.log.map(l => (
                 <li key={l.id} className="flex gap-2 px-1 py-0.5">
                   <span className="shrink-0 text-muted tabular-nums">{time(l.at)}</span>

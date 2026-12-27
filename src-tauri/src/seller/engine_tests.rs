@@ -247,7 +247,7 @@ fn an_expired_token_is_renewed_and_a_dead_session_stops_the_seller() {
     rig.engine.finish_cycle(failed, Mode::Live);
     let state = rig.engine.snapshot();
     assert_eq!(state.mode, Mode::Stopped);
-    assert!(state.error.unwrap().contains("tekrar giriş yap"));
+    assert!(state.error.unwrap().contains("Log in again"));
 }
 
 #[test]
@@ -280,19 +280,19 @@ fn a_second_copy_of_the_app_cannot_sell() {
 #[test]
 fn log_line_ids_grow_and_stay_with_their_line() {
     let rig = Rig::new("log-ids", "old");
-    rig.engine.log("info", "bir");
-    rig.engine.log("warn", "iki");
+    rig.engine.log("info", "one");
+    rig.engine.log("warn", "two");
     let before: Vec<(u64, String)> = rig.engine.snapshot().log.into_iter().map(|l| (l.id, l.text)).collect();
     assert!(before[0].0 > before[1].0, "newest first: {before:?}");
 
     // Enough lines to push old ones out of the list.
     for i in 0..LOG_LINES - 1 {
-        rig.engine.log("info", format!("satır {i}"));
+        rig.engine.log("info", format!("line {i}"));
     }
     let after = rig.engine.snapshot().log;
     assert!(after.windows(2).all(|w| w[0].id > w[1].id));
     let kept = after.last().unwrap();
-    assert_eq!((kept.id, kept.text.as_str()), (before[0].0, "iki"));
+    assert_eq!((kept.id, kept.text.as_str()), (before[0].0, "two"));
 }
 
 #[test]
@@ -557,16 +557,16 @@ fn a_whisper_is_judged_against_the_open_listing_not_the_plan() {
     let low = whisper(&rig, "flow (rank 0)", 40);
     assert_eq!((low.listed_price, low.market_value, low.diff_pct), (Some(50), Some(40.0), Some(-20)));
     assert!(!low.accept);
-    assert_eq!(low.verdict, "DİKKAT: İlanından düşük! (ilan: 50p, fark: -20%) — 50p iste.");
+    assert_eq!(low.verdict, "WARNING: Below listed price! (listed: 50p, difference: -20%) — ask for 50p.");
     assert_eq!(low.reply, "/w Bob Hi! My listing is 50p, I can do 50p.");
 
     let exact = whisper(&rig, "flow (rank 0)", 50);
     assert!(exact.accept && exact.diff_pct == Some(0));
-    assert_eq!(exact.verdict, "Tam fiyat (ilan: 50p) — kabul et.");
+    assert_eq!(exact.verdict, "Exact listed price (50p) — accept.");
 
     let high = whisper(&rig, "flow (rank 0)", 55);
     assert!(high.accept && high.diff_pct == Some(10));
-    assert_eq!(high.verdict, "+5p fazla (ilan: 50p) — hemen kabul et!");
+    assert_eq!(high.verdict, "+5p over listed price (50p) — accept now!");
 }
 
 #[test]
@@ -574,7 +574,7 @@ fn an_offer_near_the_price_must_also_be_near_the_value() {
     let judge = |price, value| judge_offer("Bob", "Flow", price, Some(50), value, now());
     let near = judge(45, Some(50.0));
     assert!(near.accept);
-    assert_eq!(near.verdict, "İlana yakın (-10%, ilan: 50p) — kabul edilebilir.");
+    assert_eq!(near.verdict, "Close to listed price (-10%, listed: 50p) — acceptable.");
     assert!(judge(45, None).accept);
     assert!(!judge(45, Some(60.0)).accept, "our listing is already far under the value");
     assert!(!judge(44, Some(40.0)).accept);
@@ -697,7 +697,7 @@ fn the_thank_you_whisper_is_built_from_the_template() {
     assert_eq!(build("Bob", "{player}").as_deref(), Some("/w Bob Bob"));
     assert_eq!(build("Bob", "Ty!\r\nBye\t\u{7}o7\u{2028}").as_deref(), Some("/w Bob Ty! Bye o7"));
     // Non-ASCII at the start must not be cut in the middle.
-    assert_eq!(build("Bob", "çş teşekkürler").as_deref(), Some("/w Bob çş teşekkürler"));
+    assert_eq!(build("Bob", "éñ thanks").as_deref(), Some("/w Bob éñ thanks"));
     for (player, template) in [("", "Ty"), ("  ", "Ty"), ("Bob", ""), ("Bob", " \n ")] {
         assert_eq!(build(player, template), None, "{player:?} {template:?}");
     }
@@ -1120,7 +1120,7 @@ fn a_finished_trade_clears_that_buyer_and_names_the_next() {
     rig.engine.on_trade(&mut offline_worker(), trade("sale", &[], 0, 20), Mode::Trial);
     let state = rig.engine.snapshot();
     assert_eq!(state.offers.iter().map(|o| o.from.as_str()).collect::<Vec<_>>(), ["Cat", "Low", "Ann"]);
-    assert!(state.log.iter().any(|l| l.text == "Sıradaki alıcı hazır: Ann (flow, 20p)"), "longest waiting first");
+    assert!(state.log.iter().any(|l| l.text == "Next buyer ready: Ann (flow, 20p)"), "longest waiting first");
     assert!(copied.lock().unwrap().is_empty(), "the thank-you keeps the clipboard");
 }
 
@@ -1133,7 +1133,7 @@ fn the_last_trade_of_the_day_makes_the_seller_invisible_at_once() {
     assert!(statuses(&rig).is_empty());
     rig.engine.on_trade(&mut worker, trade("trade", &[], 0, 0), Mode::Live);
     assert_eq!(statuses(&rig), ["invisible"]);
-    assert!(rig.engine.snapshot().log.iter().any(|l| l.text.contains("takas hakkın doldu")));
+    assert!(rig.engine.snapshot().log.iter().any(|l| l.text.contains("trades used today")));
 
     // Neither a trial nor a user who manages the status themselves.
     rig.engine.on_trade(&mut worker, trade("trade", &[], 0, 0), Mode::Trial);
@@ -1625,7 +1625,7 @@ fn lowball_shield_tracks_strikes_auto_blocks_and_silences_blocked_buyers() {
     });
     let snap = rig.engine.snapshot();
     assert_eq!(snap.offers.len(), before_count);
-    assert!(snap.log.iter().any(|l| l.text.contains("Engelli alıcı susturuldu")));
+    assert!(snap.log.iter().any(|l| l.text.contains("Blocked buyer muted")));
 
     // Manual block_buyer removes any open offers from that buyer; unblock_buyer restores them.
     rig.engine.block_buyer("LowBaller");
@@ -1651,7 +1651,7 @@ fn reaching_the_daily_goal_makes_the_seller_invisible_at_once() {
     let state = rig.engine.snapshot();
     assert!(state.daily_goal_reached && ran());
     assert_eq!(statuses(&rig), ["invisible"]);
-    assert!(state.log.iter().any(|l| l.text == "Günlük 100p hedefine ulaştın, görünmez oldun."));
+    assert!(state.log.iter().any(|l| l.text == "Daily goal of 100p reached; you are now invisible."));
     // Crossed once: later sales neither resend the status nor start a cycle.
     rig.engine.on_trade(&mut worker, trade("sale", &[], 0, 5), Mode::Live);
     assert_eq!(statuses(&rig).len(), 1);

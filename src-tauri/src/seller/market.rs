@@ -90,9 +90,9 @@ impl LiveMarket {
 
     pub fn load_catalog(&self) -> Result<Catalog, String> {
         load_market_items(&self.wfm, |bytes| {
-            let catalog = Catalog::from_bytes(bytes).map_err(|e| format!("warframe.market eşya listesi okunamadı: {e}"))?;
+            let catalog = Catalog::from_bytes(bytes).map_err(|e| format!("Could not read the warframe.market item list: {e}"))?;
             if catalog.is_empty() {
-                return Err("warframe.market eşya listesi boş geldi".into());
+                return Err("warframe.market item list came back empty".into());
             }
             Ok(catalog)
         })
@@ -106,7 +106,7 @@ impl LiveMarket {
         let wfm = self.wfm.clone();
         let fetch = move || {
             wfm.get_bytes(MIRROR_URL, Duration::from_secs(30))
-                .map_err(|e| format!("Fiyat aynası indirilemedi: {e}"))
+                .map_err(|e| format!("Could not download the price mirror: {e}"))
         };
         // Free the old copy first, so two are never held at once. A failed
         // reload ends the cycle before anything reads the empty map.
@@ -250,7 +250,7 @@ pub(crate) fn load_item_stats(wfm: &Wfm, slug: &str) -> Result<Option<ItemStats>
 fn load_item_stats_in(cache: &Path, wfm: &Wfm, slug: &str) -> Result<Option<ItemStats>, String> {
     // The slug may come from the UI and becomes part of a file name and a URL.
     if slug.is_empty() || slug.contains(['/', '\\', ':', '?', '#', '\0']) || slug.contains("..") {
-        return Err(format!("geçersiz eşya adı: {slug}"));
+        return Err(format!("Invalid item name: {slug}"));
     }
     let stats = cached_at(
         cache.join("stats").join(format!("{slug}.json")),
@@ -406,7 +406,7 @@ fn parse_mirror_bytes(bytes: &[u8]) -> Result<HashMap<Box<str>, Box<[MirrorRecor
         }
     }
 
-    serde_json::from_slice::<Mirror>(bytes).map(|m| m.0).map_err(|e| format!("Fiyat aynası okunamadı: {e}"))
+    serde_json::from_slice::<Mirror>(bytes).map(|m| m.0).map_err(|e| format!("Could not read the price mirror: {e}"))
 }
 
 /// Volume-weighted median price and total volume of a set of buckets.
@@ -562,7 +562,7 @@ mod tests {
         server.join().unwrap();
         assert!(!cache.join("stats/flow.json").exists());
         for slug in ["", "..", "../x", "a/b", r"a\b", "c:x", "a?b"] {
-            assert!(load_item_stats_in(&cache, &wfm, slug).unwrap_err().starts_with("geçersiz"), "{slug:?}");
+            assert!(load_item_stats_in(&cache, &wfm, slug).unwrap_err().starts_with("Invalid item name"), "{slug:?}");
         }
         std::fs::remove_dir_all(cache).unwrap();
     }

@@ -94,12 +94,13 @@ test("the summary counts each status and what can be acted on", () => {
   });
 });
 
-test("status labels are Turkish and follow the order side", () => {
-  assert.equal(auditStatusMeta("undercut").label, "Üstüne çıkıldı");
-  assert.equal(auditStatusMeta("underpriced").label, "Çok ucuz");
-  assert.equal(auditStatusMeta("underpriced", "buy").label, "Fazla yüksek");
-  assert.equal(auditStatusMeta("best").label, "En iyi fiyat");
-  assert.equal(auditStatusMeta("noCompetition").label, "Rakip yok");
+test("status labels follow the order side", () => {
+  assert.equal(auditStatusMeta("undercut").label, "Undercut");
+  assert.equal(auditStatusMeta("undercut", "buy").label, "Outbid");
+  assert.equal(auditStatusMeta("underpriced").label, "Underpriced");
+  assert.equal(auditStatusMeta("underpriced", "buy").label, "Overpaying");
+  assert.equal(auditStatusMeta("best").label, "Best price");
+  assert.equal(auditStatusMeta("noCompetition").label, "No competition");
   assert.notEqual(auditStatusMeta("undercut").hint, auditStatusMeta("undercut", "buy").hint);
   for (const status of ["undercut", "underpriced", "best", "noCompetition"] as const) {
     assert.match(auditStatusMeta(status).tone, /^text-/);

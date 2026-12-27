@@ -25,19 +25,19 @@ export function estimateManualRiven(row: RivenMarketRow, rolled: boolean, buffs:
   const unrolled = row.unrolled_median == null ? null : { median: row.unrolled_median, avg: row.unrolled_avg, rolled: false };
   const reroll = row.rolled_median == null ? null : { median: row.rolled_median, avg: row.rolled_avg, rolled: true };
   const base = rolled ? reroll ?? unrolled : unrolled ?? reroll;
-  if (!base) return { min: null, typical: null, high: null, note: "Bu silah için DE haftalık verisi yok" };
+  if (!base) return { min: null, typical: null, high: null, note: "DE has no weekly data for this weapon" };
 
   const factor = statFactor(buffs, curses);
   const typical = base.median * factor;
   const low = Math.min(Math.max(base.median * 0.6 * factor, row.min), typical);
   let high = (Math.max(base.avg ?? base.median, base.median) + row.stddev) * factor;
   if (row.max > 0) high = Math.min(high, row.max);
-  const fallback = base.rolled === rolled ? "" : ` · ${rolled ? "rolled" : "unrolled"} verisi yok`;
+  const fallback = base.rolled === rolled ? "" : ` · no ${rolled ? "rolled" : "unrolled"} data`;
   return {
     min: Math.round(low),
     typical: Math.round(typical),
     high: Math.round(Math.max(high, typical)),
-    note: `DE haftalık veri · ${base.rolled ? "rolled" : "unrolled"} medyanı${fallback} · ${buffs}+/${curses}- çarpanı ×${factor} (stat kalitesi hesaba katılmaz)`,
+    note: `DE weekly data · ${base.rolled ? "rolled" : "unrolled"} median${fallback} · ${buffs}+/${curses}- multiplier ×${factor} (stat quality is not considered)`,
   };
 }
 

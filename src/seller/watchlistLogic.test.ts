@@ -21,24 +21,24 @@ test("without a price on that side the suggestion is 10", () => {
 const watched = { side: "buy" as const, targetPrice: 40, enabled: true, lastBestPrice: 45, lastCheckedAt: "2026-01-01T00:00:00Z" };
 
 test("the gap is what the price still has to move, in either direction", () => {
-  assert.deepEqual(watchGap(watched), { met: false, gap: 5, label: "Hedefe 5p kaldı" });
-  assert.deepEqual(watchGap({ ...watched, side: "sell", lastBestPrice: 32 }), { met: false, gap: 8, label: "Hedefe 8p kaldı" });
-  assert.deepEqual(watchGap({ ...watched, lastBestPrice: 40 }), { met: true, gap: 0, label: "Hedef tuttu" });
-  assert.deepEqual(watchGap({ ...watched, side: "sell" }), { met: true, gap: 0, label: "Hedef tuttu" });
+  assert.deepEqual(watchGap(watched), { met: false, gap: 5, label: "5p to target" });
+  assert.deepEqual(watchGap({ ...watched, side: "sell", lastBestPrice: 32 }), { met: false, gap: 8, label: "8p to target" });
+  assert.deepEqual(watchGap({ ...watched, lastBestPrice: 40 }), { met: true, gap: 0, label: "Target met" });
+  assert.deepEqual(watchGap({ ...watched, side: "sell" }), { met: true, gap: 0, label: "Target met" });
 });
 
 test("the label says why there is no distance", () => {
-  assert.equal(watchGap({ ...watched, lastBestPrice: null }).label, "Uygun emir yok");
-  assert.equal(watchGap({ ...watched, lastBestPrice: null, lastCheckedAt: null }).label, "Kontrol bekliyor");
-  assert.equal(watchGap({ ...watched, enabled: false }).label, "Duraklatıldı");
+  assert.equal(watchGap({ ...watched, lastBestPrice: null }).label, "No matching orders");
+  assert.equal(watchGap({ ...watched, lastBestPrice: null, lastCheckedAt: null }).label, "Waiting for check");
+  assert.equal(watchGap({ ...watched, enabled: false }).label, "Paused");
 });
 
 test("the last check reads as a short age", () => {
   const now = Date.parse("2026-01-01T12:00:00Z");
-  assert.equal(agoLabel(null, now), "henüz kontrol edilmedi");
-  assert.equal(agoLabel("2026-01-01T11:59:30Z", now), "az önce");
-  assert.equal(agoLabel("2026-01-01T11:55:00Z", now), "5 dk önce");
-  assert.equal(agoLabel("2026-01-01T09:00:00Z", now), "3 sa önce");
+  assert.equal(agoLabel(null, now), "not checked yet");
+  assert.equal(agoLabel("2026-01-01T11:59:30Z", now), "just now");
+  assert.equal(agoLabel("2026-01-01T11:55:00Z", now), "5m ago");
+  assert.equal(agoLabel("2026-01-01T09:00:00Z", now), "3h ago");
 });
 
 test("only whole platinum of at least 1 is a price", () => {

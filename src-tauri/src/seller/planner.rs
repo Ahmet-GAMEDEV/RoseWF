@@ -565,7 +565,7 @@ pub fn holdings<'a>(
         for (part, count) in &set.parts {
             let entry = part_keep.entry(part).or_insert((0, String::new()));
             if saving && *count > entry.0 {
-                *entry = (*count, format!("{} için saklanıyor ({have}/{total} parça)", set.name));
+                *entry = (*count, format!("saved for {} ({have}/{total} parts)", set.name));
             }
         }
     }
@@ -577,7 +577,7 @@ pub fn holdings<'a>(
         for c in components {
             let entry = other_keep.entry(&c.unique_name).or_insert((0, String::new()));
             if !built && c.count > entry.0 {
-                *entry = (c.count, format!("{name} henüz yapılmadı"));
+                *entry = (c.count, format!("{name} not built yet"));
             }
         }
     }
@@ -622,20 +622,20 @@ pub fn holdings<'a>(
             // The two sources disagree on a few parts; plan with the lower value.
             h.ducats = item.ducats.map(|d| known.and_then(|k| k.ducats).map_or(d, |k| k.min(d)));
             (h.keep, h.keep_reason) =
-                part_keep.get(unique.as_str()).cloned().unwrap_or((1, "hangi sete ait olduğu bilinmiyor".into()));
+                part_keep.get(unique.as_str()).cloned().unwrap_or((1, "unknown which set it belongs to".into()));
         } else if item.has_tag("relic") {
             h.kind = Kind::Relic;
         } else if is_mod {
             h.kind = if item.has_tag("arcane_enhancement") { Kind::Arcane } else { Kind::Mod };
             h.free = own.unranked();
             if item.has_tag("requiem") || is_requiem(name) {
-                (h.keep, h.keep_reason) = (h.free, "Requiem modu (Lich için lazım)".into());
+                (h.keep, h.keep_reason) = (h.free, "Requiem mod (needed for Liches)".into());
             } else if h.free == own.amount {
-                (h.keep, h.keep_reason) = (1, "kendi kullanımın için 1 kopya".into());
+                (h.keep, h.keep_reason) = (1, "1 copy for your own use".into());
             }
         } else if known.is_some_and(|k| k.masterable) {
             if !game.mastered.contains(unique) {
-                (h.keep, h.keep_reason) = (1, "henüz ustalaşmadın".into());
+                (h.keep, h.keep_reason) = (1, "not mastered yet".into());
             }
         } else if let Some((keep, why)) = other_keep.get(unique.as_str()) {
             (h.keep, h.keep_reason) = (*keep, why.clone());
@@ -898,9 +898,9 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
                     ducats: None,
                     sales: s,
                     reason: if as_parts > 0.0 {
-                        format!("set olarak {:.0}p, parça parça {as_parts:.0}p", s.value)
+                        format!("{:.0}p as a set, {as_parts:.0}p in parts", s.value)
                     } else {
-                        format!("set olarak {:.0}p, parçaları tek tek para etmiyor", s.value)
+                        format!("{:.0}p as a set, parts are not worth selling alone", s.value)
                     },
                 });
             }
@@ -925,16 +925,16 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         let h = &held[unique];
         let mut quantity = h.spare() - used.get(unique.as_str()).copied().unwrap_or(0);
         let mut reason = match h.kind {
-            Kind::PrimePart => "seti tamam ya da toplanmıyor, fazlalık",
-            Kind::Riven => "kapalı riven",
-            Kind::Relic => "fazla relic",
-            _ if h.keep == 0 => "sende yükseltilmiş kopyası ya da ustalığı var",
-            _ => "fazla kopya",
+            Kind::PrimePart => "spare: set complete or not being collected",
+            Kind::Riven => "veiled riven",
+            Kind::Relic => "spare relic",
+            _ if h.keep == 0 => "you own a ranked copy or have mastered it",
+            _ => "spare copy",
         }
         .to_string();
         if quantity <= 0 && cfg.sell_singles && h.free == 1 && matches!(h.kind, Kind::Mod | Kind::Arcane) && !is_requiem(&h.item.name) && !h.item.has_tag("requiem") {
             quantity = 1;
-            reason = "tek kopya (ayarlardan izin verdin)".into();
+            reason = "only copy (allowed in settings)".into();
         }
         if quantity <= 0 || locked.contains(h.item.slug.as_str()) {
             continue;
@@ -1039,8 +1039,8 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         };
         let trend = Trend::of(c.sales.trend_pct);
         let margin_note = match trend {
-            Trend::Rising if raised.is_some() => Some(format!("Yükseliş (+{:.0}%) · yüksek marj", c.sales.trend_pct)),
-            Trend::Falling => Some(format!("Düşüş ({:.0}%)", c.sales.trend_pct)),
+            Trend::Rising if raised.is_some() => Some(format!("Rising (+{:.0}%) · high margin", c.sales.trend_pct)),
+            Trend::Falling => Some(format!("Falling ({:.0}%)", c.sales.trend_pct)),
             _ => None,
         };
         let buyer = book
@@ -1100,7 +1100,7 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
         .values()
         .filter_map(|h| {
             let (quantity, reason) = if locked.contains(h.item.slug.as_str()) {
-                (h.free, "sen kilitledin".to_string())
+                (h.free, "locked by you".to_string())
             } else if h.kind == Kind::PrimePart {
                 (h.keep.min(h.free), h.keep_reason.clone())
             } else {
@@ -1121,16 +1121,16 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
     let mut notes = Vec::new();
     if reserve_active {
         let left = cfg.daily_trades.saturating_sub(input.trades_today);
-        notes.push(format!("Son {left} takas hakkı kaldı: yalnızca ≥{min_price}p ilanlar açık tutuluyor."));
+        notes.push(format!("Only {left} trade(s) left today: keeping listings ≥{min_price}p only."));
         // `effective_auto_buy` is what switches the buyer off.
         if cfg.auto_buy.enabled {
-            notes.push("Son takas koruması aktif: otomatik alım emirleri duraklatıldı.".into());
+            notes.push("Trade Reserve active: automatic buy orders paused.".into());
         }
     } else if cfg.auto_buy.enabled && out_of_trades(cfg, input.trades_today) {
-        notes.push("Bugünkü takas hakkın doldu: otomatik alım emirleri yenilenene kadar duraklatıldı.".into());
+        notes.push("No trades left today: automatic buy orders paused until the daily reset.".into());
     }
     if let Some(first) = failures.first() {
-        notes.push(format!("{} eşyanın fiyatı alınamadı, bu turda onlara dokunulmadı. İlk hata: {first}", failures.len()));
+        notes.push(format!("Could not price {} item(s); left untouched this cycle. First error: {first}", failures.len()));
     }
     Plan { created_at: now, inventory_at: input.inventory.saved_at, sell: lines, waiting, ducats, kept, unknown, notes, near_sets, buy: Vec::new() }
 }

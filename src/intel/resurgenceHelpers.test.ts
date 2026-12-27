@@ -29,12 +29,12 @@ test("varzia relics sort highest first, missing values last and ties by name", (
   assert.equal(ROWS[0].name, "Axi A10", "the input keeps its order");
 });
 
-test("varzia search folds Turkish letters and matches the relic or its best reward", () => {
+test("varzia search folds dotted and dotless i and matches the relic or its best reward", () => {
   const find = (query: string) => filterVarziaRelics(ROWS, { query, sortBy: "radshareAya" }).map(r => r.name);
-  assert.deepEqual(find("  LİTH "), ["Lith G1"]);
-  assert.deepEqual(find("ıvara"), ["Neo I1"]);
+  assert.deepEqual(find("  L\u0130TH "), ["Lith G1"]);
+  assert.deepEqual(find("\u0131vara"), ["Neo I1"]);
   assert.deepEqual(find("NIKANA"), ["Axi A2"]);
-  assert.deepEqual(find("yok"), []);
+  assert.deepEqual(find("none"), []);
 });
 
 test("the varzia summary picks the best relic per Aya and counts the owned ones", () => {
@@ -68,12 +68,12 @@ test("a lich whisper stays one line and needs a seller", () => {
 });
 
 test("the time left is in days and hours, rounded down", () => {
-  assert.equal(formatDaysLeft(4.5), "4 gün 12 sa");
-  assert.equal(formatDaysLeft(3), "3 gün");
-  assert.equal(formatDaysLeft(1.99), "1 gün 23 sa");
-  assert.equal(formatDaysLeft(0.5), "12 sa");
-  assert.equal(formatDaysLeft(0.01), "< 1 sa");
-  for (let h = 1; h < 24; h++) assert.equal(formatDaysLeft(3 + h / 24), `3 gün ${h} sa`);
+  assert.equal(formatDaysLeft(4.5), "4d 12h");
+  assert.equal(formatDaysLeft(3), "3d");
+  assert.equal(formatDaysLeft(1.99), "1d 23h");
+  assert.equal(formatDaysLeft(0.5), "12h");
+  assert.equal(formatDaysLeft(0.01), "< 1h");
+  for (let h = 1; h < 24; h++) assert.equal(formatDaysLeft(3 + h / 24), `3d ${h}h`);
   for (const none of [null, 0, -2, NaN]) assert.equal(formatDaysLeft(none), "—");
 });
 
@@ -88,7 +88,7 @@ test("the time left of the rotation follows the clock, not the report", () => {
   assert.equal(varziaTime(report, end + day).active, false);
   assert.equal(varziaTime({ ...report, active: false }, end - day).active, false);
   // Without a readable end the report is all there is.
-  for (const expiry of [null, "yakında"])
+  for (const expiry of [null, "soon"])
     assert.deepEqual(varziaTime({ ...report, expiry }, end + day), { active: true, daysLeft: 9, endingSoon: false });
 });
 

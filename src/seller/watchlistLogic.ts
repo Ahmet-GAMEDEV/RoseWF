@@ -39,7 +39,7 @@ export interface WatchAlert {
 
 export const MAX_WATCH_ITEMS = 20;
 
-export const SIDE_LABEL: Record<WatchSide, string> = { buy: "Ucuz satıcı ≤", sell: "Yüksek alıcı ≥" };
+export const SIDE_LABEL: Record<WatchSide, string> = { buy: "Seller at ≤", sell: "Buyer at ≥" };
 
 /** A first target: 10% under the cheapest seller, or 10% over the best buyer. */
 export function suggestedTargetPrice(side: WatchSide, bestSell?: number | null, bestBuy?: number | null): number {
@@ -61,20 +61,20 @@ export function watchGap(item: Pick<WatchItem, "side" | "targetPrice" | "enabled
   const distance = price == null ? null : item.side === "buy" ? price - item.targetPrice : item.targetPrice - price;
   const met = distance != null && distance <= 0;
   const gap = distance == null ? null : Math.max(0, distance);
-  const label = !item.enabled ? "Duraklatıldı"
-    : item.lastCheckedAt == null ? "Kontrol bekliyor"
-    : gap == null ? "Uygun emir yok"
-    : met ? "Hedef tuttu"
-    : `Hedefe ${gap}p kaldı`;
+  const label = !item.enabled ? "Paused"
+    : item.lastCheckedAt == null ? "Waiting for check"
+    : gap == null ? "No matching orders"
+    : met ? "Target met"
+    : `${gap}p to target`;
   return { met, gap, label };
 }
 
 /** How long ago a check ran. */
 export function agoLabel(iso: string | null, now = Date.now()): string {
-  if (!iso) return "henüz kontrol edilmedi";
+  if (!iso) return "not checked yet";
   const minutes = Math.floor((now - Date.parse(iso)) / 60_000);
-  if (minutes < 1) return "az önce";
-  return minutes < 60 ? `${minutes} dk önce` : `${Math.floor(minutes / 60)} sa önce`;
+  if (minutes < 1) return "just now";
+  return minutes < 60 ? `${minutes}m ago` : `${Math.floor(minutes / 60)}h ago`;
 }
 
 /** A typed price as whole platinum, or null when it is not one. */

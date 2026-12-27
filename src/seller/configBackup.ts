@@ -1,8 +1,11 @@
 // Settings as a JSON file, and back. Both directions go through one whitelist,
 // so nothing outside `SellerConfig` is ever written out or taken in.
+import { plural } from "./format.ts";
 import type { SellerConfig, TradeReserve } from "./types";
 
-export const CONFIG_BACKUP_FORMAT = "frameforge-trader-config";
+export const CONFIG_BACKUP_FORMAT = "rosewf-config";
+/** From before the app was renamed; such files are still read, never written. */
+export const LEGACY_CONFIG_BACKUP_FORMAT = "frameforge-trader-config";
 export const CONFIG_BACKUP_VERSION = 1;
 export const MAX_BACKUP_BYTES = 256 * 1024;
 
@@ -137,7 +140,7 @@ interface Report { warnings: string[]; unknown: number }
 function readList(value: unknown[], field: ListField, path: string, report: Report): string[] {
   const texts = value.filter((v): v is string => typeof v === "string");
   if (texts.length < value.length) {
-    report.warnings.push(`${path}: metin olmayan ${value.length - texts.length} öğe atlandı.`);
+    report.warnings.push(`${path}: skipped ${plural(value.length - texts.length, "non-text entry", "non-text entries")}.`);
   }
   const seen = new Set<string>();
   const items = texts.map(text => text.trim()).filter(text => {
@@ -149,7 +152,7 @@ function readList(value: unknown[], field: ListField, path: string, report: Repo
     return true;
   });
   if (items.length > field.maxItems) {
-    report.warnings.push(`${path}: yalnızca ilk ${field.maxItems} öğe alındı.`);
+    report.warnings.push(`${path}: only the first ${field.maxItems} entries were kept.`);
   }
   return items.slice(0, field.maxItems);
 }
@@ -161,7 +164,7 @@ function readValue(value: unknown, field: ValueField, path: string, report: Repo
       if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
       // The backend reads integers and refuses the whole config over a fraction.
       const fixed = Math.min(field.max, Math.max(field.min, Math.round(value)));
-      if (fixed !== value) report.warnings.push(`${path}: değer ${fixed} olarak düzeltildi.`);
+      if (fixed !== value) report.warnings.push(`${path}: value adjusted to ${fixed}.`);
       return fixed;
     }
     case "bool": return typeof value === "boolean" ? value : undefined;
@@ -171,7 +174,7 @@ function readValue(value: unknown, field: ValueField, path: string, report: Repo
       // By code point, so an emoji is not cut in half.
       const chars = [...value];
       if (chars.length <= field.maxChars) return value;
-      report.warnings.push(`${path}: ilk ${field.maxChars} karaktere kısaltıldı.`);
+      report.warnings.push(`${path}: shortened to the first ${field.maxChars} characters.`);
       return chars.slice(0, field.maxChars).join("");
     }
     case "list": return Array.isArray(value) ? readList(value, field, path, report) : undefined;
@@ -195,7 +198,7 @@ function merge(target: Json, source: Json, fields: Fields, prefix: string, repor
     }
     const read = field.kind === "group" ? undefined : readValue(value, field, path, report);
     if (read === undefined) {
-      report.warnings.push(`${path}: geçersiz değer, mevcut ayar korundu.`);
+      report.warnings.push(`${path}: invalid value, kept the current setting.`);
       continue;
     }
     target[key] = read;
@@ -218,43 +221,45 @@ const fail = (error: string): ParseConfigResult => ({ ok: false, error });
 
 /** Settings of a backup file (or a bare config object) over a copy of `fallback`. */
 export function parseConfigImport(text: string, fallback: SellerConfig): ParseConfigResult {
-  if (text.length > MAX_BACKUP_BYTES) return fail("Dosya çok büyük (en fazla 256 KB).");
+  if (text.length > MAX_BACKUP_BYTES) return fail("The file is too large (256 KB at most).");
   // Also drops the byte order mark some editors put in front.
   const trimmed = text.trim();
-  if (!trimmed) return fail("Dosya boş.");
+  if (!trimmed) return fail("The file is empty.");
 
   let data: unknown;
   try {
     data = JSON.parse(trimmed);
   } catch {
-    return fail("Dosya geçerli bir JSON değil.");
+    return fail("The file is not valid JSON.");
   }
-  if (!isObject(data)) return fail("Dosya bir ayar nesnesi içermiyor.");
+  if (!isObject(data)) return fail("The file does not contain a settings object.");
 
   let source: unknown = data;
   if (has(data, "format")) {
-    if (data.format !== CONFIG_BACKUP_FORMAT) return fail("Bu dosya bir FrameForge Trader ayar yedeği değil.");
+    if (data.format !== CONFIG_BACKUP_FORMAT && data.format !== LEGACY_CONFIG_BACKUP_FORMAT) {
+      return fail("This file is not a RoseWF settings backup.");
+    }
     const version = data.version;
     if (typeof version !== "number" || !Number.isInteger(version) || version < 1) {
-      return fail("Yedek dosyasının sürümü geçersiz.");
+      return fail("The backup file has an invalid version.");
     }
     if (version > CONFIG_BACKUP_VERSION) {
-      return fail(`Yedek dosyasının sürümü (${version}) desteklenmiyor; uygulamayı güncelleyin.`);
+      return fail(`Backup file version ${version} is not supported; please update the app.`);
     }
     source = data.config;
   }
-  if (!isObject(source)) return fail("Yedek dosyasında ayarlar bulunamadı.");
+  if (!isObject(source)) return fail("No settings found in the backup file.");
 
   const config = pick(fallback, FIELDS);
   const report: Report = { warnings: [], unknown: 0 };
-  if (merge(config, source, FIELDS, "", report) === 0) return fail("Geçerli bir ayar alanı bulunamadı.");
+  if (merge(config, source, FIELDS, "", report) === 0) return fail("No valid settings found.");
   // Counted, not named: the name itself may be something private.
-  if (report.unknown > 0) report.warnings.push(`${report.unknown} bilinmeyen alan yok sayıldı.`);
+  if (report.unknown > 0) report.warnings.push(`Ignored ${plural(report.unknown, "unknown field")}.`);
   return { ok: true, config: config as unknown as SellerConfig, warnings: report.warnings };
 }
 
 /** Dated by the user's own calendar day, not the UTC one. */
 export function backupFilename(now: Date = new Date()): string {
   const pad = (n: number, width = 2) => String(n).padStart(width, "0");
-  return `frameforge-trader-ayarlar-${pad(now.getFullYear(), 4)}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.json`;
+  return `rosewf-settings-${pad(now.getFullYear(), 4)}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.json`;
 }

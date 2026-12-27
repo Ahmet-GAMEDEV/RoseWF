@@ -77,7 +77,7 @@ export function filterMissionFarms(rows: readonly MissionFarmRow[], filter: Miss
     .filter(r => (gameMode === 'all' || r.game_mode === gameMode)
       && (!wanted || fold(r.node).includes(wanted) || fold(r.game_mode).includes(wanted)
         || r.top_drops.some(d => fold(d.name).includes(wanted))))
-    .sort((a, b) => compare(a, b) || a.node.localeCompare(b.node, "tr"));
+    .sort((a, b) => compare(a, b) || a.node.localeCompare(b.node, "en"));
 }
 
 const isCorruptedVault = (row: MissionFarmRow) => row.game_mode === 'Corrupted Vault' || row.node.includes('Orokin Vault');

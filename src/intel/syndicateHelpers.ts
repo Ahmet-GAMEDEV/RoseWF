@@ -15,7 +15,7 @@ export const SYNDICATES: readonly Syndicate[] = [
   { id: "red_veil", label: "Red Veil", group: "main" },
   { id: "new_loka", label: "New Loka", group: "main" },
   { id: "simaris", label: "Cephalon Simaris", group: "extra" },
-  { id: "kahl", label: "Kahl (Archon Modları)", group: "extra" },
+  { id: "kahl", label: "Kahl (Archon Mods)", group: "extra" },
 ];
 
 /** The remembered choice. Anything unreadable or unknown is dropped: an id without a chip could not be unticked. */
@@ -133,13 +133,13 @@ export function summarizeDucanator(rows: DucanatorRow[]): DucanatorSummary {
   return { best: liquid[0] ?? sorted[0] ?? null, liquid: liquid.length, ownedRows: rows.filter(r => r.owned > 0).length };
 }
 
-/** The two largest units until `iso`: "2 gün 5 sa", "4 sa 18 dk", "12 dk". "—" once it has passed. */
+/** The two largest units until `iso`: "2d 5h", "4h 18m", "12m". "—" once it has passed. */
 export function formatCountdown(iso: string | null, nowMs: number): string {
   const left = iso == null ? NaN : Date.parse(iso) - nowMs;
   if (!(left > 0)) return "—";
   const minutes = Math.floor(left / 60_000);
   const hours = Math.floor(minutes / 60);
-  if (hours >= 24) return `${Math.floor(hours / 24)} gün ${hours % 24} sa`;
-  if (hours > 0) return `${hours} sa ${minutes % 60} dk`;
-  return minutes > 0 ? `${minutes} dk` : "1 dk'dan az";
+  if (hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+  if (hours > 0) return `${hours}h ${minutes % 60}m`;
+  return minutes > 0 ? `${minutes}m` : "< 1m";
 }

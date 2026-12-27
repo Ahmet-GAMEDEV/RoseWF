@@ -25,16 +25,16 @@ test("an offer without a stage is new", () => {
 test("the age is whole seconds, 0 for a future or unreadable date", () => {
   assert.equal(offerAgeSec(offer(42.9), NOW), 42);
   assert.equal(offerAgeSec(offer(-30), NOW), 0);
-  assert.equal(offerAgeSec(offer(0, { at: "bozuk" }), NOW), 0);
+  assert.equal(offerAgeSec(offer(0, { at: "broken" }), NOW), 0);
 });
 
 test("the age reads in seconds, minutes, then hours", () => {
-  assert.equal(formatOfferAge(0), "0 sn");
-  assert.equal(formatOfferAge(59), "59 sn");
-  assert.equal(formatOfferAge(60), "1 dk");
-  assert.equal(formatOfferAge(3599), "59 dk");
-  assert.equal(formatOfferAge(3600), "1 sa 0 dk");
-  assert.equal(formatOfferAge(4320), "1 sa 12 dk");
+  assert.equal(formatOfferAge(0), "0s");
+  assert.equal(formatOfferAge(59), "59s");
+  assert.equal(formatOfferAge(60), "1m");
+  assert.equal(formatOfferAge(3599), "59m");
+  assert.equal(formatOfferAge(3600), "1h 0m");
+  assert.equal(formatOfferAge(4320), "1h 12m");
 });
 
 test("urgency turns at 90 and 240 seconds, never for a finished offer", () => {
@@ -61,7 +61,7 @@ test("one buyer's offers become one group, whatever the letter case", () => {
     urgency: "warn",
     allDone: false,
     bundleInvite: "/invite Winter.Mine",
-    bundleSummary: "2 eşya · 95p",
+    bundleSummary: "2 items · 95p",
   });
   assert.equal(groupOffersByBuyer(offers, NOW).length, 2);
 });
@@ -76,7 +76,7 @@ test("a finished offer no longer ages its group, makes it acceptable or adds to 
   assert.equal(group.hasAcceptable, false);
   assert.equal(group.pendingCount, 1);
   assert.equal(group.totalPlat, 35);
-  assert.equal(group.bundleSummary, "1 eşya · 5p");
+  assert.equal(group.bundleSummary, "1 item · 5p");
 });
 
 test("a fully finished group keeps its summary but waits for nothing", () => {
@@ -85,7 +85,7 @@ test("a fully finished group keeps its summary but waits for nothing", () => {
   assert.equal(group.oldestPendingAt, null);
   assert.equal(group.maxAgeSec, 0);
   assert.equal(group.urgency, "fresh");
-  assert.equal(group.bundleSummary, "1 eşya · 30p");
+  assert.equal(group.bundleSummary, "1 item · 30p");
 });
 
 test("groups go acceptable, too low, done; the longest waiting first", () => {
@@ -106,7 +106,7 @@ test("the next offer is the oldest one that is new and acceptable", () => {
   const offers = [
     offer(10), next,
     offer(300, { stage: "invited" }), offer(400, { stage: "done" }), offer(500, { accept: false }),
-    offer(0, { at: "bozuk" }),
+    offer(0, { at: "broken" }),
   ];
   assert.equal(nextActionableOffer(offers), next);
   assert.equal(nextActionableOffer(offers.slice(2, 5)), null);

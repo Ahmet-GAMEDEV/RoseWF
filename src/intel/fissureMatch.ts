@@ -30,7 +30,7 @@ export interface WorldCycle {
   name: string;
   /** "night" | "day" | "warm" | "cold" | "fass" | "vome" | "grineer" | "corpus" */
   state: string;
-  /** The state in Turkish. */
+  /** The state as shown to the player. */
   state_label: string;
   /** The state worth playing for, such as night on Cetus. */
   is_bonus: boolean;
@@ -101,12 +101,12 @@ export function remainingSeconds(expiry: string | null, nowMs: number): number |
   return Number.isFinite(end) ? Math.floor((end - nowMs) / 1000) : null;
 }
 
-/** "1d 35s" is minutes and seconds; from an hour on, "1s 2d" is hours and minutes. */
+/** "1m 35s" is minutes and seconds; from an hour on, "1h 2m" is hours and minutes. */
 export function formatRemaining(seconds: number | null): string {
   if (seconds === null) return "—";
-  if (seconds <= 0) return "Bitti";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}d ${Math.floor(seconds % 60)}s`;
-  return `${Math.floor(seconds / 3600)}s ${Math.floor((seconds % 3600) / 60)}d`;
+  if (seconds <= 0) return "Ended";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${Math.floor(seconds % 60)}s`;
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
 }
 
 type TierPicks = Pick<MatchedFissure, "topRelics" | "ownedMatchCount" | "usedCatalogFallback">;

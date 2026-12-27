@@ -2,12 +2,12 @@
 import type { SellLine, Strategy } from "./types";
 
 export const STRATEGIES: Record<Strategy, { label: string; hint: string }> = {
-  balanced: { label: "Dengeli", hint: "Fiyat ve satış hızını birlikte gözetir." },
+  balanced: { label: "Balanced", hint: "Weighs price and sales speed together." },
   fastCash: {
-    label: "Hızlı Nakit",
-    hint: "Çok satan eşyalar öne geçer, fiyat en ucuz satıcıya eşitlenir. En düşük fiyatın ve gerçek değerin %60'ının altına inmez.",
+    label: "Fast Cash",
+    hint: "Best-selling items go first, priced to match the cheapest seller. Never goes below your minimum price or 60% of the real value.",
   },
-  maxPlatPerTrade: { label: "Takas Başına Maks. Platin", hint: "Pahalı eşyalar öne geçer, günlük takas hakkın en verimli kullanılır." },
+  maxPlatPerTrade: { label: "Max Platinum per Trade", hint: "Expensive items go first, making the most of your daily trades." },
 };
 
 /** Text from outside as one chat line: a pasted line break would send what follows. */
@@ -21,8 +21,11 @@ export function busyWhisper(player: string): string {
 }
 
 export const KINDS: Record<SellLine["kind"], string> = {
-  set: "Set", primePart: "Prime parça", mod: "Mod", arcane: "Arcane", relic: "Relic", riven: "Riven", other: "Diğer",
+  set: "Set", primePart: "Prime part", mod: "Mod", arcane: "Arcane", relic: "Relic", riven: "Riven", other: "Other",
 };
+
+/** "1 trade", "5 trades". */
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export const lineValue = (l: SellLine) => l.price * l.quantity;
 export const totalValue = (lines: SellLine[]) => lines.reduce((sum, l) => sum + lineValue(l), 0);
@@ -34,7 +37,7 @@ export const signed =(platinum: number) => `${platinum > 0 ? "+" : ""}${platinum
 
 export function detail(l: SellLine) {
   const parts = [KINDS[l.kind]];
-  if (l.rank != null) parts.push(`seviye ${l.rank}`);
+  if (l.rank != null) parts.push(`rank ${l.rank}`);
   if (l.subtype) parts.push(l.subtype);
   return parts.join(" · ");
 }

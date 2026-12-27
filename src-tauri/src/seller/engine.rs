@@ -565,7 +565,7 @@ impl Engine {
         let lock = open_lock(&dir);
         let engine = Self { dir, inner: Mutex::new(Inner { store, version: 1, ..Default::default() }), wake: Condvar::new(), save_lock: Mutex::new(0), unsaved: AtomicBool::new(false), wfm, notify, clipboard: Box::new(platform::copy_to_clipboard), holding_game_data: AtomicBool::new(false), holding_catalog: AtomicBool::new(false), _lock: lock };
         if engine._lock.is_none() {
-            engine.lock().error = Some("Program zaten açık. Bu pencereyi kapatıp diğerini kullan.".into());
+            engine.lock().error = Some("RoseWF is already running. Close this window and use the other one.".into());
         }
         Arc::new(engine)
     }
@@ -604,7 +604,7 @@ impl Engine {
         match serde_json::to_vec(&inner.store) {
             Ok(json) => Some((inner.save_seq, json)),
             Err(e) => {
-                tracing::error!("durum kaydedilemedi: {e}");
+                tracing::error!("could not save the state: {e}");
                 None
             }
         }
@@ -625,7 +625,7 @@ impl Engine {
             }
             Err(e) => {
                 self.unsaved.store(true, Ordering::Relaxed);
-                tracing::error!("durum kaydedilemedi: {e}");
+                tracing::error!("could not save the state: {e}");
             }
         }
     }
@@ -684,10 +684,10 @@ impl Engine {
 
     pub fn set_mode(&self, mode: Mode) -> Result<(), String> {
         if mode != Mode::Stopped && self._lock.is_none() {
-            return Err("Program zaten açık; ikinci kopya satış yapamaz.".into());
+            return Err("RoseWF is already running; a second copy cannot sell.".into());
         }
         if mode == Mode::Live && self.wfm.identity().is_none() {
-            return Err("Canlı mod için önce warframe.market hesabına giriş yap (İlanlar ve mesajlar sekmesi).".into());
+            return Err("Log in to warframe.market first to use live mode (Listings & Messages tab).".into());
         }
         let (previous, prepared) = {
             let mut inner = self.lock();
@@ -701,9 +701,9 @@ impl Engine {
         self.flush_save(prepared);
         if previous != mode {
             self.log("info", match mode {
-                Mode::Stopped => "Durduruldu. Açık ilanlar yerinde duruyor.",
-                Mode::Trial => "Deneme modu başladı: karar veriyor, hiçbir ilan açmıyor.",
-                Mode::Live => "Canlı mod başladı: ilanları açıp güncelleyecek.",
+                Mode::Stopped => "Stopped. Open listings stay as they are.",
+                Mode::Trial => "Trial mode started: making decisions without posting any listings.",
+                Mode::Live => "Live mode started: listings will be posted and updated.",
             });
         }
         self.wake.notify_all();
@@ -740,7 +740,7 @@ impl Engine {
 
     pub fn clear_listings(&self) -> Result<(), String> {
         if self.wfm.identity().is_none() {
-            return Err("Önce warframe.market hesabına giriş yap.".into());
+            return Err("Log in to warframe.market first.".into());
         }
         // Otherwise a live cycle would put them straight back.
         self.set_mode(Mode::Stopped)?;
@@ -791,7 +791,7 @@ impl Engine {
         };
         let buyer = planner::single_line(&offer.from);
         if buyer.is_empty() || buyer == "Unknown" {
-            return Err("Alıcı adı geçersiz.".into());
+            return Err("Invalid buyer name.".into());
         }
         let invite = format!("/invite {buyer}");
         (self.clipboard)(&invite)?;
@@ -806,7 +806,7 @@ impl Engine {
             inner.bump();
         }
         offer.stage = OfferStage::Invited;
-        self.log("info", format!("Sıradaki davet panoya kopyalandı: {invite}"));
+        self.log("info", format!("Next invite copied to clipboard: {invite}"));
         Ok(Some(offer))
     }
 
@@ -833,7 +833,7 @@ impl Engine {
         drop(inner);
         self.flush_save(prepared);
         if !exists {
-            self.log("info", format!("Alıcı kara listeye alındı: {clean}"));
+            self.log("info", format!("Buyer added to the blocklist: {clean}"));
         }
     }
 
@@ -1021,7 +1021,7 @@ impl Engine {
             return;
         };
         let expired = e.contains("HTTP 401") || e.contains("Not logged in");
-        let text = if expired { "warframe.market oturumu sona erdi, tekrar giriş yap.".to_string() } else { e };
+        let text = if expired { "Your warframe.market session has expired. Log in again.".to_string() } else { e };
         let repeated = inner.error.as_deref() == Some(text.as_str());
         inner.error = Some(text.clone());
         if expired && inner.mode == Mode::Live {
@@ -1124,7 +1124,7 @@ impl Engine {
                 &mut buy_unknown,
             );
             if !buy_unknown.is_empty() {
-                plan.notes.push(format!("{} alım adayının fiyatı alınamadı, alım emirlerine dokunulmadı.", buy_unknown.len()));
+                plan.notes.push(format!("Could not price {} buy candidate(s); their buy orders were left untouched.", buy_unknown.len()));
             }
         }
         let plan = Arc::new(plan);
@@ -1135,10 +1135,10 @@ impl Engine {
         self.lock().set_plan(plan.clone());
 
         let Some((mut orders, mut buy_orders)) = orders else {
-            self.log("info", format!("Deneme: {} ilan açardım, toplam {total}p.", plan.sell.len()));
+            self.log("info", format!("Trial: would post {} listing(s), {total}p in total.", plan.sell.len()));
             if !plan.buy.is_empty() {
                 let bids: u32 = plan.buy.iter().map(|l| l.bid * l.quantity).sum();
-                self.log("info", format!("Deneme: {} alım emri açardım, toplam {bids}p.", plan.buy.len()));
+                self.log("info", format!("Trial: would post {} buy order(s), {bids}p in total.", plan.buy.len()));
             }
             return Ok(());
         };
@@ -1164,7 +1164,7 @@ impl Engine {
         let age = (now - plan.inventory_at).num_hours();
         let may_grow = age < INVENTORY_MAX_AGE_HOURS;
         if !may_grow {
-            self.log("warn", format!("Envanter {age} saatlik. FrameForge'u açıp taratana kadar yeni ilan açmıyorum."));
+            self.log("warn", format!("Inventory is {age} hours old. No new listings until you open FrameForge and let it scan."));
         }
         let (outcome, prepared) = {
             let mut inner = self.lock();
@@ -1200,7 +1200,7 @@ impl Engine {
         };
         self.flush_save(prepared);
         if !outcome.released.is_empty() {
-            self.log("info", format!("{} ilanı elle değiştirmişsin, onlara artık karışmıyorum.", outcome.released.len()));
+            self.log("info", format!("You edited {} listing(s) by hand; leaving them alone from now on.", outcome.released.len()));
         }
         let lines: HashMap<&str, &SellLine> = plan.sell.iter().map(|l| (l.key.as_str(), l)).collect();
         let (mut created, mut updated, mut deleted) = (0, 0, 0);
@@ -1216,17 +1216,17 @@ impl Engine {
                     match self.authed(|w| w.create_order(&order)) {
                         Ok(answer) => {
                             let Some(id) = answer["id"].as_str() else {
-                                return Err(format!("{}: ilan açıldı ama numarası gelmedi", line.name));
+                                return Err(format!("{}: listing posted, but no ID came back", line.name));
                             };
                             self.remember(id, line, now);
                             created += 1;
                         }
                         Err(e) if e.contains("HTTP 401") => return Err(e),
                         Err(e) if e.to_lowercase().contains("limit") => {
-                            self.log("warn", format!("warframe.market ilan sınırına takıldı, bu turda yeni ilan yok ({e})"));
+                            self.log("warn", format!("warframe.market listing limit reached, no new listings this cycle ({e})"));
                             break;
                         }
-                        Err(e) => self.log("error", format!("{} ilana konamadı: {e}", line.name)),
+                        Err(e) => self.log("error", format!("Could not list {}: {e}", line.name)),
                     }
                 }
                 Action::Update { order_id, key, price, quantity } => {
@@ -1244,7 +1244,7 @@ impl Engine {
                             updated += 1;
                         }
                         Err(e) if e.contains("HTTP 401") => return Err(e),
-                        Err(e) => self.log("error", format!("{key} güncellenemedi: {e}")),
+                        Err(e) => self.log("error", format!("Could not update {key}: {e}")),
                     }
                 }
                 Action::Delete { order_id, key } => match self.authed(|w| w.delete_order(&order_id)) {
@@ -1253,12 +1253,12 @@ impl Engine {
                         deleted += 1;
                     }
                     Err(e) if e.contains("HTTP 401") => return Err(e),
-                    Err(e) => self.log("error", format!("{key} kaldırılamadı: {e}")),
+                    Err(e) => self.log("error", format!("Could not remove {key}: {e}")),
                 },
             }
         }
         if created + updated + deleted > 0 {
-            self.log("info", format!("{created} ilan açıldı, {updated} güncellendi, {deleted} kaldırıldı."));
+            self.log("info", format!("Listings: {created} posted, {updated} updated, {deleted} removed."));
             (self.notify)(Notice::ListingsChanged);
         }
         Ok(())
@@ -1311,7 +1311,7 @@ impl Engine {
         };
         self.flush_save(prepared);
         if !outcome.released.is_empty() {
-            self.log("info", format!("{} alım emrini elle değiştirmişsin, onlara artık karışmıyorum.", outcome.released.len()));
+            self.log("info", format!("You edited {} buy order(s) by hand; leaving them alone from now on.", outcome.released.len()));
         }
         let lines: HashMap<&str, &BuyLine> = plan.buy.iter().map(|l| (l.key.as_str(), l)).collect();
         let (mut created, mut updated, mut deleted) = (0, 0, 0);
@@ -1335,17 +1335,17 @@ impl Engine {
                     match self.authed(|w| w.create_order(&new_buy_order(line))) {
                         Ok(answer) => {
                             let Some(id) = answer["id"].as_str() else {
-                                return Err(format!("{}: alım emri açıldı ama numarası gelmedi", line.name));
+                                return Err(format!("{}: buy order posted, but no ID came back", line.name));
                             };
                             self.remember_buy(id, line, now);
                             created += 1;
                         }
                         Err(e) if e.contains("HTTP 401") => return Err(e),
                         Err(e) if e.to_lowercase().contains("limit") => {
-                            self.log("warn", format!("warframe.market emir sınırına takıldı, bu turda yeni alım emri yok ({e})"));
+                            self.log("warn", format!("warframe.market order limit reached, no new buy orders this cycle ({e})"));
                             break;
                         }
-                        Err(e) => self.log("error", format!("{} için alım emri açılamadı: {e}", line.name)),
+                        Err(e) => self.log("error", format!("Could not post a buy order for {}: {e}", line.name)),
                     }
                 }
                 Action::Update { order_id, key, price, quantity } => {
@@ -1369,7 +1369,7 @@ impl Engine {
                             updated += 1;
                         }
                         Err(e) if e.contains("HTTP 401") => return Err(e),
-                        Err(e) => self.log("error", format!("{key} alım emri güncellenemedi: {e}")),
+                        Err(e) => self.log("error", format!("Could not update buy order {key}: {e}")),
                     }
                 }
                 Action::Delete { order_id, key } => match self.authed(|w| w.delete_order(&order_id)) {
@@ -1378,12 +1378,12 @@ impl Engine {
                         deleted += 1;
                     }
                     Err(e) if e.contains("HTTP 401") => return Err(e),
-                    Err(e) => self.log("error", format!("{key} alım emri kaldırılamadı: {e}")),
+                    Err(e) => self.log("error", format!("Could not remove buy order {key}: {e}")),
                 },
             }
         }
         if created + updated + deleted > 0 {
-            self.log("info", format!("{created} alım emri açıldı, {updated} güncellendi, {deleted} kaldırıldı."));
+            self.log("info", format!("Buy orders: {created} posted, {updated} updated, {deleted} removed."));
             (self.notify)(Notice::ListingsChanged);
         }
         Ok(())
@@ -1487,13 +1487,13 @@ impl Engine {
         if worker.status.as_ref().map(|s| s.0.as_str()) != Some(want) {
             let quiet = planner::is_quiet_hour(Local::now().hour() as u8, &config.quiet_hours) && config.quiet_hours.go_invisible;
             self.log("info", match want {
-                _ if out_of_trades(today, config) => format!("Bugünkü {} takas hakkın doldu, görünmez oldun.", today.trades),
-                _ if quiet => "Sessiz saatler aktif, görünmez oldun.".to_string(),
-                _ if hides_at_goal(today, config) => format!("Günlük {}p hedefine ulaştın, görünmez oldun.", config.daily_plat_goal),
-                _ if !game_running => "Warframe kapalı, görünmez oldun.".to_string(),
-                "ingame" => "Durum: oyunda. Alıcılar sana yazabilir.".to_string(),
-                "online" => "Görevdesin, durum: çevrimiçi.".to_string(),
-                _ => "Görevdesin, görünmez oldun.".to_string(),
+                _ if out_of_trades(today, config) => format!("All {} trades used today; you are now invisible.", today.trades),
+                _ if quiet => "Quiet hours active; you are now invisible.".to_string(),
+                _ if hides_at_goal(today, config) => format!("Daily goal of {}p reached; you are now invisible.", config.daily_plat_goal),
+                _ if !game_running => "Warframe is closed; you are now invisible.".to_string(),
+                "ingame" => "Status: in game. Buyers can message you.".to_string(),
+                "online" => "In a mission; status: online.".to_string(),
+                _ => "In a mission; you are now invisible.".to_string(),
             });
         }
         worker.status = Some((want.to_string(), Instant::now()));
@@ -1511,7 +1511,7 @@ impl Engine {
         }
         let sent = self.send_status(worker, want, game_running, today, config);
         if let Err(e) = &sent {
-            self.log("error", format!("Durum güncellenemedi: {e}"));
+            self.log("error", format!("Could not update status: {e}"));
         }
         sent.is_ok()
     }
@@ -1658,7 +1658,7 @@ impl Engine {
             }
             match collect_trade_completion(&lines, &mut reader.trade) {
                 (true, Some(trade)) => events.push(Event::Trade(trade)),
-                (true, None) => self.log("warn", "Bir takas bitti ama ayrıntısı okunamadı."),
+                (true, None) => self.log("warn", "A trade finished, but its details could not be read."),
                 _ => {}
             }
             release_excess(&mut reader.carry);
@@ -1685,7 +1685,7 @@ impl Engine {
             thank_you: None,
         };
         if trade.trade_type == "sale" {
-            self.log("sale", format!("Satıldı: {} → {} ({}p)", sale.items.join(", "), sale.player, sale.platinum));
+            self.log("sale", format!("Sold: {} → {} ({}p)", sale.items.join(", "), sale.player, sale.platinum));
         }
         let (auto_copy, prepared, config, before, today, next_buyer);
         {
@@ -1720,7 +1720,7 @@ impl Engine {
             if out_of_trades(today, &config) {
                 let game_running = self.lock().game_running;
                 if let Err(e) = self.send_status(worker, "invisible", game_running, today, &config) {
-                    self.log("error", format!("Durum güncellenemedi: {e}"));
+                    self.log("error", format!("Could not update status: {e}"));
                 }
             } else if crossed {
                 self.sync_status(worker, &config);
@@ -1734,7 +1734,7 @@ impl Engine {
         }
         // Only said, never copied: the clipboard may hold the thank-you.
         if let Some(o) = next_buyer {
-            self.log("info", format!("Sıradaki alıcı hazır: {} ({}, {}p)", o.from, o.item, o.price));
+            self.log("info", format!("Next buyer ready: {} ({}, {}p)", o.from, o.item, o.price));
         }
         if trade.trade_type == "sale" {
             (self.notify)(Notice::Sale(sale.clone()));
@@ -1744,14 +1744,14 @@ impl Engine {
         }
         if trade.trade_type == "purchase" && mode == Mode::Live && config.auto_close_buy_orders {
             if let Err(e) = self.close_bought(worker, &trade) {
-                self.log("error", format!("Alım emri kapatılamadı: {e}"));
+                self.log("error", format!("Could not close the buy order: {e}"));
             }
         }
         if trade.offered_items.is_empty() {
             return;
         }
         if let Err(e) = self.settle_trade(worker, &trade, mode) {
-            self.log("error", format!("Satış sonrası ilan güncellenemedi: {e}"));
+            self.log("error", format!("Could not update the listing after the sale: {e}"));
         }
         if mode != Mode::Stopped {
             self.lock().run_now = true;
@@ -1858,7 +1858,7 @@ impl Engine {
                 }
             }
             let name = orders.iter().find(|o| o.id == id).map_or("?", |o| o.name.as_str());
-            self.log("info", format!("Alım emri güncellendi: {name} ×{n} alındı."));
+            self.log("info", format!("Buy order updated: bought {name} ×{n}."));
         }
         if closed {
             (self.notify)(Notice::ListingsChanged);
@@ -1915,17 +1915,17 @@ impl Engine {
         };
         self.flush_save(prepared);
         if blocked {
-            self.log("info", format!("Engelli alıcı susturuldu: {} ({}, {}p)", w.from, item, price));
+            self.log("info", format!("Blocked buyer muted: {} ({}, {}p)", w.from, item, price));
             return;
         }
         let Some(mut offer) = offer.take() else { return };
         if let Some(name) = auto_blocked_name {
             self.log(
                 "warn",
-                format!("{name} {} kez düşük teklif gönderdiği için otomatik kara listeye alındı.", offer.lowball_strikes),
+                format!("{name} was blocklisted automatically after {} lowball offers.", offer.lowball_strikes),
             );
         }
-        self.log("offer", format!("{} → {} için {}p teklif etti. {}", offer.from, offer.item, offer.price, offer.verdict));
+        self.log("offer", format!("{} → {}: offered {}p. {}", offer.from, offer.item, offer.price, offer.verdict));
         offer.auto_copied = self.copy_for_offer(&offer);
         match offer.auto_copied.as_deref() {
             Some("invite") => offer.stage = OfferStage::Invited,
@@ -1974,13 +1974,13 @@ impl Engine {
                 Ok(()) => removed += 1,
                 Err(e) if e.contains("HTTP 404") => {}
                 Err(e) => {
-                    self.log("error", format!("İlan kaldırılamadı: {e}"));
+                    self.log("error", format!("Could not remove the listing: {e}"));
                     continue;
                 }
             }
             self.forget(&id);
         }
-        self.log("info", format!("Botun açtığı {removed} ilan kaldırıldı."));
+        self.log("info", format!("Removed {removed} listing(s) posted by the bot."));
         (self.notify)(Notice::ListingsChanged);
     }
 }
@@ -2224,18 +2224,18 @@ fn judge_offer(from: &str, item: &str, price: u32, asking: Option<u32>, value: O
             let near = f64::from(price) >= 0.9 * f64::from(ask) && value.is_none_or(|v| f64::from(price) >= 0.85 * v);
             let invite = format!("/w {from} Hi! Sure, inviting you now.");
             if price > ask {
-                (true, format!("+{}p fazla (ilan: {ask}p) — hemen kabul et!", price - ask), invite)
+                (true, format!("+{}p over listed price ({ask}p) — accept now!", price - ask), invite)
             } else if price == ask {
-                (true, format!("Tam fiyat (ilan: {ask}p) — kabul et."), invite)
+                (true, format!("Exact listed price ({ask}p) — accept."), invite)
             } else if near {
-                let verdict = format!("İlana yakın ({diff}%, ilan: {ask}p) — kabul edilebilir.");
+                let verdict = format!("Close to listed price ({diff}%, listed: {ask}p) — acceptable.");
                 (true, verdict, format!("/w {from} Hi! OK for {price}p, inviting you now."))
             } else {
-                let verdict = format!("DİKKAT: İlanından düşük! (ilan: {ask}p, fark: {diff}%) — {ask}p iste.");
+                let verdict = format!("WARNING: Below listed price! (listed: {ask}p, difference: {diff}%) — ask for {ask}p.");
                 (false, verdict, format!("/w {from} Hi! My listing is {ask}p, I can do {ask}p."))
             }
         }
-        None => (false, "Bu eşya satış planımda yok, kararı sen ver.".to_string(), format!("/w {from} Hi! Sorry, not for sale right now.")),
+        None => (false, "Not in the current sell plan — your call.".to_string(), format!("/w {from} Hi! Sorry, not for sale right now.")),
     };
     let buyer = planner::single_line(from);
     let counter_reply = (!accept)

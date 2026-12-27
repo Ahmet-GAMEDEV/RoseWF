@@ -417,8 +417,8 @@ fn the_plan_says_what_the_trend_did() {
         (l.price, l.trend, l.margin_note.clone())
     };
     let p = w.plan();
-    assert_eq!(line(&p, "up"), (23, Trend::Rising, Some("Yükseliş (+30%) · yüksek marj".into())));
-    assert_eq!(line(&p, "down"), (20, Trend::Falling, Some("Düşüş (-20%)".into())));
+    assert_eq!(line(&p, "up"), (23, Trend::Rising, Some("Rising (+30%) · high margin".into())));
+    assert_eq!(line(&p, "down"), (20, Trend::Falling, Some("Falling (-20%)".into())));
     assert_eq!(line(&p, "flat"), (20, Trend::Stable, None));
 
     w.cfg.rising_margin_pct = 0;
@@ -455,7 +455,7 @@ fn locked_slugs_are_trimmed_and_listed_once_in_order() {
 fn the_thank_you_message_is_one_short_line() {
     let clean = |text: &str| Config { thank_you_message: text.into(), ..Config::default() }.sanitized().thank_you_message;
     assert_eq!(clean("  Ty!\r\nBye\u{0}  "), "Ty! Bye");
-    assert_eq!(clean(&"ş".repeat(300)).chars().count(), 200);
+    assert_eq!(clean(&"é".repeat(300)).chars().count(), 200);
     assert_eq!(clean(&format!("{} x", "a".repeat(199))), "a".repeat(199), "no space left at the cut");
     assert_eq!(clean(" \n "), "");
     let old: Config = serde_json::from_str(r#"{ "minPrice": 7 }"#).unwrap();
@@ -809,7 +809,7 @@ fn only_dear_items_stay_listed_while_the_reserve_is_active() {
     let p = w.plan();
     assert_eq!(sold(&p), vec![("dear", 1)]);
     assert!(p.waiting.is_empty() && p.unknown.is_empty());
-    assert_eq!(p.notes, ["Son 5 takas hakkı kaldı: yalnızca ≥50p ilanlar açık tutuluyor."]);
+    assert_eq!(p.notes, ["Only 5 trade(s) left today: keeping listings ≥50p only."]);
 
     // Midnight UTC: everything comes back.
     w.trades_today = 0;
@@ -873,7 +873,7 @@ fn bought(w: &mut World) -> Vec<String> {
 
 #[test]
 fn the_reserve_pauses_the_automatic_buyer_and_says_so() {
-    const PAUSED: &str = "Son takas koruması aktif: otomatik alım emirleri duraklatıldı.";
+    const PAUSED: &str = "Trade Reserve active: automatic buy orders paused.";
     let mut w = World::new();
     w.add("flip", &["mod"], 100.0, 100.0).max_rank = Some(5);
     w.cfg = reserve(18, 5);
@@ -917,7 +917,7 @@ fn the_buyer_pauses_when_no_trade_is_left() {
         for (used, buys) in [(0, true), (18, false), (19, false)] {
             w.trades_today = used;
             assert_eq!(!bought(&mut w).is_empty(), buys, "{used} trades, reserve {reserve}");
-            let noted = w.plan().notes.iter().any(|n| n.starts_with("Bugünkü takas hakkın doldu"));
+            let noted = w.plan().notes.iter().any(|n| n.starts_with("No trades left today"));
             assert_eq!(noted, !buys, "{used} trades, reserve {reserve}");
         }
     }

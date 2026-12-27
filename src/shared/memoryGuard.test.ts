@@ -102,9 +102,9 @@ test("disposing stops the wait for good", () => {
   assert.equal(e.waiting(), 0);
 });
 
-test("memory sizes read in Turkish megabytes", () => {
-  assert.equal(formatMemoryMb(14.6 * 1024 * 1024), "14,6 MB");
-  assert.equal(formatMemoryMb(20 * 1024 * 1024), "20,0 MB");
-  assert.equal(formatMemoryMb(0), "0,0 MB");
+test("memory sizes read in megabytes with one decimal", () => {
+  assert.equal(formatMemoryMb(14.6 * 1024 * 1024), "14.6 MB");
+  assert.equal(formatMemoryMb(20 * 1024 * 1024), "20.0 MB");
+  assert.equal(formatMemoryMb(0), "0.0 MB");
   for (const unknown of [null, undefined, NaN, Infinity, -1]) assert.equal(formatMemoryMb(unknown), "—");
 });

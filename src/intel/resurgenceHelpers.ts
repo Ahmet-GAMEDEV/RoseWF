@@ -57,7 +57,7 @@ export function filterVarziaRelics(rows: VarziaRelicRow[], { query, sortBy }: Va
   return rows
     .filter(r => !wanted || fold(r.name).includes(wanted) || fold(r.top_reward ?? "").includes(wanted))
     // Not -Infinity: two missing values would subtract to NaN and skip the name.
-    .sort((a, b) => (key(b) ?? -1) - (key(a) ?? -1) || a.name.localeCompare(b.name, "tr", { numeric: true }));
+    .sort((a, b) => (key(b) ?? -1) - (key(a) ?? -1) || a.name.localeCompare(b.name, "en", { numeric: true }));
 }
 
 export type VarziaSummary = {
@@ -93,15 +93,15 @@ export function varziaTime(
   return { active: open, daysLeft, endingSoon: open && daysLeft <= ENDING_DAYS };
 }
 
-/** "4 gün 12 sa", "12 sa" on the last day, "—" when unknown or over. */
+/** "4d 12h", "12h" on the last day, "—" when unknown or over. */
 export function formatDaysLeft(days: number | null): string {
   if (days == null || !Number.isFinite(days) || days <= 0) return "—";
   // Rounded down, so that it never promises more time than there is; the
   // epsilon keeps whole hours whole (3 + 7/24 is just under 79 hours).
   const hours = Math.floor(days * 24 + 1e-6);
-  if (hours < 1) return "< 1 sa";
+  if (hours < 1) return "< 1h";
   const whole = Math.floor(hours / 24);
-  return [whole > 0 && `${whole} gün`, hours % 24 > 0 && `${hours % 24} sa`].filter(Boolean).join(" ");
+  return [whole > 0 && `${whole}d`, hours % 24 > 0 && `${hours % 24}h`].filter(Boolean).join(" ");
 }
 
 // ─── Lich and Sister ──────────────────────────────────────────────────────────

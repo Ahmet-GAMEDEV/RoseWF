@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { busyWhisper, buyerWhisper, detail, inviteWhisper, lineValue, parseSlugs, signed, totalValue } from "./format.ts";
+import { busyWhisper, buyerWhisper, detail, inviteWhisper, lineValue, parseSlugs, plural, signed, totalValue } from "./format.ts";
 import type { SellLine } from "./types.ts";
 
 const line = (over: Partial<SellLine> = {}): SellLine => ({
@@ -47,10 +47,15 @@ test("slugs are split, lowered and named once", () => {
   assert.deepEqual(parseSlugs("  "), []);
 });
 
+test("a count of one is singular", () => {
+  assert.deepEqual([0, 1, 2].map(n => plural(n, "trade")), ["0 trades", "1 trade", "2 trades"]);
+  assert.equal(plural(2, "entry", "entries"), "2 entries");
+});
+
 test("values and signs", () => {
   assert.equal(lineValue(line({ price: 7, quantity: 3 })), 21);
   assert.equal(totalValue([]), 0);
   assert.equal(totalValue([line({ price: 7, quantity: 3 }), line()]), 31);
   assert.deepEqual([signed(5), signed(0), signed(-5)], ["+5p", "0p", "-5p"]);
-  assert.equal(detail(line({ rank: 0, subtype: "intact" })), "Mod · seviye 0 · intact");
+  assert.equal(detail(line({ rank: 0, subtype: "intact" })), "Mod · rank 0 · intact");
 });

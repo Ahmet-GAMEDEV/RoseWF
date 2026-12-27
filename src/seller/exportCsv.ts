@@ -2,7 +2,7 @@
 import { detail, KINDS, lineValue } from "./format.ts";
 import type { Plan, Sale, SellLine } from "./types";
 
-/** Tells Excel the file is UTF-8, or Turkish letters come out garbled. */
+/** Tells Excel the file is UTF-8, or non-ASCII letters come out garbled. */
 const BOM = "\uFEFF";
 
 /**
@@ -24,11 +24,11 @@ function utc(iso: string) {
   return Number.isNaN(date.getTime()) ? iso : date.toISOString().slice(0, 19).replace("T", " ");
 }
 
-const saleKind = (platinum: number) => (platinum > 0 ? "Satış" : platinum < 0 ? "Alış" : "Takas");
+const saleKind = (platinum: number) => (platinum > 0 ? "Sale" : platinum < 0 ? "Purchase" : "Trade");
 
 export function salesToCsv(sales: Sale[]): string {
   return csv([
-    ["Tarih (UTC)", "Tür", "Oyuncu", "Eşyalar", "Net Platin"],
+    ["Date (UTC)", "Type", "Player", "Items", "Net Platinum"],
     ...sales.map(s => [utc(s.at), saleKind(s.platinum), s.player, s.items.join("; "), s.platinum]),
   ]);
 }
@@ -43,9 +43,9 @@ export function planToCsv(plan: Plan): string {
   const rows = (status: string, lines: SellLine[]) => lines.map(l =>
     [status, lineName(l), KINDS[l.kind], l.quantity, l.price, lineValue(l), Math.round(l.weekly), Math.round(l.trendPct)]);
   return csv([
-    ["Durum", "Ad", "Tür", "Adet", "Fiyat (p)", "Toplam (p)", "Haftalık Hacim", "Trend (%)"],
-    ...rows("Satılacak", plan.sell),
-    ...rows("Sırada", plan.waiting),
+    ["Status", "Name", "Type", "Quantity", "Price (p)", "Total (p)", "Weekly Volume", "Trend (%)"],
+    ...rows("For sale", plan.sell),
+    ...rows("Queued", plan.waiting),
   ]);
 }
 

@@ -134,7 +134,7 @@ interface Props {
   onOrderPosted?: () => void;
 }
 
-function fmt(n: number) { return Math.round(n).toLocaleString("tr-TR"); }
+function fmt(n: number) { return Math.round(n).toLocaleString("en-US"); }
 
 // ── Price history ─────────────────────────────────────────────────────────────
 
@@ -151,17 +151,17 @@ function PriceHistory({ stats, subtype, rank, liveSell, liveBuy, name }: {
   const comparable = chart.rank == null || chart.rank === rank;
   return (
     <div className={IMP_CHART_WRAP}>
-      <PriceVolumeChart points={chart.points} label={`${name} ${days} günlük fiyat ve hacim grafiği`}
+      <PriceVolumeChart points={chart.points} label={`${name} price and volume chart, last ${days} days`}
         // A small window keeps its room for the orders.
         height={window.innerHeight < 680 ? 84 : 132}
         liveSell={comparable ? liveSell : null} liveBuy={comparable ? liveBuy : null}
         toolbar={
-          <div className={IMP_TYPE_BTNS + " items-center"} role="group" aria-label="Grafik dönemi">
-            {chart.rank != null && <span className={IMP_ORDER_RANK} title="Grafikteki mod seviyesi">r{chart.rank}</span>}
+          <div className={IMP_TYPE_BTNS + " items-center"} role="group" aria-label="Chart period">
+            {chart.rank != null && <span className={IMP_ORDER_RANK} title="Rank shown in the chart">r{chart.rank}</span>}
             {PERIODS.map(p => (
               <button key={p} type="button" className={p === days ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN}
-                aria-pressed={p === days} title={`Son ${p} gün`} onClick={() => setDays(p)}>
-                {p}G
+                aria-pressed={p === days} title={`Last ${p} days`} onClick={() => setDays(p)}>
+                {p}D
               </button>
             ))}
           </div>
@@ -173,7 +173,7 @@ function PriceHistory({ stats, subtype, rank, liveSell, liveBuy, name }: {
 // ── Order row ─────────────────────────────────────────────────────────────────
 
 function StatusDot({ status }: { status: string }) {
-  const label = status === "ingame" ? "Oyunda" : status === "online" ? "Çevrimiçi" : "Çevrimdışı";
+  const label = status === "ingame" ? "In Game" : status === "online" ? "Online" : "Offline";
   return <span className={STATUS_DOT[status] ?? STATUS_DOT.offline} title={label} />;
 }
 
@@ -205,7 +205,7 @@ function OrderRow({ o, type, displayName, onList }: {
       <span className={type === "sell" ? IMP_ORDER_PRICE_SELL : IMP_ORDER_PRICE_BUY}>{fmt(o.platinum)}p</span>
       <span className={IMP_ORDER_QTY}>×{o.quantity}</span>
       {(o.perTrade ?? 1) > 1 && (
-        <span className={IMP_ORDER_RANK} title={`Fiyat ${o.perTrade} adetlik paket için`}>{o.perTrade}'li</span>
+        <span className={IMP_ORDER_RANK} title={`Price is for a bundle of ${o.perTrade}`}>{o.perTrade}-pack</span>
       )}
       <StatusDot status={o.user.status} />
       <span className={IMP_ORDER_USER}>{o.user.ingameName}</span>
@@ -220,8 +220,8 @@ function OrderRow({ o, type, displayName, onList }: {
         </button>
       )}
       {onList && (
-        <button className={IMP_LIST_BTN} onClick={() => onList(unitPrice(o))} title="Bu fiyattan ilan aç">
-          {type === "sell" ? "↓ Eşitle" : "↑ Eşitle"}
+        <button className={IMP_LIST_BTN} onClick={() => onList(unitPrice(o))} title="Post an order at this price">
+          {type === "sell" ? "↓ Match" : "↑ Match"}
         </button>
       )}
     </div>
@@ -255,7 +255,7 @@ function CreateOrderForm({ urlName, itemInfo, onItemInfo, prefill, modRank, modM
   const doneTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(doneTimer.current), []);
 
-  // "Eşitle" while the form is open: take the new price and type, and keep an
+  // "Match" while the form is open: take the new price and type, and keep an
   // earlier success from closing the form.
   useEffect(() => {
     clearTimeout(doneTimer.current);
@@ -274,10 +274,10 @@ function CreateOrderForm({ urlName, itemInfo, onItemInfo, prefill, modRank, modM
         if (info?.id) {
           onItemInfo(info);
           // The rank and subtype choices only appear now; let the user see them first.
-          if (info.subtypes?.length || info.modMaxRank) throw new Error("Eşya bilgisi yüklendi. Seçimleri kontrol edip tekrar yayınla.");
+          if (info.subtypes?.length || info.modMaxRank) throw new Error("Item details loaded. Check the options and post again.");
         }
       }
-      if (!info?.id) throw new Error("Bu eşya warframe.market'te tek başına satılmıyor. Bunun yerine tam seti listelemeyi dene.");
+      if (!info?.id) throw new Error("This item is not sold on its own on warframe.market. Try listing the full set instead.");
       const args: WfmCreateOrderArgs = {
         itemId: info.id, orderType, platinum: price, quantity: qty, visible,
         modRank: modMaxRank !== null ? modRank : null,
@@ -296,33 +296,33 @@ function CreateOrderForm({ urlName, itemInfo, onItemInfo, prefill, modRank, modM
     <div className={IMP_CREATE_FORM}>
       <div className={IMP_CREATE_ROW}>
         <div className={IMP_TYPE_BTNS}>
-          <button className={orderType === "sell" ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setOrderType("sell")}>Satış</button>
-          <button className={orderType === "buy" ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setOrderType("buy")}>Alış</button>
+          <button className={orderType === "sell" ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setOrderType("sell")}>Sell</button>
+          <button className={orderType === "buy" ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setOrderType("buy")}>Buy</button>
         </div>
-        <label className={IMP_CREATE_LABEL}>Fiyat</label>
+        <label className={IMP_CREATE_LABEL}>Price</label>
         <input type="number" value={price} min={1} step={1} onChange={e => setPrice(Math.round(+e.target.value))} className={IMP_NUM_INPUT} />
         <span className={IMP_PLAT_LABEL}>p</span>
-        <label className={IMP_CREATE_LABEL}>Adet</label>
+        <label className={IMP_CREATE_LABEL}>Quantity</label>
         <input type="number" value={qty} min={1} max={99} onChange={e => setQty(+e.target.value)} className={IMP_NUM_INPUT_SM} />
         {modMaxRank !== null && (
           <>
-            <label className={IMP_CREATE_LABEL}>Seviye</label>
+            <label className={IMP_CREATE_LABEL}>Rank</label>
             <input type="number" value={modRank} min={0} max={modMaxRank}
               onChange={e => onModRankChange(Math.max(0, Math.min(modMaxRank, Math.round(+e.target.value))))}
-              className={IMP_NUM_INPUT_SM} title={`Mod seviyesi (0–${modMaxRank})`} />
+              className={IMP_NUM_INPUT_SM} title={`Rank (0–${modMaxRank})`} />
           </>
         )}
         <div className={IMP_TYPE_BTNS + " ml-auto"}>
-          <button className={visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setVisible(true)} title="İlan warframe.market'te görünür">Görünür</button>
-          <button className={!visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setVisible(false)} title="İlan kaydedilir ama diğer oyunculardan gizlenir">Gizli</button>
+          <button className={visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setVisible(true)} title="The order is visible on warframe.market">Visible</button>
+          <button className={!visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => setVisible(false)} title="The order is saved but hidden from other players">Hidden</button>
         </div>
         <button className={IMP_POST_BTN} onClick={submit}
           // Once posted, the form stays for a moment: a second click there would list the item twice.
           disabled={loading || success || !isListable(price, qty)}>
-          {loading ? "…" : "Yayınla"}
+          {loading ? "…" : "Post"}
         </button>
       </div>
-      {success && <div className={IMP_CREATE_SUCCESS}>✓ İlan {visible ? "görünür" : "gizli"} olarak yayınlandı!</div>}
+      {success && <div className={IMP_CREATE_SUCCESS}>✓ Order posted as {visible ? "visible" : "hidden"}!</div>}
       {!success && error && <div className={IMP_CREATE_ERROR}>{error}</div>}
     </div>
   );
@@ -409,7 +409,7 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
     setShowForm(true);
   };
 
-  // "Eşitle" on an order row. In edit mode the edit bar is the form, and a bulk
+  // "Match" on an order row. In edit mode the edit bar is the form, and a bulk
   // order is priced per bundle.
   const matchPrice = (type: "sell" | "buy", unit: number) => {
     if (editMode) editMode.onPtChange(unit * (editMode.perTrade || 1));
@@ -427,17 +427,17 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
               className={IMP_THUMB} fallbackClassName={IMP_THUMB_PLACEHOLDER} fallbackText="P" />
             <div>
               <div className={IMP_ITEM_NAME}>{displayName}</div>
-              {median48h && <div className={IMP_MEDIAN}>48 saatlik medyan <span className={IMP_MEDIAN_VALUE}>{fmt(median48h)}p</span></div>}
+              {median48h && <div className={IMP_MEDIAN}>48-hour median <span className={IMP_MEDIAN_VALUE}>{fmt(median48h)}p</span></div>}
             </div>
           </div>
           <div className="flex items-center gap-3">
             {watchNote && <span className={IMP_CREATE_SUCCESS} role="status">{watchNote}</span>}
             {/* Waits for the item info: it decides which rank and subtype are watched. */}
             <button type="button" className={IMP_LIST_BTN + " text-11! py-1!"} disabled={!infoLoaded} aria-expanded={showWatch}
-              title="Hedef fiyata ulaşılınca haber ver" onClick={() => { setShowWatch(v => !v); setWatchNote(null); }}>
-              🔔 Alarm Kur
+              title="Notify me when the target price is reached" onClick={() => { setShowWatch(v => !v); setWatchNote(null); }}>
+              🔔 Set Alert
             </button>
-            <button className={IMP_CLOSE} onClick={onClose} aria-label="Kapat" title="Kapat (Esc)">×</button>
+            <button className={IMP_CLOSE} onClick={onClose} aria-label="Close" title="Close (Esc)">×</button>
           </div>
         </div>
 
@@ -457,7 +457,7 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
         {/* ── Rank selector (mods/arcanes only) ── */}
         {modMaxRank !== null && (
           <div className={IMP_RANK_ROW}>
-            <span className={IMP_RANK_LABEL}>Gösterilen seviye</span>
+            <span className={IMP_RANK_LABEL}>Rank shown</span>
             <input
               type="number" value={modRankInput} min={0} max={modMaxRank}
               onChange={e => handleModRankChange(Math.max(0, Math.min(modMaxRank, Math.round(+e.target.value))))}
@@ -469,8 +469,8 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
 
         {/* ── Subtype selector (relics, veiled rivens, …) ── */}
         {subtypes.length > 0 && (
-          <div className={IMP_RANK_ROW + " flex-wrap"} role="group" aria-label="Alt tür">
-            <span className={IMP_RANK_LABEL}>Alt tür</span>
+          <div className={IMP_RANK_ROW + " flex-wrap"} role="group" aria-label="Subtype">
+            <span className={IMP_RANK_LABEL}>Subtype</span>
             {subtypes.map(s => (
               <button key={s} className={s === subtype ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN}
                 aria-pressed={s === subtype} onClick={() => setSubtype(s)}>
@@ -485,12 +485,12 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
           {/* Sell column */}
           <div className={IMP_COL}>
             <div className={IMP_COL_HEADER}>
-              <span>Satıcılar <span className={IMP_COL_SUB}>senin aldığın</span></span>
-              {lowestSell && <span className={IMP_COL_BEST}>En ucuz: {fmt(lowestSell)}p</span>}
+              <span>Sellers <span className={IMP_COL_SUB}>you buy</span></span>
+              {lowestSell && <span className={IMP_COL_BEST}>Lowest: {fmt(lowestSell)}p</span>}
             </div>
-            {loadingO ? <div className={IMP_MSG}>Yükleniyor…</div> :
+            {loadingO ? <div className={IMP_MSG}>Loading…</div> :
              ordersError ? <div className={IMP_MSG + " px-2.5! py-2! text-11! text-danger!"}>{ordersError}</div> :
-             !orders?.sell.length ? <div className={IMP_MSG}>Satıcı bulunamadı</div> :
+             !orders?.sell.length ? <div className={IMP_MSG}>No sellers found</div> :
              orders.sell.map((o, i) => (
                <OrderRow key={o.id ?? i} o={o} type="sell" displayName={displayName}
                  onList={isLoggedIn ? (p) => matchPrice("sell", p) : undefined} />
@@ -501,12 +501,12 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
           {/* Buy column */}
           <div className={IMP_COL}>
             <div className={IMP_COL_HEADER}>
-              <span>Alıcılar <span className={IMP_COL_SUB}>senin sattığın</span></span>
-              {highestBuy && <span className={IMP_COL_BEST}>En iyi teklif: {fmt(highestBuy)}p</span>}
+              <span>Buyers <span className={IMP_COL_SUB}>you sell</span></span>
+              {highestBuy && <span className={IMP_COL_BEST}>Best offer: {fmt(highestBuy)}p</span>}
             </div>
-            {loadingO ? <div className={IMP_MSG}>Yükleniyor…</div> :
+            {loadingO ? <div className={IMP_MSG}>Loading…</div> :
              ordersError ? <div className={IMP_MSG}>—</div> :
-             !orders?.buy.length ? <div className={IMP_MSG}>Alıcı bulunamadı</div> :
+             !orders?.buy.length ? <div className={IMP_MSG}>No buyers found</div> :
              orders.buy.map((o, i) => (
                <OrderRow key={o.id ?? i} o={o} type="buy" displayName={displayName}
                  onList={isLoggedIn ? (p) => matchPrice("buy", p) : undefined} />
@@ -518,20 +518,20 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
         {/* ── Action bar ── */}
         {editMode ? (
           <div className={IMP_ACTION_BAR + " " + IMP_EDIT_BAR + " flex-wrap"}>
-            <span className={IMP_EDIT_LABEL}>Fiyat</span>
+            <span className={IMP_EDIT_LABEL}>Price</span>
             <input className={IMP_EDIT_INPUT} type="number" min={1} value={editMode.pt}
               onChange={e => editMode.onPtChange(+e.target.value)} />
             <span className={IMP_EDIT_LABEL}>p</span>
-            <span className={IMP_EDIT_LABEL + " ml-2"}>Adet</span>
+            <span className={IMP_EDIT_LABEL + " ml-2"}>Quantity</span>
             <input className={IMP_EDIT_INPUT_SM} type="number" min={1} value={editMode.qty}
               onChange={e => editMode.onQtyChange(+e.target.value)} />
             <div className={IMP_TYPE_BTNS + " ml-2"}>
-              <button className={editMode.visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => editMode.onVisibleChange(true)}>Görünür</button>
-              <button className={!editMode.visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => editMode.onVisibleChange(false)}>Gizli</button>
+              <button className={editMode.visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => editMode.onVisibleChange(true)}>Visible</button>
+              <button className={!editMode.visible ? IMP_TYPE_BTN_ACTIVE : IMP_TYPE_BTN} onClick={() => editMode.onVisibleChange(false)}>Hidden</button>
             </div>
             <button className={IMP_ACTION_SELL + " ml-auto disabled:cursor-default disabled:opacity-50"} onClick={editMode.onSave}
-              disabled={editMode.saving || !isListable(editMode.pt, editMode.qty)}>{editMode.saving ? "Kaydediliyor…" : "Kaydet"}</button>
-            <button className={IMP_ACTION_BUY} onClick={onClose}>Vazgeç</button>
+              disabled={editMode.saving || !isListable(editMode.pt, editMode.qty)}>{editMode.saving ? "Saving…" : "Save"}</button>
+            <button className={IMP_ACTION_BUY} onClick={onClose}>Cancel</button>
             {editMode.error && <div className={IMP_CREATE_ERROR + " basis-full"} role="alert">{editMode.error}</div>}
           </div>
         ) : isLoggedIn ? (
@@ -539,10 +539,10 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
             {!showForm ? (
               <>
                 <button className={IMP_ACTION_SELL} onClick={() => openForm("sell")}>
-                  + Satış ilanı {lowestSell ? `(${fmt(lowestSell)}p)` : ""}
+                  + Sell order {lowestSell ? `(${fmt(lowestSell)}p)` : ""}
                 </button>
                 <button className={IMP_ACTION_BUY} onClick={() => openForm("buy")}>
-                  + Alış ilanı {highestBuy ? `(${fmt(highestBuy)}p)` : ""}
+                  + Buy order {highestBuy ? `(${fmt(highestBuy)}p)` : ""}
                 </button>
               </>
             ) : (
@@ -552,7 +552,7 @@ export default function ItemMarketPopup({ urlName, displayName, imageName, onClo
             )}
           </div>
         ) : (
-          <div className={IMP_LOGIN_HINT}>İlan açmak için "İlanlar ve mesajlar" sekmesinden warframe.market'e giriş yap.</div>
+          <div className={IMP_LOGIN_HINT}>To post orders, sign in to warframe.market on the "Orders & Chat" tab.</div>
         )}
       </div>
     </div>

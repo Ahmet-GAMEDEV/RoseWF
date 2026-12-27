@@ -5,7 +5,7 @@ import { ItemName, type InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
 import { useActiveInterval } from "../shared/useActiveInterval";
 import { useWindowActive } from "../shared/useWindowActive";
-import { formatCompact, formatPlat } from "./helpers";
+import { counted, formatCompact, formatPlat } from "./helpers";
 import {
   DUCAT_BANDS, filterBaroItems, filterDucanator, filterSyndicateOffers, formatCountdown, parseSyndicates,
   summarizeDucanator, summarizeSyndicateOffers, SYNDICATES,
@@ -29,33 +29,33 @@ const DUCAT_COLUMNS = `${ROW} grid-cols-[minmax(12rem,2fr)_repeat(5,minmax(5rem,
 
 const KINDS: Record<SyndicateKind, string> = {
   augment: "Warframe Augment",
-  weaponAugment: "Silah Augment",
-  weapon: "Sendika Silahı",
-  archwingPart: "Archwing Parçası",
-  special: "Özel",
+  weaponAugment: "Weapon Augment",
+  weapon: "Syndicate Weapon",
+  archwingPart: "Archwing Part",
+  special: "Special",
 };
 
 const LIQUIDITY: Record<LiquidityTier, [string, string]> = {
-  high: ["Yüksek", "text-void-teal"],
-  medium: ["Orta", "text-info"],
-  low: ["Düşük", "text-warning"],
+  high: ["High", "text-void-teal"],
+  medium: ["Medium", "text-info"],
+  low: ["Low", "text-warning"],
 };
 
 const VERDICTS: Record<BaroVerdict, [string, string, string]> = {
-  buyProfit: ["Al — Kârlı", "text-success", "Medyan fiyatı, dukatlarının platin karşılığının üstünde"],
-  buyFair: ["Başa Baş", "text-info", "Medyan fiyatı, dukatlarının platin karşılığına yakın"],
-  skip: ["Geç", "text-warning", "Satmak için almaya değmez"],
-  untradable: ["Takas Edilemez", "text-muted", "Yalnızca kendin kullanabilirsin"],
+  buyProfit: ["Buy — Profit", "text-success", "Its median price is above the platinum value of its ducats"],
+  buyFair: ["Break Even", "text-info", "Its median price is close to the platinum value of its ducats"],
+  skip: ["Skip", "text-warning", "Not worth buying to resell"],
+  untradable: ["Untradable", "text-muted", "For your own use only"],
 };
 
 const SYNDICATE_NAMES = new Map(SYNDICATES.map(s => [s.id, s.label]));
 const syndicateNames = (row: SyndicateOfferRow) => row.syndicates.map(id => SYNDICATE_NAMES.get(id) ?? id).join(", ");
 
-const decimal = (n: number) => n.toLocaleString("tr-TR", { maximumFractionDigits: 1 });
+const decimal = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 1 });
 const plat = (n: number | null) => (n == null ? "—" : `${decimal(n)}p`);
 
 const OwnedBadge = ({ count }: { count: number }) =>
-  count > 0 ? <span className="orokin-badge text-owned" title="Envanterindeki adet">Elinde ×{count}</span> : null;
+  count > 0 ? <span className="orokin-badge text-owned" title="Copies in your inventory">Owned ×{count}</span> : null;
 
 function Check({ checked, disabled, onChange, children }: {
   checked: boolean; disabled?: boolean; onChange: (v: boolean) => void; children: string;
@@ -72,8 +72,8 @@ function More({ total, limit, onLimit }: { total: number; limit: number; onLimit
   if (total <= limit) return null;
   return (
     <div className="mt-2 flex justify-center gap-2">
-      <button className={BTN} onClick={() => onLimit(limit + PAGE)}>Daha fazla göster (+{PAGE})</button>
-      <button className={BTN} onClick={() => onLimit(total)}>Tümü ({total})</button>
+      <button className={BTN} onClick={() => onLimit(limit + PAGE)}>Show more (+{PAGE})</button>
+      <button className={BTN} onClick={() => onLimit(total)}>All ({total})</button>
     </div>
   );
 }
@@ -98,13 +98,13 @@ const OfferRow = memo(function OfferRow({ row, onInspect }: { row: SyndicateOffe
       <span role="cell" className="text-11 text-muted">{KINDS[row.kind] ?? row.kind}</span>
       <span role="cell" className="text-11">{syndicateNames(row)}</span>
       <span role="cell" className="text-right font-bold text-price-platinum">{plat(row.median)}</span>
-      <span role="cell" className="text-right">{row.standing_cost.toLocaleString("tr-TR")}{inStock && " Stock"}</span>
+      <span role="cell" className="text-right">{row.standing_cost.toLocaleString("en-US")}{inStock && " Stock"}</span>
       <span role="cell" className={`text-right ${inStock ? "text-muted" : "font-semibold text-orokin"}`}
-        title={inStock ? "Standing ile değil, Kahl'ın Stock'u ile alınır" : undefined}>
+        title={inStock ? "Bought with Kahl's Stock, not with standing" : undefined}>
         {plat(inStock ? null : row.plat_per_25k)}
       </span>
       <span role="cell" className="text-right">
-        <span className={`orokin-badge whitespace-nowrap ${tone}`}>{pace} · {decimal(row.daily_volume)}/gün</span>
+        <span className={`orokin-badge whitespace-nowrap ${tone}`}>{pace} · {decimal(row.daily_volume)}/day</span>
       </span>
     </div>
   );
@@ -128,9 +128,9 @@ function SyndicateOffers({ report, onInspect }: Props) {
   };
 
   return (
-    <Panel title="Sendika Standing — En Pahalılar" hint={`${shown.length} eşya · standing'ini platine çevir`}>
-      <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Bağlı Sendikalarım">
-        <span className="orokin-eyebrow mr-1">Bağlı Sendikalarım</span>
+    <Panel title="Syndicate Standing — Most Valuable" hint={`${counted(shown.length, "item")} · turn your standing into platinum`}>
+      <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="My Syndicates">
+        <span className="orokin-eyebrow mr-1">My Syndicates</span>
         {SYNDICATES.map(s => {
           const on = mine.includes(s.id);
           return (
@@ -143,46 +143,46 @@ function SyndicateOffers({ report, onInspect }: Props) {
           );
         })}
         {mine.length > 0
-          ? <button className={BTN} onClick={() => choose([])}>Temizle</button>
-          : <span className="text-11 text-muted">Seçim yok: tüm sendikalar gösteriliyor.</span>}
+          ? <button className={BTN} onClick={() => choose([])}>Clear</button>
+          : <span className="text-11 text-muted">None selected: showing all syndicates.</span>}
       </div>
 
       <div className="mb-2 grid grid-cols-1 gap-2 min-[980px]:grid-cols-3">
-        <Kpi label="En Pahalı Sendika Eşyası" value={priciest?.name ?? "—"} tone="text-orokin-bright"
-          note={priciest ? `${plat(priciest.median)} · ${syndicateNames(priciest)}` : "eşya yok"}
-          title="Seçili sendikaların medyan fiyatı en yüksek eşyası" />
-        <Kpi label="En Verimli (Plat / 25k Standing)" value={efficient?.name ?? "—"} tone="text-void-teal"
-          note={efficient ? `${plat(efficient.plat_per_25k)} / 25k · likidite ${LIQUIDITY[efficient.liquidity]?.[0] ?? "—"}` : "standing ile alınan eşya yok"}
-          title="Harcanan standing başına en çok platin; düzenli satılanlar önceliklidir" />
-        <Kpi label="En Hızlı Satan Likit Eşya" value={fastest?.name ?? "—"} tone="text-info"
-          note={fastest ? `${decimal(fastest.daily_volume)}/gün · ${plat(fastest.median)}` : "eşya yok"}
-          title="Günlük satış adedi en yüksek eşya" />
+        <Kpi label="Most Expensive Syndicate Item" value={priciest?.name ?? "—"} tone="text-orokin-bright"
+          note={priciest ? `${plat(priciest.median)} · ${syndicateNames(priciest)}` : "no items"}
+          title="The item with the highest median price from the selected syndicates" />
+        <Kpi label="Most Efficient (Plat / 25k Standing)" value={efficient?.name ?? "—"} tone="text-void-teal"
+          note={efficient ? `${plat(efficient.plat_per_25k)} / 25k · liquidity: ${LIQUIDITY[efficient.liquidity]?.[0] ?? "—"}` : "no items bought with standing"}
+          title="Most platinum per standing spent; items that sell regularly come first" />
+        <Kpi label="Fastest Selling Item" value={fastest?.name ?? "—"} tone="text-info"
+          note={fastest ? `${decimal(fastest.daily_volume)}/day · ${plat(fastest.median)}` : "no items"}
+          title="The item with the most daily sales" />
       </div>
 
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <Select<SyndicateFilter["kind"]> value={filter.kind} onChange={kind => change({ kind })} label="Tür"
-          options={[["all", "Tüm türler"], ...(Object.entries(KINDS) as [SyndicateKind, string][])]} />
-        <Select value={filter.liquidity} onChange={liquidity => change({ liquidity })} label="Likidite"
-          options={[["all", "Tüm likidite"], ["high", "Yüksek"], ["mediumPlus", "Orta+"]]} />
-        <Search value={filter.query} onChange={query => change({ query })} label="Mod veya Warframe ara…" />
-        <Select<SyndicateSort> value={filter.sortBy} onChange={sortBy => change({ sortBy })} label="Sıralama" options={[
-          ["price", "En Pahalı (Fiyat)"], ["platPer25k", "Plat / 25k Standing"], ["score", "Kâr × Hacim"], ["volume", "Günlük Hacim"],
+        <Select<SyndicateFilter["kind"]> value={filter.kind} onChange={kind => change({ kind })} label="Type"
+          options={[["all", "All types"], ...(Object.entries(KINDS) as [SyndicateKind, string][])]} />
+        <Select value={filter.liquidity} onChange={liquidity => change({ liquidity })} label="Liquidity"
+          options={[["all", "Any liquidity"], ["high", "High"], ["mediumPlus", "Medium+"]]} />
+        <Search value={filter.query} onChange={query => change({ query })} label="Search mod or Warframe…" />
+        <Select<SyndicateSort> value={filter.sortBy} onChange={sortBy => change({ sortBy })} label="Sort" options={[
+          ["price", "Most Expensive (Price)"], ["platPer25k", "Plat / 25k Standing"], ["score", "Profit × Volume"], ["volume", "Daily Volume"],
         ]} />
       </div>
 
       {shown.length === 0 ? (
-        <Empty>{rows.length === 0 ? "Fiyatlanabilen sendika eşyası yok; Yenile ile tekrar deneyin." : "Eşleşen sendika eşyası yok."}</Empty>
+        <Empty>{rows.length === 0 ? "No syndicate items with a price; press Refresh to try again." : "No matching syndicate items."}</Empty>
       ) : (
         <div className="overflow-x-auto">
-          <div role="table" aria-label="Sendika eşyaları" className="min-w-220 text-12 tabular-nums">
+          <div role="table" aria-label="Syndicate items" className="min-w-220 text-12 tabular-nums">
             <div role="row" className={`${OFFER_COLUMNS} py-1.5 text-11 font-semibold text-muted`}>
-              <span role="columnheader">Eşya</span>
-              <span role="columnheader">Tür</span>
-              <span role="columnheader">Sendika</span>
-              <span role="columnheader" className="text-right">Medyan</span>
+              <span role="columnheader">Item</span>
+              <span role="columnheader">Type</span>
+              <span role="columnheader">Syndicate</span>
+              <span role="columnheader" className="text-right">Median</span>
               <span role="columnheader" className="text-right">Standing</span>
-              <span role="columnheader" className="text-right" title="Harcanan her 25.000 standing'in platin karşılığı">Plat / 25k</span>
-              <span role="columnheader" className="text-right" title="Günlük ortalama satış">Likidite</span>
+              <span role="columnheader" className="text-right" title="Platinum value of every 25,000 standing spent">Plat / 25k</span>
+              <span role="columnheader" className="text-right" title="Average daily sales">Liquidity</span>
             </div>
             {shown.slice(0, limit).map(row => <OfferRow key={row.slug} row={row} onInspect={onInspect} />)}
           </div>
@@ -203,11 +203,11 @@ const BaroRow = memo(function BaroRow({ row, onInspect }: { row: BaroItemRow; on
       <span role="cell">
         {row.slug ? <ItemName item={{ slug: row.slug, name: row.name }} onInspect={onInspect} /> : <span className="font-semibold">{row.name}</span>}
       </span>
-      <span role="cell" className="text-right font-semibold text-ducat">{row.ducats.toLocaleString("tr-TR")}</span>
+      <span role="cell" className="text-right font-semibold text-ducat">{row.ducats.toLocaleString("en-US")}</span>
       <span role="cell" className="text-right text-muted">{formatCompact(row.credits)}</span>
-      <span role="cell" className="text-right text-price-platinum" title={`Günlük satış: ${decimal(row.daily_volume)}`}>{plat(row.median_price)}</span>
+      <span role="cell" className="text-right text-price-platinum" title={`Daily sales: ${decimal(row.daily_volume)}`}>{plat(row.median_price)}</span>
       <span role="cell" className="text-right">{plat(row.plat_per_100_ducats)}</span>
-      <span role="cell" title={row.implied_plat_cost == null ? undefined : `Dukatların platin karşılığı: ${plat(row.implied_plat_cost)}`}
+      <span role="cell" title={row.implied_plat_cost == null ? undefined : `Platinum value of the ducats: ${plat(row.implied_plat_cost)}`}
         className={`text-right font-bold ${profit == null || profit === 0 ? "text-muted" : profit > 0 ? "text-success" : "text-danger"}`}>
         {profit != null && profit > 0 && "+"}{plat(profit)}
       </span>
@@ -218,7 +218,7 @@ const BaroRow = memo(function BaroRow({ row, onInspect }: { row: BaroItemRow; on
 });
 
 const localTime = (iso: string | null) =>
-  iso && Number.isFinite(Date.parse(iso)) ? new Date(iso).toLocaleString("tr-TR", { dateStyle: "medium", timeStyle: "short" }) : undefined;
+  iso && Number.isFinite(Date.parse(iso)) ? new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : undefined;
 
 /** The report is a snapshot; the clock may since have passed Baro's arrival or departure. */
 function BaroStatus({ baro, visible }: { baro: BaroReport; visible: boolean }) {
@@ -227,14 +227,14 @@ function BaroStatus({ baro, visible }: { baro: BaroReport; visible: boolean }) {
   useActiveInterval(() => setNow(Date.now()), 30_000, active);
   const next = baro.active ? baro.expiry : baro.activation;
   const outdated = next != null && Date.parse(next) <= now;
-  const place = baro.location || "konum bilinmiyor";
+  const place = baro.location || "unknown location";
   return (
     <div className={`rounded-6 border px-3 py-2 text-13 ${baro.active && !outdated ? "border-success/40 bg-success/10" : "border-border bg-white/3"}`}>
-      <b>{outdated ? (baro.active ? "⏳ Baro Ayrıldı" : "🟢 Baro Gelmiş Olmalı") : baro.active ? "🟢 Baro Geldi" : "⏳ Baro Yolda"}</b>
+      <b>{outdated ? (baro.active ? "⏳ Baro Has Left" : "🟢 Baro Should Be Here") : baro.active ? "🟢 Baro Is Here" : "⏳ Baro Is on His Way"}</b>
       {" · "}{place}{" · "}
-      {outdated ? "güncel durum için Yenile'ye basın" : (
+      {outdated ? "press Refresh for the current status" : (
         <span title={localTime(next)}>
-          {baro.active ? "Kalan" : "Gelişine"}: <b className="text-orokin-bright tabular-nums">{formatCountdown(next, now)}</b>
+          {baro.active ? "Leaves in" : "Arrives in"}: <b className="text-orokin-bright tabular-nums">{formatCountdown(next, now)}</b>
         </span>
       )}
     </div>
@@ -247,33 +247,33 @@ function Baro({ baro, onInspect, visible }: { baro: BaroReport | null; onInspect
   const shown = useMemo(() => filterBaroItems(baro?.items ?? [], onlyTradable, onlyMissing), [baro, onlyTradable, onlyMissing]);
 
   return (
-    <Panel title="Baro Ki'Teer" hint={baro?.active ? `${shown.length} eşya · dukatın karşılığını veriyor mu?` : undefined}>
-      {!baro ? <Empty>Baro bilgisi alınamadı; Yenile ile tekrar deneyin.</Empty> : <BaroStatus baro={baro} visible={visible} />}
+    <Panel title="Baro Ki'Teer" hint={baro?.active ? `${counted(shown.length, "item")} · worth the ducats?` : undefined}>
+      {!baro ? <Empty>Could not load Baro's status; press Refresh to try again.</Empty> : <BaroStatus baro={baro} visible={visible} />}
       {baro?.active && (
         <>
           <div className="my-2 flex flex-wrap items-center gap-3">
-            <Check checked={onlyTradable} onChange={setOnlyTradable}>Sadece Takas Edilebilir</Check>
-            <Check checked={onlyMissing} onChange={setOnlyMissing}>Sadece Elimde Olmayanlar</Check>
+            <Check checked={onlyTradable} onChange={setOnlyTradable}>Tradable Only</Check>
+            <Check checked={onlyMissing} onChange={setOnlyMissing}>Not Owned Only</Check>
             {baro.implied_ducats_per_plat != null && (
-              <span className="ml-auto text-11 text-muted" title="Net kâr, dukatların bu kurla platine çevrilmiş maliyetine göre hesaplanır">
-                Kur: 1p ≈ {decimal(baro.implied_ducats_per_plat)} dukat
+              <span className="ml-auto text-11 text-muted" title="Net profit is based on the ducat cost converted to platinum at this rate">
+                Rate: 1p ≈ {decimal(baro.implied_ducats_per_plat)} ducats
               </span>
             )}
           </div>
           {shown.length === 0 ? (
-            <Empty>{baro.items.length === 0 ? "Baro'nun envanteri henüz alınamadı; Yenile ile tekrar deneyin." : "Eşleşen Baro eşyası yok."}</Empty>
+            <Empty>{baro.items.length === 0 ? "Baro's inventory is not available yet; press Refresh to try again." : "No matching Baro items."}</Empty>
           ) : (
             <div className="overflow-x-auto">
-              <div role="table" aria-label="Baro envanteri" className="min-w-220 text-12 tabular-nums">
+              <div role="table" aria-label="Baro's inventory" className="min-w-220 text-12 tabular-nums">
                 <div role="row" className={`${BARO_COLUMNS} py-1.5 text-11 font-semibold text-muted`}>
-                  <span role="columnheader">Eşya</span>
-                  <span role="columnheader" className="text-right">Dukat</span>
-                  <span role="columnheader" className="text-right">Kredi</span>
-                  <span role="columnheader" className="text-right">Medyan</span>
-                  <span role="columnheader" className="text-right" title="Harcanan her 100 dukatın platin karşılığı">p/100d</span>
-                  <span role="columnheader" className="text-right" title="Medyan − dukatların platin karşılığı">Net Kâr</span>
-                  <span role="columnheader" className="text-right">Elinde</span>
-                  <span role="columnheader">Karar</span>
+                  <span role="columnheader">Item</span>
+                  <span role="columnheader" className="text-right">Ducats</span>
+                  <span role="columnheader" className="text-right">Credits</span>
+                  <span role="columnheader" className="text-right">Median</span>
+                  <span role="columnheader" className="text-right" title="Platinum value of every 100 ducats spent">p/100d</span>
+                  <span role="columnheader" className="text-right" title="Median − platinum value of the ducats">Net Profit</span>
+                  <span role="columnheader" className="text-right">Owned</span>
+                  <span role="columnheader">Verdict</span>
                 </div>
                 {shown.map(row => <BaroRow key={row.name} row={row} onInspect={onInspect} />)}
               </div>
@@ -312,37 +312,37 @@ function Ducanator({ rows, onInspect }: { rows: DucanatorRow[]; onInspect: Inspe
   const change = (part: Partial<DucanatorFilter>) => { setFilter({ ...filter, ...part }); setLimit(PAGE); };
 
   return (
-    <Panel title="Ducanator" hint={`${shown.length} Prime parça · platin başına en çok dukat`}>
+    <Panel title="Ducanator" hint={`${counted(shown.length, "Prime part")} · most ducats per platinum`}>
       <div className="mb-2 grid grid-cols-1 gap-2 min-[980px]:grid-cols-3">
-        <Kpi label="En İyi Dukat / Plat" value={best ? `${decimal(best.ducats_per_plat)} dukat` : "—"} tone="text-ducat"
-          note={best?.name ?? "parça yok"} title="1 platinle alınan dukat; düzenli satılan parçalar önceliklidir" />
-        <Kpi label="100 Dukat Maliyeti" value={plat(best?.plat_per_100_ducats ?? null)} tone="text-price-platinum"
-          note={best ? `${formatPlat(best.median)} / ${best.ducats} dukatlık parçayla` : "parça yok"} title="En iyi parçayla 100 dukat toplamanın platin karşılığı" />
-        <Kpi label="Likit Parça Sayısı" value={formatCompact(liquid)} tone="text-void-teal" note={`${rows.length} parça içinde`}
-          title="Günde en az 1,5 adet satılan parçalar" />
+        <Kpi label="Best Ducats / Plat" value={best ? `${decimal(best.ducats_per_plat)} ducats` : "—"} tone="text-ducat"
+          note={best?.name ?? "no parts"} title="Ducats bought with 1 platinum; parts that sell regularly come first" />
+        <Kpi label="Cost of 100 Ducats" value={plat(best?.plat_per_100_ducats ?? null)} tone="text-price-platinum"
+          note={best ? `with a ${best.ducats}-ducat part at ${formatPlat(best.median)}` : "no parts"} title="Platinum needed to collect 100 ducats with the best part" />
+        <Kpi label="Liquid Parts" value={formatCompact(liquid)} tone="text-void-teal" note={`out of ${counted(rows.length, "part")}`}
+          title="Parts that sell at least 1.5 copies a day" />
       </div>
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <Select value={filter.ducats == null ? "" : String(filter.ducats)} label="Dukat bandı"
+        <Select value={filter.ducats == null ? "" : String(filter.ducats)} label="Ducat band"
           onChange={band => change({ ducats: band ? Number(band) : null })}
-          options={[["", "Tüm dukatlar"], ...DUCAT_BANDS.map((d): [string, string] => [String(d), `${d}d`])]} />
-        <Check checked={onlyOwned} disabled={ownedRows === 0} onChange={value => change({ onlyOwned: value })}>Sadece Elimde Olanlar</Check>
-        <Search value={filter.query} onChange={query => change({ query })} label="Prime parça ara…" />
-        <Select<DucanatorSort> value={filter.sortBy} onChange={sortBy => change({ sortBy })} label="Sıralama" options={[
-          ["ducatsPerPlat", "Dukat / Plat"], ["volume", "Günlük Hacim"], ["price", "Fiyat"], ["ducats", "Dukat"],
+          options={[["", "All ducat values"], ...DUCAT_BANDS.map((d): [string, string] => [String(d), `${d}d`])]} />
+        <Check checked={onlyOwned} disabled={ownedRows === 0} onChange={value => change({ onlyOwned: value })}>Owned Only</Check>
+        <Search value={filter.query} onChange={query => change({ query })} label="Search Prime part…" />
+        <Select<DucanatorSort> value={filter.sortBy} onChange={sortBy => change({ sortBy })} label="Sort" options={[
+          ["ducatsPerPlat", "Ducats / Plat"], ["volume", "Daily Volume"], ["price", "Price"], ["ducats", "Ducats"],
         ]} />
       </div>
       {shown.length === 0 ? (
-        <Empty>{rows.length === 0 ? "Dukat verisi yok; Yenile ile tekrar deneyin." : "Eşleşen parça yok."}</Empty>
+        <Empty>{rows.length === 0 ? "No ducat data; press Refresh to try again." : "No matching parts."}</Empty>
       ) : (
         <div className="overflow-x-auto">
           <div role="table" aria-label="Ducanator" className="min-w-180 text-12 tabular-nums">
             <div role="row" className={`${DUCAT_COLUMNS} py-1.5 text-11 font-semibold text-muted`}>
-              <span role="columnheader">Prime Parça</span>
-              <span role="columnheader" className="text-right">Dukat</span>
-              <span role="columnheader" className="text-right">Medyan</span>
-              <span role="columnheader" className="text-right">Dukat / Plat</span>
-              <span role="columnheader" className="text-right" title="Bu parçayla 100 dukat toplamanın maliyeti">p/100d</span>
-              <span role="columnheader" className="text-right">Günlük Hacim</span>
+              <span role="columnheader">Prime Part</span>
+              <span role="columnheader" className="text-right">Ducats</span>
+              <span role="columnheader" className="text-right">Median</span>
+              <span role="columnheader" className="text-right">Ducats / Plat</span>
+              <span role="columnheader" className="text-right" title="Cost of collecting 100 ducats with this part">p/100d</span>
+              <span role="columnheader" className="text-right">Daily Volume</span>
             </div>
             {shown.slice(0, limit).map(row => <DucatRow key={row.slug} row={row} onInspect={onInspect} />)}
           </div>
@@ -357,7 +357,7 @@ function Ducanator({ rows, onInspect }: { rows: DucanatorRow[]; onInspect: Inspe
 
 type SubView = "syndicates" | "baro";
 const SUB_VIEWS: [SubView, string][] = [
-  ["syndicates", "⚔️ Sendika Standing — En Pahalılar"],
+  ["syndicates", "⚔️ Syndicate Standing — Most Valuable"],
   ["baro", "🏛️ Baro Ki'Teer & Ducanator"],
 ];
 
@@ -365,7 +365,7 @@ export function BaroSyndicate({ report, onInspect, visible = true }: Props & { v
   const [view, setView] = useState<SubView>("syndicates");
   return (
     <div className="space-y-2">
-      <nav className="flex flex-wrap gap-1" aria-label="Sendika ve Baro görünümleri">
+      <nav className="flex flex-wrap gap-1" aria-label="Syndicate and Baro views">
         {SUB_VIEWS.map(([id, label]) => (
           <button key={id} onClick={() => setView(id)} aria-current={view === id ? "page" : undefined}
             className={`${BTN} font-semibold ${view === id ? "border-void-teal/70 text-void-teal" : ""}`}>

@@ -357,7 +357,7 @@ fn load_wfm_items(wfm: &Wfm) -> Result<Vec<WfmItem>, String> {
         let items = parse_wfm_items(bytes)?;
         // An empty list must not be cached for a day.
         if items.is_empty() {
-            return Err("warframe.market eşya listesi boş geldi".into());
+            return Err("warframe.market item list came back empty".into());
         }
         Ok(items)
     })

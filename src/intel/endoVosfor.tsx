@@ -7,7 +7,7 @@ import {
   calcPackEv, filterArcaneArbitrage, filterModFlips, PACK_VOSFOR, sellsPackItem, summarizeArcanes, summarizeModFlips,
   summarizeVosforRoi, type ArcaneFilter, type ArcaneSort, type ModFlipFilter, type ModFlipSort, type PackEv,
 } from "./endoHelpers";
-import { formatChance, formatCompact, stillOffered } from "./helpers";
+import { counted, formatChance, formatCompact, stillOffered } from "./helpers";
 import { LAZY, Search, Segments, Select } from "./templates";
 import type {
   ArcaneArbitrageRow, ArcanePackItem, ArcanePackRow, ArcaneVerdict, LiquidityTier, MarketIntelReport, ModFlipRow, ModRarity,
@@ -24,30 +24,30 @@ const PACK_COLUMNS = "grid grid-cols-[minmax(11rem,1.8fr)_repeat(6,minmax(5rem,1
 const HEAD = "py-1.5 text-11 font-semibold text-muted";
 
 const RARITIES: Record<ModRarity, [string, string]> = {
-  Common: ["Yaygın", "text-rarity-bronze"],
-  Uncommon: ["Sıradışı", "text-rarity-silver"],
-  Rare: ["Nadir", "text-rarity-gold"],
-  Legendary: ["Efsanevi", "text-foreground"],
+  Common: ["Common", "text-rarity-bronze"],
+  Uncommon: ["Uncommon", "text-rarity-silver"],
+  Rare: ["Rare", "text-rarity-gold"],
+  Legendary: ["Legendary", "text-foreground"],
 };
 
 const LIQUIDITY: Record<LiquidityTier, [string, string]> = {
-  high: ["Yüksek", "text-void-teal"],
-  medium: ["Orta", "text-info"],
-  low: ["Düşük", "text-warning"],
+  high: ["High", "text-void-teal"],
+  medium: ["Medium", "text-info"],
+  low: ["Low", "text-warning"],
 };
 
 const VERDICTS: Record<ArcaneVerdict, [string, string]> = {
-  mergeSell: ["Birleştir & Sat", "text-void-teal"],
-  sellR0: ["R0 Olarak Sat", "text-orokin"],
-  fair: ["Dengeli", "text-muted"],
-  partial: ["Eksik Fiyat", "text-inactive"],
+  mergeSell: ["Merge & Sell", "text-void-teal"],
+  sellR0: ["Sell as R0", "text-orokin"],
+  fair: ["Balanced", "text-muted"],
+  partial: ["Missing Price", "text-inactive"],
 };
 
-const decimal = (n: number | null) => (n == null ? "—" : n.toLocaleString("tr-TR", { maximumFractionDigits: 1 }));
-const fine = (n: number | null) => (n == null ? "—" : n.toLocaleString("tr-TR", { maximumFractionDigits: 2 }));
+const decimal = (n: number | null) => (n == null ? "—" : n.toLocaleString("en-US", { maximumFractionDigits: 1 }));
+const fine = (n: number | null) => (n == null ? "—" : n.toLocaleString("en-US", { maximumFractionDigits: 2 }));
 const plat = (n: number | null) => (n == null ? "—" : `${decimal(n)}p`);
 const signed = (n: number | null) => (n == null ? "—" : `${n > 0 ? "+" : ""}${plat(n)}`);
-const signedPct = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}%${decimal(Math.abs(n))}`;
+const signedPct = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${decimal(Math.abs(n))}%`;
 const gainTone = (n: number | null) => (n == null || n === 0 ? "text-muted" : n > 0 ? "text-success" : "text-danger");
 
 /** The price of one rank; a click opens the live order book of exactly that rank. */
@@ -55,8 +55,8 @@ function RankPrice({ slug, name, rank, price, onInspect }: {
   slug: string; name: string; rank: number; price: number | null; onInspect: Inspect;
 }) {
   return (
-    <button type="button" className={`${BTN} whitespace-nowrap`} title={`${name} · R${rank} canlı emir defterini aç`}
-      aria-label={`${name} R${rank} ${plat(price)}, canlı emir defterini aç`} onClick={() => onInspect({ slug, name, rank })}>
+    <button type="button" className={`${BTN} whitespace-nowrap`} title={`Open the live order book of ${name} · R${rank}`}
+      aria-label={`${name} R${rank} ${plat(price)}, open the live order book`} onClick={() => onInspect({ slug, name, rank })}>
       <span className="text-10 text-muted">R{rank}</span> <b className="text-price-platinum">{plat(price)}</b>
     </button>
   );
@@ -66,8 +66,8 @@ function Pager({ total, limit, onChange }: { total: number; limit: number; onCha
   if (total <= limit) return null;
   return (
     <div className="mt-2 flex justify-center gap-2">
-      <button className={BTN} onClick={() => onChange(limit + PAGE)}>Daha fazla göster (+{PAGE})</button>
-      <button className={BTN} onClick={() => onChange(total)}>Tümü ({total})</button>
+      <button className={BTN} onClick={() => onChange(limit + PAGE)}>Show more (+{PAGE})</button>
+      <button className={BTN} onClick={() => onChange(total)}>All ({total})</button>
     </div>
   );
 }
@@ -87,18 +87,18 @@ const ModRow = memo(function ModRow({ row, onInspect }: { row: ModFlipRow; onIns
         <span className="font-semibold">{row.name}</span>
         <span className={`orokin-badge ${rarityTone}`}>{rarity}</span>
         {row.high_credit_tax && (
-          <span className="orokin-badge text-warning" title="Takas vergisi 1.000.000 kredi">1M Kredi</span>
+          <span className="orokin-badge text-warning" title="1,000,000 credit trade tax">1M Credits</span>
         )}
       </span>
       <span role="cell" className="text-right"><RankPrice slug={row.slug} name={row.name} rank={0} price={row.r0_price} onInspect={onInspect} /></span>
       <span role="cell" className="text-right"><RankPrice slug={row.slug} name={row.name} rank={row.max_rank} price={row.r10_price} onInspect={onInspect} /></span>
       <span role="cell" className="text-right">
         {decimal(row.endo_cost)}
-        <span className="block text-10 text-muted" title="Yükseltmenin kredi maliyeti">{formatCompact(row.credit_cost)} kredi</span>
+        <span className="block text-10 text-muted" title="Credit cost of the upgrade">{formatCompact(row.credit_cost)} credits</span>
       </span>
       <span role="cell" className={`text-right font-bold ${gainTone(row.flip_profit)}`}>
         {signed(row.flip_profit)}
-        <span className="block text-10 font-normal text-muted" title="Kârın R0 alış fiyatına oranı">{signedPct(row.roi_pct)}</span>
+        <span className="block text-10 font-normal text-muted" title="Profit relative to the R0 purchase price">{signedPct(row.roi_pct)}</span>
       </span>
       <span role="cell" className="text-right font-bold text-orokin-bright">{fine(row.plat_per_1k_endo)}p</span>
       <span role="cell" className="text-right">
@@ -106,8 +106,8 @@ const ModRow = memo(function ModRow({ row, onInspect }: { row: ModFlipRow; onIns
         <span className="block text-10 text-muted">{decimal(row.dissolve_endo)} Endo</span>
       </span>
       <span role="cell">
-        <span className={`orokin-badge ${paceTone}`} title={`Dönem hacmi: R0 ${decimal(row.r0_volume)} · R${row.max_rank} ${decimal(row.r10_volume)}`}>
-          {pace} · {decimal(row.r10_daily_vol)}/gün
+        <span className={`orokin-badge ${paceTone}`} title={`Volume in the period: R0 ${decimal(row.r0_volume)} · R${row.max_rank} ${decimal(row.r10_volume)}`}>
+          {pace} · {decimal(row.r10_daily_vol)}/day
         </span>
       </span>
     </div>
@@ -128,59 +128,59 @@ function ModEndo({ report, onInspect }: Props) {
   const change = (part: Partial<ModFlipFilter>) => { setFilter({ ...filter, ...part }); setLimit(PAGE); };
 
   return (
-    <Panel title="Mod Endo ROI (R0→Max)" hint={`${shown.length} mod · R0 al, Endo ile yükselt, max rank sat`}>
+    <Panel title="Mod Endo ROI (R0→Max)" hint={`${counted(shown.length, "mod")} · buy R0, upgrade with Endo, sell at max rank`}>
       <Kpis>
-        <Kpi label="En İyi Plat / 1k Endo" value={bestPlatPerEndo?.name ?? "—"} tone="text-orokin-bright"
-          note={bestPlatPerEndo ? `${fine(bestPlatPerEndo.plat_per_1k_endo)}p / 1.000 Endo · ${decimal(bestPlatPerEndo.r10_daily_vol)}/gün` : "kârlı mod yok"}
-          title="Harcanan her 1.000 Endo için en çok platin getiren mod" />
-        <Kpi label="En Yüksek Flip Kârı" value={bestFlip?.name ?? "—"} tone="text-success"
-          note={bestFlip ? `${signed(bestFlip.flip_profit)} · ${decimal(bestFlip.endo_cost)} Endo` : "kârlı mod yok"}
-          title="Max rank satış fiyatı ile R0 alış fiyatı arasındaki en büyük fark" />
-        <Kpi label="En İyi Endo / Plat" value={bestEndoPerPlat?.name ?? "—"} tone="text-void-teal"
-          note={bestEndoPerPlat ? `1p başına ${decimal(bestEndoPerPlat.endo_per_plat)} Endo` : "veri yok"}
-          title="Max rank kopyası eritmek için alındığında platin başına en çok Endo veren mod" />
+        <Kpi label="Best Plat / 1k Endo" value={bestPlatPerEndo?.name ?? "—"} tone="text-orokin-bright"
+          note={bestPlatPerEndo ? `${fine(bestPlatPerEndo.plat_per_1k_endo)}p / 1,000 Endo · ${decimal(bestPlatPerEndo.r10_daily_vol)}/day` : "no profitable mods"}
+          title="The mod that returns the most platinum per 1,000 Endo spent" />
+        <Kpi label="Highest Flip Profit" value={bestFlip?.name ?? "—"} tone="text-success"
+          note={bestFlip ? `${signed(bestFlip.flip_profit)} · ${decimal(bestFlip.endo_cost)} Endo` : "no profitable mods"}
+          title="Largest gap between the max rank selling price and the R0 purchase price" />
+        <Kpi label="Best Endo / Plat" value={bestEndoPerPlat?.name ?? "—"} tone="text-void-teal"
+          note={bestEndoPerPlat ? `${decimal(bestEndoPerPlat.endo_per_plat)} Endo per 1p` : "no data"}
+          title="The mod that gives the most Endo per platinum when a max rank copy is bought to dissolve" />
       </Kpis>
 
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <label className="flex cursor-pointer items-center gap-1 text-12">
           <input type="checkbox" checked={hideHighTax} onChange={e => change({ hideHighTax: e.target.checked })} />
-          1M Kredi Vergisi (Primed/Archon) Gizle
+          Hide 1M Credit Tax (Primed/Archon)
         </label>
-        <Select value={filter.rarity} onChange={rarity => change({ rarity })} label="Nadirlik" options={[
-          ["all", "Tüm nadirlikler"], ["Common", RARITIES.Common[0]], ["Uncommon", RARITIES.Uncommon[0]],
+        <Select value={filter.rarity} onChange={rarity => change({ rarity })} label="Rarity" options={[
+          ["all", "All rarities"], ["Common", RARITIES.Common[0]], ["Uncommon", RARITIES.Uncommon[0]],
           ["Rare", RARITIES.Rare[0]], ["Legendary", RARITIES.Legendary[0]],
         ]} />
-        <Select value={filter.liquidity} onChange={liquidity => change({ liquidity })} label="Likidite" options={[
-          ["all", "Tüm likidite"], ["high", "Yüksek"], ["mediumPlus", "Orta+"], ["low", "Düşük"],
+        <Select value={filter.liquidity} onChange={liquidity => change({ liquidity })} label="Liquidity" options={[
+          ["all", "Any liquidity"], ["high", "High"], ["mediumPlus", "Medium+"], ["low", "Low"],
         ]} />
-        <Search value={filter.query} onChange={query => change({ query })} label="Mod ara…" />
-        <Select<ModFlipSort> value={filter.sortBy} onChange={sortBy => change({ sortBy })} label="Sıralama" options={[
-          ["platPer1kEndo", "Plat / 1k Endo"], ["flipProfit", "Flip Kârı"], ["valueScore", "Değer Skoru"],
-          ["endoPerPlat", "Endo / Plat"], ["volume", "Max Rank Günlük Hacim"], ["r10Price", "Max Rank Fiyatı"],
+        <Search value={filter.query} onChange={query => change({ query })} label="Search mod…" />
+        <Select<ModFlipSort> value={filter.sortBy} onChange={sortBy => change({ sortBy })} label="Sort" options={[
+          ["platPer1kEndo", "Plat / 1k Endo"], ["flipProfit", "Flip Profit"], ["valueScore", "Value Score"],
+          ["endoPerPlat", "Endo / Plat"], ["volume", "Max Rank Daily Volume"], ["r10Price", "Max Rank Price"],
         ]} />
       </div>
 
       {shown.length === 0 ? (
-        <Empty>{rows.length === 0 ? "R0 ve max rank fiyatı bilinen mod yok; Yenile ile tekrar deneyin." : "Eşleşen mod yok."}</Empty>
+        <Empty>{rows.length === 0 ? "No mods with both an R0 and a max rank price; press Refresh to try again." : "No matching mods."}</Empty>
       ) : (
         <div className="overflow-x-auto">
-          <div role="table" aria-label="Mod Endo getirisi" className="min-w-220 text-12 tabular-nums">
+          <div role="table" aria-label="Mod Endo returns" className="min-w-220 text-12 tabular-nums">
             <div role="row" className={`${MOD_COLUMNS} ${HEAD}`}>
               <span role="columnheader">Mod</span>
-              <span role="columnheader" className="text-right">R0 Alış</span>
-              <span role="columnheader" className="text-right">Max Satış</span>
-              <span role="columnheader" className="text-right" title="R0'dan max ranka yükseltmek için gereken Endo ve kredi">Endo Maliyeti</span>
-              <span role="columnheader" className="text-right">Flip Kârı</span>
+              <span role="columnheader" className="text-right">R0 Buy</span>
+              <span role="columnheader" className="text-right">Max Sell</span>
+              <span role="columnheader" className="text-right" title="Endo and credits needed to upgrade from R0 to max rank">Endo Cost</span>
+              <span role="columnheader" className="text-right">Flip Profit</span>
               <span role="columnheader" className="text-right">Plat / 1k Endo</span>
-              <span role="columnheader" className="text-right" title="Max rank kopyası eritmek için alındığında platin başına Endo ve eritince çıkan Endo">Endo / Plat</span>
-              <span role="columnheader" title="Max rank günlük satışı">Likidite</span>
+              <span role="columnheader" className="text-right" title="Endo per platinum when a max rank copy is bought to dissolve, and the Endo it yields">Endo / Plat</span>
+              <span role="columnheader" title="Daily sales at max rank">Liquidity</span>
             </div>
             {shown.slice(0, limit).map(row => <ModRow key={row.slug} row={row} onInspect={onInspect} />)}
           </div>
         </div>
       )}
       <Pager total={shown.length} limit={limit} onChange={setLimit} />
-      <p className="mt-2 text-10 text-muted">Kâr hesabına yükseltme ve takas için harcanan kredi dahil değildir.</p>
+      <p className="mt-2 text-10 text-muted">Credits spent on upgrading and trading are not included in the profit.</p>
     </Panel>
   );
 }
@@ -193,24 +193,24 @@ const ArcaneRow = memo(function ArcaneRow({ row, onInspect }: { row: ArcaneArbit
     <div role="row" className={`${ARCANE_COLUMNS} border-t border-border/40 py-1 hover:bg-white/5 ${LAZY}`}>
       <span role="cell">
         <span className="font-semibold">{row.name}</span>
-        <span className="block text-10 text-muted">R{row.max_rank} için {row.copies_to_max} adet</span>
+        <span className="block text-10 text-muted">{row.copies_to_max} copies for R{row.max_rank}</span>
       </span>
       <span role="cell"><span className={`orokin-badge whitespace-nowrap ${tone}`}>{label}</span></span>
       <span role="cell" className="text-right"><RankPrice slug={row.slug} name={row.name} rank={0} price={row.r0_price} onInspect={onInspect} /></span>
       <span role="cell" className="text-right"><RankPrice slug={row.slug} name={row.name} rank={row.max_rank} price={row.max_price} onInspect={onInspect} /></span>
       <span role="cell" className="text-right">
         {plat(row.r0_total_cost)}
-        <span className="block text-10 text-muted" title="Max rank fiyatının tek kopyaya düşen payı">Max adet başı {plat(row.max_unit_equiv)}</span>
+        <span className="block text-10 text-muted" title="Max rank price divided by the copies it takes">Max per copy {plat(row.max_unit_equiv)}</span>
       </span>
-      <span role="cell" className={`text-right font-bold ${tone}`} title="Max rank fiyatı − R0 kopyaların toplamı">
+      <span role="cell" className={`text-right font-bold ${tone}`} title="Max rank price − total of the R0 copies">
         {signed(row.diff)}
-        {row.margin_pct != null && <span className="block text-10 font-normal text-muted">%{decimal(Math.abs(row.margin_pct))}</span>}
+        {row.margin_pct != null && <span className="block text-10 font-normal text-muted">{decimal(Math.abs(row.margin_pct))}%</span>}
       </span>
       <span role="cell" className="text-right">
         <b className="text-void-teal">{decimal(row.vosfor_per_plat)}</b>
-        <span className="block text-10 text-muted" title="Eritince çıkan Vosfor: R0 · Max rank">{decimal(row.base_vosfor)} · {decimal(row.max_vosfor)}</span>
+        <span className="block text-10 text-muted" title="Vosfor from dissolving: R0 · Max rank">{decimal(row.base_vosfor)} · {decimal(row.max_vosfor)}</span>
       </span>
-      <span role="cell" className="text-right text-11" title="Günlük ortalama satış: R0 · Max rank">
+      <span role="cell" className="text-right text-11" title="Average daily sales: R0 · Max rank">
         {decimal(row.r0_daily_vol)} · {decimal(row.max_daily_vol)}
       </span>
     </div>
@@ -228,48 +228,48 @@ function Arcanes({ report, onInspect }: Props) {
   const change = (part: Partial<ArcaneFilter>) => { setFilter({ ...filter, ...part }); setLimit(PAGE); };
 
   return (
-    <Panel title="Arcane R0↔Max & Vosfor/Plat" hint={`${shown.length} arcane · birleştir, tek tek sat veya erit`}>
+    <Panel title="Arcane R0↔Max & Vosfor/Plat" hint={`${counted(shown.length, "arcane")} · merge, sell singly or dissolve`}>
       <Kpis>
-        <Kpi label="En Kârlı Birleştirme" value={bestMerge?.name ?? "—"} tone="text-void-teal"
-          note={bestMerge ? `${signed(bestMerge.diff)} · ${bestMerge.copies_to_max} adet R0 · Max ${decimal(bestMerge.max_daily_vol)}/gün` : "fırsat yok"}
-          title="R0 kopyaları toplayıp max rank satmanın en büyük kârı" />
-        <Kpi label="En Yüksek R0 > Max Farkı" value={bestSellR0?.name ?? "—"} tone="text-orokin-bright"
-          note={bestSellR0 ? `R0 satış ${plat(Math.abs(bestSellR0.diff ?? 0))} fazla · R0 ${decimal(bestSellR0.r0_daily_vol)}/gün` : "fırsat yok"}
-          title="Kopyaları birleştirmeden tek tek satmanın en büyük avantajı" />
-        <Kpi label="En Ucuz Vosfor / Plat" value={cheapestVosfor?.name ?? "—"} tone="text-success"
-          note={cheapestVosfor ? `1p başına ${decimal(cheapestVosfor.vosfor_per_plat)} Vosfor · R0 ${decimal(cheapestVosfor.r0_daily_vol)}/gün` : "veri yok"}
-          title="Eritmek için alındığında platin başına en çok Vosfor veren arcane" />
+        <Kpi label="Most Profitable Merge" value={bestMerge?.name ?? "—"} tone="text-void-teal"
+          note={bestMerge ? `${signed(bestMerge.diff)} · ${bestMerge.copies_to_max}× R0 · Max ${decimal(bestMerge.max_daily_vol)}/day` : "no opportunity"}
+          title="Largest profit from collecting R0 copies and selling at max rank" />
+        <Kpi label="Largest R0 > Max Gap" value={bestSellR0?.name ?? "—"} tone="text-orokin-bright"
+          note={bestSellR0 ? `R0 sells for ${plat(Math.abs(bestSellR0.diff ?? 0))} more · R0 ${decimal(bestSellR0.r0_daily_vol)}/day` : "no opportunity"}
+          title="Largest advantage of selling the copies singly instead of merging them" />
+        <Kpi label="Cheapest Vosfor / Plat" value={cheapestVosfor?.name ?? "—"} tone="text-success"
+          note={cheapestVosfor ? `${decimal(cheapestVosfor.vosfor_per_plat)} Vosfor per 1p · R0 ${decimal(cheapestVosfor.r0_daily_vol)}/day` : "no data"}
+          title="The arcane that gives the most Vosfor per platinum when bought to dissolve" />
       </Kpis>
 
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <Select value={filter.verdict} onChange={verdict => change({ verdict })} label="Karar" options={[
-          ["all", "Tüm kararlar"], ["mergeSell", VERDICTS.mergeSell[0]], ["sellR0", VERDICTS.sellR0[0]],
+        <Select value={filter.verdict} onChange={verdict => change({ verdict })} label="Verdict" options={[
+          ["all", "All verdicts"], ["mergeSell", VERDICTS.mergeSell[0]], ["sellR0", VERDICTS.sellR0[0]],
           ["fair", VERDICTS.fair[0]], ["partial", VERDICTS.partial[0]],
         ]} />
         <Select value={String(maxRank)} label="Max rank"
           onChange={rank => change({ maxRank: rank === "all" ? "all" : Number(rank) })}
-          options={[["all", "Tüm ranklar"], ...ranks.map((r): [string, string] => [String(r), `Max R${r}`])]} />
-        <Search value={filter.query} onChange={query => change({ query })} label="Arcane ara…" />
-        <Select<ArcaneSort> value={filter.sortBy} onChange={sortBy => change({ sortBy })} label="Sıralama" options={[
-          ["vosforPerPlat", "Vosfor / Plat"], ["mergeProfit", "Birleştirme Kârı"], ["r0Advantage", "R0 Satış Avantajı"],
-          ["maxPrice", "Max Rank Fiyatı"], ["maxVolume", "Max Rank Hacmi"],
+          options={[["all", "All ranks"], ...ranks.map((r): [string, string] => [String(r), `Max R${r}`])]} />
+        <Search value={filter.query} onChange={query => change({ query })} label="Search arcane…" />
+        <Select<ArcaneSort> value={filter.sortBy} onChange={sortBy => change({ sortBy })} label="Sort" options={[
+          ["vosforPerPlat", "Vosfor / Plat"], ["mergeProfit", "Merge Profit"], ["r0Advantage", "R0 Sale Advantage"],
+          ["maxPrice", "Max Rank Price"], ["maxVolume", "Max Rank Volume"],
         ]} />
       </div>
 
       {shown.length === 0 ? (
-        <Empty>{rows.length === 0 ? "Fiyatlanabilen arcane yok; Yenile ile tekrar deneyin." : "Eşleşen arcane yok."}</Empty>
+        <Empty>{rows.length === 0 ? "No arcanes with a price; press Refresh to try again." : "No matching arcanes."}</Empty>
       ) : (
         <div className="overflow-x-auto">
-          <div role="table" aria-label="Arcane R0 ve max rank karşılaştırması" className="min-w-220 text-12 tabular-nums">
+          <div role="table" aria-label="Arcane R0 and max rank comparison" className="min-w-220 text-12 tabular-nums">
             <div role="row" className={`${ARCANE_COLUMNS} ${HEAD}`}>
               <span role="columnheader">Arcane</span>
-              <span role="columnheader">Karar</span>
+              <span role="columnheader">Verdict</span>
               <span role="columnheader" className="text-right">R0</span>
               <span role="columnheader" className="text-right">Max Rank</span>
-              <span role="columnheader" className="text-right" title="Max rank için gereken R0 kopyaların toplam fiyatı">R0 Toplamı</span>
-              <span role="columnheader" className="text-right">Fark</span>
+              <span role="columnheader" className="text-right" title="Total price of the R0 copies needed for max rank">R0 Total</span>
+              <span role="columnheader" className="text-right">Difference</span>
               <span role="columnheader" className="text-right">Vosfor / Plat</span>
-              <span role="columnheader" className="text-right" title="Günlük ortalama satış: R0 · Max rank">Hacim/gün</span>
+              <span role="columnheader" className="text-right" title="Average daily sales: R0 · Max rank">Volume/day</span>
             </div>
             {shown.slice(0, limit).map(row => <ArcaneRow key={row.slug} row={row} onInspect={onInspect} />)}
           </div>
@@ -285,7 +285,7 @@ function Arcanes({ report, onInspect }: Props) {
 function PackItems({ items, dissolvePlat, minDailyVol, onInspect }: {
   items: ArcanePackItem[]; dissolvePlat: number; minDailyVol: number; onInspect: Inspect;
 }) {
-  const sorted = useMemo(() => [...items].sort((a, b) => b.unit_price - a.unit_price || a.name.localeCompare(b.name, "tr")), [items]);
+  const sorted = useMemo(() => [...items].sort((a, b) => b.unit_price - a.unit_price || a.name.localeCompare(b.name, "en")), [items]);
   return (
     <div className="mx-2 mb-2 rounded-6 border border-border/60 bg-white/3 p-2 text-11">
       {sorted.map(item => {
@@ -295,14 +295,14 @@ function PackItems({ items, dissolvePlat, minDailyVol, onInspect }: {
             <span className="min-w-40 flex-1 font-semibold">
               {item.name} <span className="font-normal text-muted">{item.tier}</span>
             </span>
-            <span className="w-28 text-right text-muted" title="Her çekilişte düşme olasılığı">şans {formatChance(item.drop_chance_pct)}</span>
-            <span className="w-24 text-right text-muted">{decimal(item.daily_volume)}/gün</span>
+            <span className="w-28 text-right text-muted" title="Drop chance per draw">chance {formatChance(item.drop_chance_pct)}</span>
+            <span className="w-24 text-right text-muted">{decimal(item.daily_volume)}/day</span>
             <RankPrice slug={item.slug} name={item.name} rank={0} price={item.unit_price} onInspect={onInspect} />
-            <span className="w-32 text-right">
+            <span className="w-36 text-right">
               <span className={`orokin-badge whitespace-nowrap ${sells ? "text-success" : "text-warning"}`}
-                title={sells ? "Fiyatı ve hacmi eşiklerin üstünde"
-                  : item.unit_price <= 0 ? "Satış verisi yok" : item.unit_price < dissolvePlat ? "Fiyatı eritme eşiğinin altında" : "Günlük hacmi eşiğin altında"}>
-                {sells ? "Sat" : `Erit → ${decimal(item.base_vosfor)} Vosfor`}
+                title={sells ? "Its price and volume are above the thresholds"
+                  : item.unit_price <= 0 ? "No sales data" : item.unit_price < dissolvePlat ? "Its price is below the dissolve threshold" : "Its daily volume is below the threshold"}>
+                {sells ? "Sell" : `Dissolve → ${decimal(item.base_vosfor)} Vosfor`}
               </span>
             </span>
           </div>
@@ -321,16 +321,16 @@ const PackRow = memo(function PackRow({ pack, ev, open, dissolvePlat, minDailyVo
       <div role="row" className={`${PACK_COLUMNS} py-1.5 hover:bg-white/5`}>
         <span role="cell">
           <span className="font-semibold">{pack.name}</span>
-          <span className="block text-10 text-muted">{pack.arcane_count} arcane · {pack.priced_count} fiyatlı</span>
+          <span className="block text-10 text-muted">{counted(pack.arcane_count, "arcane")} · {pack.priced_count} priced</span>
         </span>
         <span role="cell" className="text-right">{formatChance(pack.legendary_chance_pct)}</span>
         <span role="cell" className="text-right">{ev.keptCount}/{pack.items.length}</span>
         <span role="cell" className="text-right text-price-platinum">{plat(ev.directEv)}</span>
-        <span role="cell" className="text-right">%{decimal(ev.recycleFraction * 100)}</span>
+        <span role="cell" className="text-right">{decimal(ev.recycleFraction * 100)}%</span>
         <span role="cell" className="text-right font-bold text-orokin-bright">{plat(ev.totalEv)}</span>
         <span role="cell" className="text-right font-bold text-price-platinum">{plat(ev.platPer1kVosfor)}</span>
         <span role="cell" className="text-right">
-          <button className={BTN} aria-expanded={open} aria-label={`${pack.name} arcane listesi`} onClick={() => onToggle(pack.key)}>İçerik</button>
+          <button className={BTN} aria-expanded={open} aria-label={`${pack.name} arcane list`} onClick={() => onToggle(pack.key)}>Contents</button>
         </span>
       </div>
       {open && <PackItems items={pack.items} dissolvePlat={dissolvePlat} minDailyVol={minDailyVol} onInspect={onInspect} />}
@@ -360,41 +360,41 @@ function Packs({ report, onInspect }: Props) {
 
   const rows = useMemo(() => packs
     .map(pack => ({ pack, ev: calcPackEv(pack.items, dissolvePlat, minDailyVol) }))
-    .sort((a, b) => b.ev.totalEv - a.ev.totalEv || a.pack.name.localeCompare(b.pack.name, "tr")),
+    .sort((a, b) => b.ev.totalEv - a.ev.totalEv || a.pack.name.localeCompare(b.pack.name, "en")),
   [packs, dissolvePlat, minDailyVol]);
   const { bestPack, bestEv, cheapestVosfor, cost200, netPackRoiPct } = useMemo(
     () => summarizeVosforRoi(packs, arcanes, dissolvePlat, minDailyVol), [packs, arcanes, dissolvePlat, minDailyVol]);
 
   return (
-    <Panel title="Loid 200 Vosfor Paket EV" hint={`${packs.length} koleksiyon · paket başına 3 arcane`}>
+    <Panel title="Loid 200 Vosfor Pack EV" hint={`${counted(packs.length, "collection")} · 3 arcanes per pack`}>
       <Kpis>
-        <Kpi label="En Kârlı Koleksiyon" value={bestPack?.name ?? "—"} tone="text-orokin-bright"
-          note={bestEv ? `paket başına ${plat(bestEv.totalEv)} beklenen değer` : "bu eşiklerde satılacak arcane yok"}
-          title="Eritilenlerden alınan yeni paketler dahil en yüksek beklenen değer" />
+        <Kpi label="Most Profitable Collection" value={bestPack?.name ?? "—"} tone="text-orokin-bright"
+          note={bestEv ? `${plat(bestEv.totalEv)} expected value per pack` : "no arcanes worth selling at these thresholds"}
+          title="Highest expected value, including new packs bought with dissolved arcanes" />
         <Kpi label="Plat / 1k Vosfor" value={plat(bestEv?.platPer1kVosfor ?? null)} tone="text-price-platinum"
-          note="en kârlı koleksiyonda, 1.000 Vosfor = 5 paket" />
-        <Kpi label="Net Paket ROI" value={netPackRoiPct == null ? "—" : signedPct(netPackRoiPct)} tone={gainTone(netPackRoiPct)}
-          note={cheapestVosfor && cost200 != null ? `${PACK_VOSFOR} Vosfor ≈ ${plat(cost200)} · ${cheapestVosfor.name} eriterek` : "Vosfor kaynağı fiyatı yok"}
-          title="Vosfor'u en ucuz arcane'i eriterek alırsan en kârlı paketin net getirisi" />
+          note="in the most profitable collection, 1,000 Vosfor = 5 packs" />
+        <Kpi label="Net Pack ROI" value={netPackRoiPct == null ? "—" : signedPct(netPackRoiPct)} tone={gainTone(netPackRoiPct)}
+          note={cheapestVosfor && cost200 != null ? `${PACK_VOSFOR} Vosfor ≈ ${plat(cost200)} · dissolving ${cheapestVosfor.name}` : "no priced Vosfor source"}
+          title="Net return of the most profitable pack if you get the Vosfor by dissolving the cheapest arcane" />
       </Kpis>
 
       <div className="mb-2 flex flex-wrap items-center gap-x-5 gap-y-2">
-        <Slider label="Eritme Eşiği" title="Bundan ucuz arcane'ler satılmaz, eritilir" value={dissolvePlat} max={50} unit="p" onChange={setDissolvePlat} />
-        <Slider label="Min Günlük Hacim" title="Bundan yavaş satan arcane'ler eritilir" value={minDailyVol} max={10} unit="/gün" onChange={setMinDailyVol} />
+        <Slider label="Dissolve Threshold" title="Arcanes cheaper than this are dissolved, not sold" value={dissolvePlat} max={50} unit="p" onChange={setDissolvePlat} />
+        <Slider label="Min Daily Volume" title="Arcanes that sell slower than this are dissolved" value={minDailyVol} max={10} unit="/day" onChange={setMinDailyVol} />
       </div>
 
-      {rows.length === 0 ? <Empty>Koleksiyon verisi yok; Yenile ile tekrar deneyin.</Empty> : (
+      {rows.length === 0 ? <Empty>No collection data; press Refresh to try again.</Empty> : (
         <div className="overflow-x-auto">
-          <div role="table" aria-label="Loid arcane koleksiyonları" className="min-w-200 text-12 tabular-nums">
+          <div role="table" aria-label="Loid's arcane collections" className="min-w-200 text-12 tabular-nums">
             <div role="row" className={`${PACK_COLUMNS} ${HEAD}`}>
-              <span role="columnheader">Koleksiyon</span>
-              <span role="columnheader" className="text-right" title="Her çekilişte efsanevi arcane olasılığı">Efsanevi Şansı</span>
-              <span role="columnheader" className="text-right" title="Eşiklere göre satılacak arcane sayısı">Satılacak</span>
-              <span role="columnheader" className="text-right" title="Tek paketten satılanların beklenen değeri">Doğrudan EV</span>
-              <span role="columnheader" className="text-right" title="Eritilenlerin karşıladığı yeni paket oranı">Geri Dönüşüm</span>
-              <span role="columnheader" className="text-right" title="Doğrudan EV ÷ (1 − geri dönüşüm)">Toplam EV</span>
+              <span role="columnheader">Collection</span>
+              <span role="columnheader" className="text-right" title="Chance of a Legendary arcane per draw">Legendary Chance</span>
+              <span role="columnheader" className="text-right" title="Number of arcanes to sell at these thresholds">To Sell</span>
+              <span role="columnheader" className="text-right" title="Expected value of what is sold from a single pack">Direct EV</span>
+              <span role="columnheader" className="text-right" title="Share of a new pack paid for by the dissolved arcanes">Recycling</span>
+              <span role="columnheader" className="text-right" title="Direct EV ÷ (1 − recycling)">Total EV</span>
               <span role="columnheader" className="text-right">Plat / 1k Vosfor</span>
-              <span role="columnheader"><span className="sr-only">Ayrıntı</span></span>
+              <span role="columnheader"><span className="sr-only">Details</span></span>
             </div>
             {rows.map(({ pack, ev }) => (
               <PackRow key={pack.key} pack={pack} ev={ev} open={open === pack.key} dissolvePlat={dissolvePlat}
@@ -404,8 +404,8 @@ function Packs({ report, onInspect }: Props) {
         </div>
       )}
       <p className="mt-2 text-10 text-muted">
-        Beklenen değer çok sayıda paketin ortalamasıdır; tek bir paketin sonucu çok farklı olabilir. Fiyatlar R0 içindir.
-        Koleksiyon içerikleri ve düşme şansları yaklaşıktır; satın almadan önce oyundaki listeyle karşılaştırın.
+        Expected value is an average over many packs; a single pack can turn out very differently. Prices are for R0.
+        Collection contents and drop chances are approximate; compare them with the in-game list before buying.
       </p>
     </Panel>
   );
@@ -418,10 +418,10 @@ export function EndoVosfor({ report, onInspect }: Props) {
   return (
     <div className="space-y-2">
       <div className="flex">
-        <Segments value={section} onChange={setSection} label="Bölüm" options={[
+        <Segments value={section} onChange={setSection} label="Section" options={[
           ["mods", "⚡ Mod Endo ROI (R0→Max)"],
           ["arcanes", "🔮 Arcane R0↔Max & Vosfor/Plat"],
-          ["packs", "📦 Loid 200 Vosfor Paket EV"],
+          ["packs", "📦 Loid 200 Vosfor Pack EV"],
         ]} />
       </div>
       {section === "mods" && <ModEndo report={report} onInspect={onInspect} />}

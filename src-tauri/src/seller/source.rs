@@ -155,8 +155,8 @@ fn modified(path: &Path) -> Option<SystemTime> {
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?").to_string();
     let file = std::fs::File::open(path)
-        .map_err(|_| format!("FrameForge verisi bulunamadı ({name}). FrameForge'u bir kez açıp envanteri taratman gerekiyor."))?;
-    serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| format!("{name} okunamadı: {e}"))
+        .map_err(|_| format!("FrameForge data not found ({name}). Open FrameForge once and let it scan your inventory."))?;
+    serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| format!("Could not read {name}: {e}"))
 }
 
 fn max_affinity_for(unique: &str, items: &HashMap<String, GameItem>) -> f64 {
@@ -340,7 +340,7 @@ pub fn load_inventory(dir: &Path) -> Result<Inventory, String> {
     let path = dir.join("inventory_state_cache.json");
     let file: File = read_json(&path)?;
     if !file.items.values().any(|i| i.amount > 0) {
-        return Err("FrameForge envanteri boş görünüyor. Warframe açıkken FrameForge'un taramasını bekle.".into());
+        return Err("The FrameForge inventory looks empty. With Warframe running, wait for FrameForge to scan it.".into());
     }
     let saved_at = modified(&path).map(DateTime::<Utc>::from).unwrap_or_else(Utc::now);
     Ok(Inventory { items: file.items, saved_at })

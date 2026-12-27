@@ -51,7 +51,7 @@ function MoverList({ title, hint, rows, figure, onInspect }: {
 }) {
   return (
     <Panel title={title} hint={hint}>
-      {rows.length === 0 ? <Empty>Veri yok.</Empty> : (
+      {rows.length === 0 ? <Empty>No data.</Empty> : (
         <ol>
           {rows.map((m, i) => (
             <li key={m.name} className="flex items-center gap-2 rounded-6 px-1 py-1 text-12 hover:bg-white/5">
@@ -73,11 +73,11 @@ export function Leaders({ report, onInspect }: Props) {
   const plat = (n: number) => <span className="text-price-platinum">{formatPlat(n)}</span>;
   return (
     <div className="grid grid-cols-1 gap-2 min-[980px]:grid-cols-3">
-      <MoverList title="En Çok Satanlar" hint="adet" rows={report.top_by_volume} onInspect={onInspect}
+      <MoverList title="Top Sellers" hint="units" rows={report.top_by_volume} onInspect={onInspect}
         figure={m => <>{formatCompact(m.volume)} <span className="text-11 text-muted">· {plat(m.median)}</span></>} />
-      <MoverList title="En Çok Ciro Dönenler" hint="toplam platin" rows={report.top_by_turnover} onInspect={onInspect}
+      <MoverList title="Highest Turnover" hint="total platinum" rows={report.top_by_turnover} onInspect={onInspect}
         figure={m => <span className="text-orokin">{formatCompact(m.turnover)}p</span>} />
-      <MoverList title="En Pahalı Eşyalar" hint="medyan fiyat" rows={report.top_by_price} onInspect={onInspect}
+      <MoverList title="Most Expensive Items" hint="median price" rows={report.top_by_price} onInspect={onInspect}
         figure={m => plat(m.median)} />
     </div>
   );

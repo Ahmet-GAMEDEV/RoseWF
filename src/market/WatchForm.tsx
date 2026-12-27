@@ -1,4 +1,4 @@
-// The inline "🔔 Alarm Kur" form of the market popup.
+// The inline "🔔 Set Alert" form of the market popup.
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BTN } from "../seller/tableTools";
@@ -24,14 +24,14 @@ export default function WatchForm({ slug, name, rank, subtype, bestSell, bestBuy
     setSaving(true);
     setError("");
     invoke("watchlist_add", { watch: { slug, name, side, targetPrice: price, rank, subtype, ingameOnly } })
-      .then(() => onDone(`✓ Alarm kuruldu: ${SIDE_LABEL[side]} ${price}p`))
+      .then(() => onDone(`✓ Alert set: ${SIDE_LABEL[side]} ${price}p`))
       .catch(e => { setError(String(e)); setSaving(false); });
   };
 
   return (
     <form className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/50 bg-black/12 px-4 py-2 text-12"
       onSubmit={e => { e.preventDefault(); save(); }}>
-      <div className="flex gap-1" role="group" aria-label="Yön">
+      <div className="flex gap-1" role="group" aria-label="Direction">
         {(Object.keys(SIDE_LABEL) as WatchSide[]).map(s => (
           <button key={s} type="button" aria-pressed={s === side} onClick={() => choose(s)}
             className={`${BTN} ${s === side ? "!border-orokin text-orokin-bright" : "text-muted"}`}>
@@ -39,7 +39,7 @@ export default function WatchForm({ slug, name, rank, subtype, bestSell, bestBuy
           </button>
         ))}
       </div>
-      <input type="number" min={1} step={1} value={text} onChange={e => setTyped(e.target.value)} aria-label="Hedef fiyat"
+      <input type="number" min={1} step={1} value={text} onChange={e => setTyped(e.target.value)} aria-label="Target price"
         className="w-20 rounded-4 border border-border/80 bg-black/25 px-2 py-1 text-12 text-foreground outline-none focus:border-orokin" />
       <span className="text-ducat">p</span>
       {(rank != null || subtype) && (
@@ -47,10 +47,10 @@ export default function WatchForm({ slug, name, rank, subtype, bestSell, bestBuy
       )}
       <label className="flex items-center gap-1 text-11 text-muted">
         <input type="checkbox" checked={ingameOnly} onChange={e => setIngameOnly(e.target.checked)} />
-        Sadece oyunda (ingame)
+        In-game players only
       </label>
-      <button type="submit" className={`${BTN} ml-auto !border-orokin/60 text-orokin-bright`} disabled={price == null || saving}>Kaydet</button>
-      <button type="button" className={BTN} onClick={() => onDone(null)}>Vazgeç</button>
+      <button type="submit" className={`${BTN} ml-auto !border-orokin/60 text-orokin-bright`} disabled={price == null || saving}>Save</button>
+      <button type="button" className={BTN} onClick={() => onDone(null)}>Cancel</button>
       {error && <p className="w-full text-11 text-danger" role="alert">{error}</p>}
     </form>
   );

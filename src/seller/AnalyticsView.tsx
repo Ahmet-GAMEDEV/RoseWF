@@ -7,7 +7,7 @@ import { downloadCsv, planToCsv, salesToCsv } from "./exportCsv";
 import { buildFifoLedger, computePortfolioLiquidity, computeSessionStats, type MatchedFlip, type OpenLot } from "./fifoLedger";
 import { BTN, NUM, TH } from "./tableTools";
 import { planLines } from "./insights";
-import { KINDS, lineValue, signed, totalValue } from "./lines";
+import { KINDS, lineValue, plural, signed, totalValue } from "./lines";
 import type { DailyStat, Plan, Sale, SalesSummary, SellLine, TopSoldItem } from "./types";
 
 const tone = (platinum: number) => (platinum >= 0 ? "text-price-platinum" : "text-danger");
@@ -15,18 +15,15 @@ const tone = (platinum: number) => (platinum >= 0 ? "text-price-platinum" : "tex
 /** Unit costs can be fractions; one decimal is plenty. */
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const signedPlat = (platinum: number) => signed(round1(platinum));
-const percentText = (n: number) => {
-  const whole = Math.round(n);
-  return `${whole < 0 ? "-" : ""}%${Math.abs(whole)}`;
-};
+const percentText = (n: number) => `${Math.round(n)}%`;
 const holdText = (hours: number) =>
-  hours < 1 ? `${Math.round(hours * 60)} dk` : hours < 48 ? `${round1(hours)} sa` : `${round1(hours / 24)} gün`;
-const dateText = (iso: string) => new Date(iso).toLocaleDateString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric" });
-const timeText = (iso: string) => new Date(iso).toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "short" });
+  hours < 1 ? `${Math.round(hours * 60)} min` : hours < 48 ? `${round1(hours)} h` : plural(round1(hours / 24), "day");
+const dateText = (iso: string) => new Date(iso).toLocaleDateString("en-US", { day: "2-digit", month: "2-digit", year: "numeric" });
+const timeText = (iso: string) => new Date(iso).toLocaleString("en-US", { dateStyle: "short", timeStyle: "short" });
 
 /** The series is in UTC days, so it is formatted in UTC too. */
 const dayName = (date: string, month: "2-digit" | "long") =>
-  new Date(`${date}T00:00:00Z`).toLocaleDateString("tr-TR", { day: "numeric", month, timeZone: "UTC" });
+  new Date(`${date}T00:00:00Z`).toLocaleDateString("en-US", { day: "numeric", month,timeZone: "UTC" });
 
 const PLOT_TOP = 18;
 const PLOT_HEIGHT = 150;
@@ -47,7 +44,7 @@ function DailyChart({ series }: { series: DailyStat[] }) {
       <div className="relative w-10 shrink-0 text-10 text-muted tabular-nums" style={{ height: HEIGHT }} aria-hidden="true">
         {marks.map(v => <span key={v} className="absolute right-0 -translate-y-1/2" style={{ top: y(v) }}>{v}p</span>)}
       </div>
-      <svg width="100%" height={HEIGHT} className="min-w-0 flex-1 overflow-visible" role="img" aria-label="Son 14 günün net platini">
+      <svg width="100%" height={HEIGHT} className="min-w-0 flex-1 overflow-visible" role="img" aria-label="Net platinum of the last 14 days">
         <defs>
           <linearGradient id="gain" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" stopColor="var(--color-orokin-bright)" />
@@ -68,7 +65,7 @@ function DailyChart({ series }: { series: DailyStat[] }) {
           const middle = `${(i + 0.5) * column}%`;
           return (
             <g key={d.date} className="group">
-              <title>{`${dayName(d.date, "long")} (UTC): ${signed(d.platinum)} · ${d.count} takas`}</title>
+              <title>{`${dayName(d.date, "long")} (UTC): ${signed(d.platinum)} · ${plural(d.count, "trade")}`}</title>
               {/* The whole column answers the pointer, not just the bar. */}
               <rect x={`${i * column}%`} y="0" width={`${column}%`} height={HEIGHT} fill="transparent" className="group-hover:fill-white/6" />
               {height > 0 && <>
@@ -82,7 +79,7 @@ function DailyChart({ series }: { series: DailyStat[] }) {
                 {dayName(d.date, "2-digit")}
               </text>
               {i === series.length - 1 && (
-                <text x={middle} y={HEIGHT - 5} textAnchor="middle" fontSize="10" fill="var(--color-muted)">bugün</text>
+                <text x={middle} y={HEIGHT - 5} textAnchor="middle" fontSize="10" fill="var(--color-muted)">today</text>
               )}
             </g>
           );
@@ -102,14 +99,14 @@ function Categories({ lines, planned }: { lines: SellLine[]; planned: boolean })
       .map(([kind, platinum]) => ({ kind, platinum, share: all ? (platinum / all) * 100 : 0 }));
   }, [lines]);
 
-  if (rows.length === 0) return <Empty>{planned ? "Planda satılacak eşya yok." : "Plan hazır olunca dağılım burada görünür."}</Empty>;
+  if (rows.length === 0) return <Empty>{planned ? "No items for sale in the plan." : "The breakdown appears here once the plan is ready."}</Empty>;
   return (
     <ul className="flex flex-col gap-2">
       {rows.map(r => (
         <li key={r.kind} className="text-12">
           <div className="flex justify-between gap-2">
             <span className="font-semibold">{KINDS[r.kind]}</span>
-            <span className="tabular-nums text-muted"><span className="text-price-platinum">{r.platinum}p</span> · %{Math.round(r.share)}</span>
+            <span className="tabular-nums text-muted"><span className="text-price-platinum">{r.platinum}p</span> · {Math.round(r.share)}%</span>
           </div>
           <div className="mt-1 h-1.5 overflow-hidden rounded-3 bg-white/6">
             <div className="h-full rounded-r-3 bg-void-teal" style={{ width: `${r.share}%` }} />
@@ -123,7 +120,7 @@ function Categories({ lines, planned }: { lines: SellLine[]; planned: boolean })
 const MEDALS = ["text-rarity-gold", "text-rarity-silver", "text-rarity-bronze"];
 
 function Leaders({ items }: { items: TopSoldItem[] }) {
-  if (items.length === 0) return <Empty>İlk satışından sonra burada görünür.</Empty>;
+  if (items.length === 0) return <Empty>Appears here after your first sale.</Empty>;
   const most = Math.max(1, ...items.map(i => i.platinum));
   return (
     <ol className="flex flex-col gap-2">
@@ -154,9 +151,9 @@ function TradeSummary({ summary: s }: { summary: SalesSummary }) {
   const average = (platinum: number, count: number) => (count ? `${Math.round((platinum / count) * 10) / 10}p` : "–");
   return (
     <p className="text-12 text-muted tabular-nums">
-      Satış başı ortalama <strong className="text-price-platinum">{average(s.soldPlat, s.soldCount)}</strong>
-      {" "}· Brüt satış <strong className="text-price-platinum">{s.soldPlat}p</strong> ({s.soldCount} takas)
-      {" "}· Alış <strong className="text-danger">{s.boughtPlat}p</strong> ({s.boughtCount} takas)
+      Average per sale <strong className="text-price-platinum">{average(s.soldPlat, s.soldCount)}</strong>
+      {" "}· Gross sales <strong className="text-price-platinum">{s.soldPlat}p</strong> ({plural(s.soldCount, "trade")})
+      {" "}· Purchases <strong className="text-danger">{s.boughtPlat}p</strong> ({plural(s.boughtCount, "trade")})
     </p>
   );
 }
@@ -170,20 +167,20 @@ function SessionStrip({ sales, start }: { sales: Sale[]; start: number }) {
   useEffect(() => setNow(Date.now()), [sales]);
   const session = useMemo(() => computeSessionStats(sales, start, now), [sales, start, now]);
   return (
-    <p className="text-12 text-muted tabular-nums" title="Uygulama açıldığından beri. Saatlik hız, ilk 5 dakikadan sonra ve en az bir takasla hesaplanır.">
-      Bu oturum: <strong className={tone(session.netPlat)}>{signed(session.netPlat)}</strong> · {session.tradeCount} takas
-      {session.platPerHour !== null && <> · <strong className={tone(session.platPerHour)}>~{Math.round(session.platPerHour)}p/saat</strong></>}
+    <p className="text-12 text-muted tabular-nums" title="Since the app was opened. The hourly rate is calculated after the first 5 minutes and at least one trade.">
+      This session: <strong className={tone(session.netPlat)}>{signed(session.netPlat)}</strong> · {plural(session.tradeCount, "trade")}
+      {session.platPerHour !== null && <> · <strong className={tone(session.platPerHour)}>~{Math.round(session.platPerHour)}p/hour</strong></>}
     </p>
   );
 }
 
 function Liquidity({ plan }: { plan: Plan | null }) {
   const l = useMemo(() => computePortfolioLiquidity(plan), [plan]);
-  if (l.totalPlat === 0) return <Empty>{plan ? "Planda satılacak eşya yok." : "Plan hazır olunca dağılım burada görünür."}</Empty>;
+  if (l.totalPlat === 0) return <Empty>{plan ? "No items for sale in the plan." : "The breakdown appears here once the plan is ready."}</Empty>;
   const tiers = [
-    { label: "Hızlı Nakit", rule: "haftada 35+ satış", plat: l.fastPlat, count: l.fastCount, pct: l.fastPct, bar: "bg-void-teal", text: "text-void-teal" },
-    { label: "Orta", rule: "haftada 10–35 satış", plat: l.mediumPlat, count: l.mediumCount, pct: l.mediumPct, bar: "bg-orokin", text: "text-orokin" },
-    { label: "Yavaş", rule: "haftada 10'dan az satış", plat: l.slowPlat, count: l.slowCount, pct: l.slowPct, bar: "bg-muted", text: "text-muted" },
+    { label: "Fast Cash", rule: "35+ sales a week", plat: l.fastPlat, count: l.fastCount, pct: l.fastPct, bar: "bg-void-teal", text: "text-void-teal" },
+    { label: "Medium", rule: "10–35 sales a week", plat: l.mediumPlat, count: l.mediumCount, pct: l.mediumPct, bar: "bg-orokin", text: "text-orokin" },
+    { label: "Slow", rule: "fewer than 10 sales a week", plat: l.slowPlat, count: l.slowCount, pct: l.slowPct, bar: "bg-muted", text: "text-muted" },
   ];
   return (
     <div className="flex flex-col gap-3 tabular-nums">
@@ -199,14 +196,14 @@ function Liquidity({ plan }: { plan: Plan | null }) {
             <div className={`flex items-center gap-1.5 font-semibold ${t.text}`}>
               <span className={`size-2 shrink-0 rounded-full ${t.bar}`} aria-hidden="true" />{t.label}
             </div>
-            <div><span className="text-price-platinum">{t.plat}p</span> <span className="text-muted">· {percentText(t.pct)} · {t.count} kalem</span></div>
+            <div><span className="text-price-platinum">{t.plat}p</span> <span className="text-muted">· {percentText(t.pct)} · {plural(t.count, "item")}</span></div>
             <div className="text-11 text-muted">{t.rule}</div>
           </li>
         ))}
       </ul>
       <div>
-        <span className="orokin-badge text-void-teal" title="Bekleyen her alıcıya, alıcının fiyatından birer kopya satarsan">
-          Anında alıcıya nakit: {l.instantBuyerPlat}p
+        <span className="orokin-badge text-void-teal" title="If you sell one copy to each waiting buyer at the buyer's price">
+          Instant cash from buyers:{l.instantBuyerPlat}p
         </span>
       </div>
     </div>
@@ -232,10 +229,10 @@ const Head = ({ columns }: { columns: string[] }) => (
 
 const FlipTable = ({ flips }: { flips: MatchedFlip[] }) => (
   <table className="w-full min-w-150 text-12">
-    <Head columns={["Eşya", "Adet", "Alış", "Satış", "Net Kâr", "ROI", "Bekleme"]} />
+    <Head columns={["Item", "Qty", "Bought", "Sold", "Net Profit", "ROI", "Held"]} />
     <tbody>
       {flips.map((f, i) => (
-        <tr key={i} className="border-b border-border/40" title={`Alış: ${timeText(f.boughtAt)} · Satış: ${timeText(f.soldAt)}`}>
+        <tr key={i} className="border-b border-border/40" title={`Bought: ${timeText(f.boughtAt)} · Sold: ${timeText(f.soldAt)}`}>
           <td className={`${TD} font-semibold`}>{f.item}</td>
           <td className={`${TD} ${NUM}`}>{f.qty}</td>
           <td className={`${TD} ${NUM}`}>{round1(f.buyTotal)}p</td>
@@ -251,7 +248,7 @@ const FlipTable = ({ flips }: { flips: MatchedFlip[] }) => (
 
 const LotTable = ({ lots }: { lots: OpenLot[] }) => (
   <table className="w-full min-w-120 text-12">
-    <Head columns={["Eşya", "Adet", "Birim Maliyet", "Toplam Maliyet", "Tarih"]} />
+    <Head columns={["Item", "Qty", "Unit Cost", "Total Cost", "Date"]} />
     <tbody>
       {lots.map((l, i) => (
         <tr key={i} className="border-b border-border/40">
@@ -272,27 +269,27 @@ function FlipLedger({ sales }: { sales: Sale[] }) {
   const { flips, openLots } = ledger;
   const skipped = ledger.skippedBundles > 0 && (
     <p className="mt-2 text-11 text-muted">
-      {ledger.skippedBundles} platinli takas hesaba katılmadı: paket takaslarda ve eşyası kayıtlı olmayanlarda eşya başına fiyat bilinemez.
+      {plural(ledger.skippedBundles, "platinum trade")} left out: the price per item is unknown for bundle trades and trades without recorded items.
     </p>
   );
   if (flips.length === 0 && openLots.length === 0) {
-    return <><Empty>Aynı eşyayı alıp sattığında FIFO net kârın burada otomatik hesaplanır.</Empty>{skipped}</>;
+    return <><Empty>When you buy and sell the same item, your FIFO net profit is calculated here automatically.</Empty>{skipped}</>;
   }
-  const tabs = [["flips", `Eşleşen Flipler (${flips.length})`], ["lots", `Açık Alım Lotları (${openLots.length})`]] as const;
+  const tabs = [["flips", `Matched Flips (${flips.length})`], ["lots", `Open Purchase Lots (${openLots.length})`]] as const;
   const some = flips.length > 0;
   return (
     <>
       <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-        <Stat label="Gerçekleşen Net Flip Kârı" value={some ? signedPlat(ledger.realizedProfit) : "–"} tone={some ? tone(ledger.realizedProfit) : undefined}
-          note={some ? `${round1(ledger.totalCost)}p alış → ${round1(ledger.totalRevenue)}p satış` : "Henüz eşleşme yok"} />
-        <Stat label="Ortalama ROI" value={some ? percentText(ledger.avgRoiPct) : "–"} tone={some ? tone(ledger.avgRoiPct) : undefined}
-          note={some ? `Ortalama bekleme ${holdText(ledger.avgHoldHours)}` : undefined} title="Toplam kâr / toplam alış maliyeti" />
-        <Stat label="Kârlı Flip Oranı" value={some ? percentText(ledger.winRatePct) : "–"}
-          note={some ? `${ledger.winCount} kârlı · ${ledger.lossCount} zararlı` : undefined} />
-        <Stat label="Açık Alım Maliyeti" value={`${round1(ledger.openCostTotal)}p`} tone="text-orokin-bright"
-          note={`${openLots.length} lot satılmayı bekliyor`} title="Alınıp henüz satılmamış kopyaların maliyeti" />
+        <Stat label="Realized Net Flip Profit" value={some ? signedPlat(ledger.realizedProfit) : "–"} tone={some ? tone(ledger.realizedProfit) : undefined}
+          note={some ? `${round1(ledger.totalCost)}p bought → ${round1(ledger.totalRevenue)}p sold` : "No matches yet"} />
+        <Stat label="Average ROI" value={some ? percentText(ledger.avgRoiPct) : "–"} tone={some ? tone(ledger.avgRoiPct) : undefined}
+          note={some ? `Average hold ${holdText(ledger.avgHoldHours)}` : undefined} title="Total profit / total purchase cost" />
+        <Stat label="Profitable Flip Rate" value={some ? percentText(ledger.winRatePct) : "–"}
+          note={some ? `${ledger.winCount} profitable · ${ledger.lossCount} at a loss` : undefined} />
+        <Stat label="Open Purchase Cost" value={`${round1(ledger.openCostTotal)}p`} tone="text-orokin-bright"
+          note={`${plural(openLots.length, "lot")} waiting to be sold`} title="Cost of copies bought but not sold yet" />
       </div>
-      <div className="mt-3 flex flex-wrap gap-1 border-b border-border" role="tablist" aria-label="Flip defteri">
+      <div className="mt-3 flex flex-wrap gap-1 border-b border-border" role="tablist" aria-label="Flip ledger">
         {tabs.map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
             className={`cursor-pointer border-b-2 px-2.5 py-1.5 text-12 font-semibold ${tab === id ? "border-orokin text-orokin-bright" : "border-transparent text-muted hover:text-foreground"}`}>
@@ -302,8 +299,8 @@ function FlipLedger({ sales }: { sales: Sale[] }) {
       </div>
       <div className="max-h-80 overflow-auto" role="tabpanel">
         {tab === "flips"
-          ? some ? <FlipTable flips={flips} /> : <Empty>Aldığın bir eşyayı sattığında eşleşme burada görünür.</Empty>
-          : openLots.length > 0 ? <LotTable lots={openLots} /> : <Empty>Satılmayı bekleyen alımın yok.</Empty>}
+          ? some ? <FlipTable flips={flips} /> : <Empty>A match appears here when you sell an item you bought.</Empty>
+          : openLots.length > 0 ? <LotTable lots={openLots} /> : <Empty>No purchases waiting to be sold.</Empty>}
       </div>
       {skipped}
     </>
@@ -332,7 +329,7 @@ function AnalyticsView({ plan, salesSummary: s, sessionStart }: {
   const exportSales = () => {
     setExportError(null);
     invoke<Sale[]>("seller_all_sales")
-      .then(sales => downloadCsv(`frameforge-takaslar-${today()}.csv`, salesToCsv(sales)))
+      .then(sales => downloadCsv(`rosewf-sales-${today()}.csv`, salesToCsv(sales)))
       .catch(e => setExportError(String(e)));
   };
   const portfolio = useMemo(() => ({
@@ -348,31 +345,31 @@ function AnalyticsView({ plan, salesSummary: s, sessionStart }: {
           <TradeSummary summary={s} />
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={BTN} disabled={s.totalCount === 0} onClick={exportSales}>Takasları CSV indir</button>
+          <button type="button" className={BTN} disabled={s.totalCount === 0} onClick={exportSales}>Download trades (CSV)</button>
           <button type="button" className={BTN} disabled={lines.length === 0}
-            onClick={() => plan && downloadCsv(`frameforge-plan-${today()}.csv`, planToCsv(plan))}>
-            Planı CSV indir
+            onClick={() => plan && downloadCsv(`rosewf-plan-${today()}.csv`, planToCsv(plan))}>
+            Download plan (CSV)
           </button>
         </div>
         {exportError && <p className="w-full text-12 text-danger" role="alert">{exportError}</p>}
       </div>
 
       <div className="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
-        <Kpi label="Bugün" value={signed(s.todayPlat)} tone={tone(s.todayPlat)} note={`${s.todayCount} takas`} title="UTC gününe göre" />
-        <Kpi label="Son 7 gün" value={signed(s.weekPlat)} tone={tone(s.weekPlat)} note={`${s.weekCount} takas`} title="Bugün ve önceki 6 gün (UTC)" />
-        <Kpi label="Toplam net kazanç" value={signed(s.totalPlat)} tone={tone(s.totalPlat)} note={`${s.totalCount} takas`} title="Kayıtlı son 1000 takas" />
-        <Kpi label="Aktif portföy" value={plan ? `${portfolio.platinum}p` : "–"} tone="text-orokin-bright"
-          note={plan ? <><span className="text-ducat">{portfolio.ducats}</span> Baro dukatı</> : "Plan bekleniyor"}
-          title="Satılacak ve sıradaki eşyaların toplamı" />
+        <Kpi label="Today" value={signed(s.todayPlat)} tone={tone(s.todayPlat)} note={plural(s.todayCount, "trade")} title="By UTC day" />
+        <Kpi label="Last 7 days" value={signed(s.weekPlat)} tone={tone(s.weekPlat)} note={plural(s.weekCount, "trade")} title="Today and the previous 6 days (UTC)" />
+        <Kpi label="Total net earnings" value={signed(s.totalPlat)} tone={tone(s.totalPlat)} note={plural(s.totalCount, "trade")} title="Last 1000 recorded trades" />
+        <Kpi label="Active portfolio" value={plan ? `${portfolio.platinum}p` : "–"} tone="text-orokin-bright"
+          note={plan ? <><span className="text-ducat">{portfolio.ducats}</span> Baro ducats</> : "Waiting for the plan"}
+          title="Total of items for sale and queued" />
       </div>
 
-      <Panel title="14 Günlük Platin" hint="Günlük net (alımlar düşülür), UTC günü" className="shrink-0">
+      <Panel title="14-Day Platinum" hint="Daily net (purchases deducted), by UTC day" className="shrink-0">
         <DailyChart series={s.dailySeries} />
-        {s.dailySeries.every(d => d.count === 0) && <Empty>Son 14 günde takas yok.</Empty>}
+        {s.dailySeries.every(d => d.count === 0) && <Empty>No trades in the last 14 days.</Empty>}
         <details className="mt-1 text-11 text-muted">
-          <summary className="cursor-pointer hover:text-foreground">Tablo olarak göster</summary>
+          <summary className="cursor-pointer hover:text-foreground">Show as table</summary>
           <table className="mt-1 w-full max-w-90 tabular-nums">
-            <thead><tr className="text-left"><th>Gün</th><th className="text-right">Platin</th><th className="text-right">Takas</th></tr></thead>
+            <thead><tr className="text-left"><th>Day</th><th className="text-right">Platinum</th><th className="text-right">Trades</th></tr></thead>
             <tbody>
               {s.dailySeries.map(d => (
                 <tr key={d.date}><td>{dayName(d.date, "long")}</td><td className="text-right">{signed(d.platinum)}</td><td className="text-right">{d.count}</td></tr>
@@ -382,18 +379,18 @@ function AnalyticsView({ plan, salesSummary: s, sessionStart }: {
         </details>
       </Panel>
 
-      <Panel title="FIFO Al-Sat Kâr/Zarar Defteri (Flip P&L)" hint="Her satış, aynı eşyanın en eski alımıyla eşleşir" className="shrink-0">
-        {salesError && <p className="mb-2 text-12 text-danger" role="alert">Takas geçmişi alınamadı: {salesError}</p>}
-        {sales ? <FlipLedger sales={sales} /> : !salesError && <Empty>Takas geçmişi yükleniyor…</Empty>}
+      <Panel title="FIFO Profit/Loss Ledger (Flip P&L)" hint="Each sale is matched with the oldest purchase of the same item" className="shrink-0">
+        {salesError && <p className="mb-2 text-12 text-danger" role="alert">Could not load the trade history: {salesError}</p>}
+        {sales ? <FlipLedger sales={sales} /> : !salesError && <Empty>Loading trade history…</Empty>}
       </Panel>
 
-      <Panel title="Portföy Likidite Dağılımı" hint="Satılacak + sırada, haftalık satış hızına göre" className="shrink-0">
+      <Panel title="Portfolio Liquidity" hint="For sale + queued, by weekly sales" className="shrink-0">
         <Liquidity plan={plan} />
       </Panel>
 
       <div className="grid shrink-0 gap-3 md:grid-cols-2">
-        <Panel title="Portföy Dağılımı" hint="Satılacak + sırada, platine göre"><Categories lines={lines} planned={plan !== null} /></Panel>
-        <Panel title="En Çok Kazandıran 5 Eşya" hint="Kayıtlı takaslar"><Leaders items={s.topItems} /></Panel>
+        <Panel title="Portfolio Breakdown" hint="For sale + queued, by platinum"><Categories lines={lines} planned={plan !== null} /></Panel>
+        <Panel title="Top 5 Earning Items" hint="Recorded trades"><Leaders items={s.topItems} /></Panel>
       </div>
     </div>
   );

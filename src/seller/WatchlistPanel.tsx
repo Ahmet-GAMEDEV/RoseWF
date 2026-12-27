@@ -20,7 +20,7 @@ function ItemSearch({ items, onPick }: { items: WfmItem[]; onPick: (item: Inspec
   return (
     <div className="mb-2">
       <input autoFocus type="search" value={query} onChange={e => setQuery(e.target.value)} className={`${INPUT} w-full`}
-        placeholder={items.length ? "Eşya ara (en az 2 harf)…" : "Eşya listesi yükleniyor…"} aria-label="Alarm kurulacak eşyayı ara" />
+        placeholder={items.length ? "Search items (at least 2 letters)…" : "Loading the item list…"} aria-label="Search for an item to set an alert on" />
       {matches.length > 0 && (
         <ul className="mt-1 flex flex-wrap gap-1">
           {matches.map(i => (
@@ -30,7 +30,7 @@ function ItemSearch({ items, onPick }: { items: WfmItem[]; onPick: (item: Inspec
           ))}
         </ul>
       )}
-      <p className="mt-1 text-11 text-muted">Eşyayı seçip açılan pencerede "🔔 Alarm Kur" düğmesine bas.</p>
+      <p className="mt-1 text-11 text-muted">Pick an item, then press "🔔 Set Alert" in the window that opens.</p>
     </div>
   );
 }
@@ -55,14 +55,14 @@ function WatchRow({ item, onInspect, onUpdate, onRemove }: {
           <ItemName item={item} onInspect={onInspect} className="max-w-full truncate align-bottom" />
         </div>
         <div className="text-11 text-muted">
-          {[variant, item.ingameOnly ? "sadece oyunda" : "oyunda + çevrimiçi", agoLabel(item.lastCheckedAt)].filter(Boolean).join(" · ")}
+          {[variant, item.ingameOnly ? "in game only" : "in game + online", agoLabel(item.lastCheckedAt)].filter(Boolean).join(" · ")}
         </div>
       </div>
       <label className="flex items-center gap-1 text-12 text-muted">
         {SIDE_LABEL[item.side]}
         {/* Keyed by the saved value, so a change from elsewhere shows up. */}
         <input key={item.targetPrice} type="number" min={1} step={1} defaultValue={item.targetPrice} className={`${INPUT} w-20`}
-          aria-label={`${item.name} hedef fiyatı`} onBlur={e => commit(e.currentTarget)}
+          aria-label={`Target price for ${item.name}`} onBlur={e => commit(e.currentTarget)}
           onKeyDown={e => e.key === "Enter" && commit(e.currentTarget)} />
         p
       </label>
@@ -72,12 +72,12 @@ function WatchRow({ item, onInspect, onUpdate, onRemove }: {
         )}
       </span>
       <span className={`orokin-badge tabular-nums ${!item.enabled ? "text-muted" : met ? "text-success" : "text-warning"}`}>{label}</span>
-      {item.enabled && item.lastWhisper && <CopyButton label="Fısıltı kopyala" text={item.lastWhisper} />}
+      {item.enabled && item.lastWhisper && <CopyButton label="Copy whisper" text={item.lastWhisper} />}
       <label className="flex items-center gap-1 text-11 text-muted">
         <input type="checkbox" checked={item.enabled} onChange={e => onUpdate(item.id, { enabled: e.target.checked })} />
-        Etkin
+        Enabled
       </label>
-      <button type="button" className={BTN} onClick={() => onRemove(item.id)} aria-label={`${item.name} alarmını sil`}>Sil</button>
+      <button type="button" className={BTN} onClick={() => onRemove(item.id)} aria-label={`Delete the alert for ${item.name}`}>Delete</button>
     </li>
   );
 }
@@ -114,18 +114,18 @@ export default function WatchlistPanel({ wfmItems, onSearchOpenChange, onInspect
   const active = watches.filter(w => w.enabled).length;
 
   return (
-    <Panel title="Fiyat Alarmları" className="shrink-0"
-      hint={`${active} etkin · ${watches.length}/${MAX_WATCH_ITEMS} alarm · yaklaşık 90 saniyede bir kontrol edilir`}>
+    <Panel title="Price Alerts" className="shrink-0"
+      hint={`${active} active · ${watches.length}/${MAX_WATCH_ITEMS} alerts · checked about every 90 seconds`}>
       <div className="mb-2 flex flex-wrap gap-2">
-        <button type="button" className={BTN} disabled={active === 0} onClick={() => run("watchlist_check_now")}>Şimdi kontrol et</button>
+        <button type="button" className={BTN} disabled={active === 0} onClick={() => run("watchlist_check_now")}>Check now</button>
         <button type="button" className={`${BTN} !border-orokin/60 text-orokin-bright`} aria-expanded={searching}
           disabled={!searching && watches.length >= MAX_WATCH_ITEMS} onClick={() => search(!searching)}>
-          {searching ? "Aramayı kapat" : "+ Alarm Ekle"}
+          {searching ? "Close search" : "+ Add Alert"}
         </button>
       </div>
       {searching && onInspect && <ItemSearch items={wfmItems} onPick={item => { search(false); onInspect(item); }} />}
       {error && <p className="mb-2 text-12 text-danger" role="alert">{error}</p>}
-      {watches.length === 0 && <Empty>Henüz alarm yok. Bir eşyanın piyasa penceresinden veya "+ Alarm Ekle" ile kurabilirsin.</Empty>}
+      {watches.length === 0 && <Empty>No alerts yet. Set one from an item's market window or with "+ Add Alert".</Empty>}
       <ul>
         {watches.map(w => (
           <WatchRow key={w.id} item={w} onInspect={onInspect}

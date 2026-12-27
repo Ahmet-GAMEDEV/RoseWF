@@ -70,16 +70,16 @@ export function auditStatusMeta(
   switch (status) {
     case "undercut":
       return {
-        label: "Üstüne çıkıldı", tone: "text-danger",
-        hint: buy ? "Başka bir alıcı senden yüksek fiyat veriyor." : "Başka bir satıcı senden ucuza satıyor.",
+        label: buy ? "Outbid" : "Undercut", tone: "text-danger",
+        hint: buy ? "Another buyer is offering more than you." : "Another seller is cheaper than you.",
       };
     case "underpriced":
       return buy
-        ? { label: "Fazla yüksek", tone: "text-warning", hint: "En yakın alıcıdan gereğinden fazla ödüyorsun, fiyatı düşürebilirsin." }
-        : { label: "Çok ucuz", tone: "text-warning", hint: "En yakın satıcıdan gereğinden ucuzsun, fiyatı yükseltebilirsin." };
+        ? { label: "Overpaying", tone: "text-warning", hint: "You are paying more than needed to beat the next buyer; you can lower the price." }
+        : { label: "Underpriced", tone: "text-warning", hint: "You are cheaper than needed to beat the next seller; you can raise the price." };
     case "best":
-      return { label: "En iyi fiyat", tone: "text-success", hint: "İlanın rakiplerin önünde, değişiklik gerekmiyor." };
+      return { label: "Best price", tone: "text-success", hint: "Your order is ahead of the competition; no change needed." };
     case "noCompetition":
-      return { label: "Rakip yok", tone: "text-info", hint: "Karşılaştırılacak başka ilan bulunamadı." };
+      return { label: "No competition", tone: "text-info", hint: "No other order found to compare with." };
   }
 }

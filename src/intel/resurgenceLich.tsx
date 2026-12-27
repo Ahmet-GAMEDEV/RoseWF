@@ -7,7 +7,7 @@ import { ItemName, type InspectedItem } from "../seller/lines";
 import { BTN, CopyButton } from "../seller/tableTools";
 import { useActiveInterval } from "../shared/useActiveInterval";
 import { useWindowActive } from "../shared/useWindowActive";
-import { formatCompact, formatPlat } from "./helpers";
+import { counted, formatCompact, formatPlat } from "./helpers";
 import {
   ADVERSARY_ELEMENTS, elementLabel, filterVarziaRelics, formatDaysLeft, KUVA_WEAPONS, lichWhisper, summarizeVarzia,
   TENET_WEAPONS, varziaTime, type AdversaryElement, type AdversaryKind, type AdversarySearchResult, type VarziaFilter,
@@ -20,13 +20,13 @@ type SubView = "varzia" | "adversary";
 
 const SUB_VIEWS: [SubView, string][] = [
   ["varzia", "👑 Varzia · Plat/Aya ROI"],
-  ["adversary", "☠️ Lich & Sister Fiyatlandırıcı"],
+  ["adversary", "☠️ Lich & Sister Pricer"],
 ];
 
 /** Averages and ratios: a decimal matters on cheap relics. */
-const decimal = (n: number) => n.toLocaleString("tr-TR", { maximumFractionDigits: 1 });
+const decimal = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 1 });
 const ev = (n: number | null) => (n == null ? "—" : `${decimal(n)}p`);
-const signedPct = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}%${decimal(Math.abs(n))}`;
+const signedPct = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${decimal(Math.abs(n))}%`;
 
 // ─── Varzia ───────────────────────────────────────────────────────────────────
 
@@ -36,22 +36,22 @@ const inspectedRelic = (row: VarziaRelicRow): InspectedItem => ({ slug: row.slug
 
 function FeaturedSets({ sets, endingSoon, onInspect }: { sets: VarziaSetRow[]; endingSoon: boolean; onInspect: Inspect }) {
   return (
-    <section className="mb-3" aria-label="Öne Çıkan Prime Setler">
-      <h3 className="orokin-eyebrow mb-1">Öne Çıkan Prime Setler</h3>
+    <section className="mb-3" aria-label="Featured Prime Sets">
+      <h3 className="orokin-eyebrow mb-1">Featured Prime Sets</h3>
       <ul className="flex flex-wrap gap-2">
         {sets.map(set => (
           <li key={set.slug} className="rounded-6 border border-border/60 bg-white/3 px-2.5 py-1.5 text-12">
             <div className="flex flex-wrap items-center gap-1.5">
               <ItemName item={{ slug: set.slug, name: set.name }} onInspect={onInspect} />
-              {endingSoon && <span className="orokin-badge text-orokin-bright" title="Rotasyon bitince tekrar Vault'a döner">⏳ Yakında bitiyor</span>}
+              {endingSoon && <span className="orokin-badge text-orokin-bright" title="Returns to the Vault when the rotation ends">⏳ Ending soon</span>}
             </div>
             <div className="mt-0.5 text-11 text-muted tabular-nums">
               <b className="text-price-platinum">{formatPlat(set.median)}</b>
-              {" · "}günde {decimal(set.daily_volume)} satış
+              {" · "}{decimal(set.daily_volume)} sales/day
               {set.change_30d_pct != null && (
-                <span title="Son 30 gündeki fiyat değişimi"
+                <span title="Price change over the last 30 days"
                   className={set.change_30d_pct > 0 ? "text-success" : set.change_30d_pct < 0 ? "text-danger" : ""}>
-                  {" · "}30g {signedPct(set.change_30d_pct)}
+                  {" · "}30d {signedPct(set.change_30d_pct)}
                 </span>
               )}
             </div>
@@ -94,44 +94,44 @@ function VarziaView({ varzia, time, onInspect }: { varzia: VarziaReport; time: V
   const { bestRadshare, bestSealed, totalOwned } = useMemo(() => summarizeVarzia(rows), [rows]);
 
   return (
-    <Panel title="Prime Resurgence · Varzia" hint={`${shown.length} relic · kalan süre ${formatDaysLeft(time.daysLeft)}`}>
+    <Panel title="Prime Resurgence · Varzia" hint={`${counted(shown.length, "relic")} · time left ${formatDaysLeft(time.daysLeft)}`}>
       {time.endingSoon && (
         <p role="status" className="mb-2 rounded-6 border border-orokin/50 bg-orokin/12 px-3 py-1.5 text-12 font-semibold text-orokin-bright">
-          ⏳ Prime Resurgence yakında bitiyor — bu setler tekrar Vault'a dönmeden stok fırsatı!
+          ⏳ Prime Resurgence is ending soon — stock up before these sets return to the Vault!
         </p>
       )}
       <div className="mb-3 grid grid-cols-1 gap-2 min-[980px]:grid-cols-3">
-        <Kpi label="En İyi Plat / Aya (Radshare)" value={bestRadshare ? ev(bestRadshare.plat_per_aya_radshare) : "—"} tone="text-void-teal"
-          note={bestRadshare?.name ?? "fiyat verisi yok"} title="Relic Radiant yapılıp 4'lü takımla açılırsa Aya başına beklenen platin" />
-        <Kpi label="En İyi Plat / Aya (Kapalı)" value={bestSealed ? ev(bestSealed.plat_per_aya_sealed) : "—"} tone="text-orokin-bright"
-          note={bestSealed?.name ?? "fiyat verisi yok"} title="Relic açılmadan satılırsa Aya başına platin" />
-        <Kpi label="Toplam Varzia Relic'i" value={formatCompact(rows.length)} tone="text-owned" note={`elinde toplam ×${totalOwned}`} />
+        <Kpi label="Best Plat / Aya (Radshare)" value={bestRadshare ? ev(bestRadshare.plat_per_aya_radshare) : "—"} tone="text-void-teal"
+          note={bestRadshare?.name ?? "no price data"} title="Expected platinum per Aya if the relic is refined to Radiant and opened in a squad of four" />
+        <Kpi label="Best Plat / Aya (Sealed)" value={bestSealed ? ev(bestSealed.plat_per_aya_sealed) : "—"} tone="text-orokin-bright"
+          note={bestSealed?.name ?? "no price data"} title="Platinum per Aya if the relic is sold unopened" />
+        <Kpi label="Total Varzia Relics" value={formatCompact(rows.length)} tone="text-owned" note={`×${totalOwned} owned in total`} />
       </div>
 
       {varzia.featured_sets.length > 0 && <FeaturedSets sets={varzia.featured_sets} endingSoon={time.endingSoon} onInspect={onInspect} />}
 
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <Search value={filter.query} onChange={query => setFilter({ ...filter, query })} label="Relic veya ödül ara…" />
-        <Select<VarziaSort> value={filter.sortBy} onChange={sortBy => setFilter({ ...filter, sortBy })} label="Sıralama" options={[
-          ["radshareAya", "Plat/Aya (Radshare)"], ["sealedAya", "Plat/Aya (Kapalı)"], ["radshareEv", "Radshare EV"],
-          ["topReward", "En Değerli Ödül"], ["owned", "Envanter Adedi"],
+        <Search value={filter.query} onChange={query => setFilter({ ...filter, query })} label="Search relic or reward…" />
+        <Select<VarziaSort> value={filter.sortBy} onChange={sortBy => setFilter({ ...filter, sortBy })} label="Sort" options={[
+          ["radshareAya", "Plat/Aya (Radshare)"], ["sealedAya", "Plat/Aya (Sealed)"], ["radshareEv", "Radshare EV"],
+          ["topReward", "Top Reward"], ["owned", "Owned Count"],
         ]} />
       </div>
 
       {shown.length === 0 ? (
-        <Empty>{rows.length === 0 ? "Varzia'nın relic listesi alınamadı; Yenile ile tekrar deneyin." : "Eşleşen relic yok."}</Empty>
+        <Empty>{rows.length === 0 ? "Could not load Varzia's relic list; press Refresh to try again." : "No matching relics."}</Empty>
       ) : (
         <div className="overflow-x-auto">
-          <div role="table" aria-label="Varzia relicleri" className="min-w-220 text-12 tabular-nums">
+          <div role="table" aria-label="Varzia's relics" className="min-w-220 text-12 tabular-nums">
             <div role="row" className={`${RELIC_COLUMNS} py-1.5 text-11 font-semibold text-muted`}>
               <span role="columnheader">Relic</span>
               <span role="columnheader" className="text-right">Aya</span>
-              <span role="columnheader" className="text-right" title="4'lü Radiant takımda beklenen en iyi ödül">Radshare EV</span>
+              <span role="columnheader" className="text-right" title="Expected best reward in a Radiant squad of four">Radshare EV</span>
               <span role="columnheader" className="text-right">Plat/Aya Radshare</span>
-              <span role="columnheader" className="text-right">Kapalı Fiyat</span>
-              <span role="columnheader" className="text-right">Plat/Aya Kapalı</span>
-              <span role="columnheader">En Değerli Ödül</span>
-              <span role="columnheader" className="text-right">Elinde</span>
+              <span role="columnheader" className="text-right">Sealed Price</span>
+              <span role="columnheader" className="text-right">Plat/Aya Sealed</span>
+              <span role="columnheader">Top Reward</span>
+              <span role="columnheader" className="text-right">Owned</span>
             </div>
             {shown.map(row => <RelicRow key={row.slug} row={row} onInspect={onInspect} />)}
           </div>
@@ -152,10 +152,10 @@ const MAX_DAMAGE = 60;
 const KIND_NAMES: Record<AdversaryKind, string> = { lich: "Kuva Lich", sister: "Tenet Sister" };
 
 const STATUS: Record<string, [string, string]> = {
-  ingame: ["Oyunda", "text-success"],
-  online: ["Çevrimiçi", "text-info"],
+  ingame: ["In Game", "text-success"],
+  online: ["Online", "text-info"],
 };
-const OFFLINE: [string, string] = ["Çevrimdışı", "text-inactive"];
+const OFFLINE: [string, string] = ["Offline", "text-inactive"];
 
 type AdversaryQuery = {
   kind: AdversaryKind;
@@ -171,34 +171,34 @@ const weaponsOf = (kind: AdversaryKind) => (kind === "lich" ? KUVA_WEAPONS : TEN
 function describe({ kind, weapon, element, ephemera, minDamage }: AdversaryQuery): string {
   return [
     KIND_NAMES[kind],
-    weaponsOf(kind).find(w => w.slug === weapon)?.name ?? "tüm silahlar",
-    element ? elementLabel(element) : "tüm elementler",
-    ephemera !== "any" && (ephemera === "yes" ? "ephemera var" : "ephemera yok"),
-    `en az %${minDamage}`,
+    weaponsOf(kind).find(w => w.slug === weapon)?.name ?? "all weapons",
+    element ? elementLabel(element) : "all elements",
+    ephemera !== "any" && (ephemera === "yes" ? "with ephemera" : "without ephemera"),
+    `at least ${minDamage}%`,
   ].filter(Boolean).join(" · ");
 }
 
 function Auctions({ result }: { result: AdversarySearchResult }) {
   const rows = result.auctions.slice(0, MAX_ROWS);
-  if (rows.length === 0) return <Empty>Bu ölçütlere uyan açık ilan yok.</Empty>;
+  if (rows.length === 0) return <Empty>No open listings match these criteria.</Empty>;
   return (
     <>
       <div className="mb-2 grid grid-cols-1 gap-2 min-[980px]:grid-cols-3">
-        <Kpi label="Taban Fiyat" value={formatPlat(result.min_price)} tone="text-success" note="en ucuz ilan" />
-        <Kpi label="Medyan Fiyat" value={formatPlat(result.median_price)} tone="text-price-platinum" note="ilanların ortası" />
-        <Kpi label="75. Yüzdelik / İlan Sayısı" value={formatPlat(result.p75_price)} tone="text-orokin-bright"
-          note={`${formatCompact(result.total_found)} ilan bulundu`} title="İlanların dörtte üçü bu fiyatın altında ya da bu fiyatta" />
+        <Kpi label="Floor Price" value={formatPlat(result.min_price)} tone="text-success" note="cheapest listing" />
+        <Kpi label="Median Price" value={formatPlat(result.median_price)} tone="text-price-platinum" note="middle of the listings" />
+        <Kpi label="75th Percentile / Listings" value={formatPlat(result.p75_price)} tone="text-orokin-bright"
+          note={`${counted(result.total_found, "listing")} found`} title="Three quarters of the listings are at or below this price" />
       </div>
       <div className="overflow-x-auto">
-        <div role="table" aria-label="Canlı açık artırmalar" className="min-w-200 text-12 tabular-nums">
+        <div role="table" aria-label="Live auctions" className="min-w-200 text-12 tabular-nums">
           <div role="row" className={`${AUCTION_COLUMNS} py-1.5 text-11 font-semibold text-muted`}>
-            <span role="columnheader">Satıcı</span>
-            <span role="columnheader">Silah</span>
+            <span role="columnheader">Seller</span>
+            <span role="columnheader">Weapon</span>
             <span role="columnheader">Element</span>
-            <span role="columnheader" className="text-right">Hasar</span>
+            <span role="columnheader" className="text-right">Damage</span>
             <span role="columnheader">Ephemera</span>
-            <span role="columnheader" className="text-right">Fiyat</span>
-            <span role="columnheader"><span className="sr-only">Mesaj</span></span>
+            <span role="columnheader" className="text-right">Price</span>
+            <span role="columnheader"><span className="sr-only">Message</span></span>
           </div>
           {rows.map(a => {
             const [status, tone] = STATUS[a.status] ?? OFFLINE;
@@ -211,16 +211,16 @@ function Auctions({ result }: { result: AdversarySearchResult }) {
                 </span>
                 <span role="cell" className="font-semibold">{a.weapon_name}</span>
                 <span role="cell">{elementLabel(a.element)}</span>
-                <span role="cell" className="text-right font-bold">%{decimal(a.damage)}</span>
+                <span role="cell" className="text-right font-bold">{decimal(a.damage)}%</span>
                 <span role="cell">
                   {a.has_ephemera
                     ? <span className="orokin-badge text-kuva">✦ {a.ephemera ?? "Ephemera"}</span>
                     : <span className="text-muted">—</span>}
                 </span>
-                <span role="cell" className="text-right font-bold text-price-platinum" title={`Başlangıç fiyatı ${formatPlat(a.starting_price)}`}>
+                <span role="cell" className="text-right font-bold text-price-platinum" title={`Starting price ${formatPlat(a.starting_price)}`}>
                   {formatPlat(a.buyout_price)}
                 </span>
-                <span role="cell" className="text-right"><CopyButton text={whisper} label="/w kopyala" disabled={!whisper} /></span>
+                <span role="cell" className="text-right"><CopyButton text={whisper} label="Copy /w" disabled={!whisper} /></span>
               </div>
             );
           })}
@@ -256,36 +256,36 @@ function AdversaryView() {
   };
 
   return (
-    <Panel title="Lich & Sister Fiyatlandırıcı" hint="canlı warframe.market ilanları">
+    <Panel title="Lich & Sister Pricer" hint="live warframe.market listings">
       <form className="mb-2 flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); if (!loading) search(); }}>
         {/* The weapon belongs to the kind. */}
-        <Select<AdversaryKind> value={query.kind} onChange={kind => change({ kind, weapon: "" })} label="Tür"
+        <Select<AdversaryKind> value={query.kind} onChange={kind => change({ kind, weapon: "" })} label="Type"
           options={[["lich", KIND_NAMES.lich], ["sister", KIND_NAMES.sister]]} />
-        <Select value={query.weapon} onChange={weapon => change({ weapon })} label="Silah"
-          options={[["", "Silah: Tümü"], ...weaponsOf(query.kind).map((w): [string, string] => [w.slug, w.name])]} />
+        <Select value={query.weapon} onChange={weapon => change({ weapon })} label="Weapon"
+          options={[["", "Weapon: All"], ...weaponsOf(query.kind).map((w): [string, string] => [w.slug, w.name])]} />
         <Select<AdversaryQuery["element"]> value={query.element} onChange={element => change({ element })} label="Element"
-          options={[["", "Element: Tümü"], ...ADVERSARY_ELEMENTS.map((e): [AdversaryElement, string] => [e.id, e.label])]} />
+          options={[["", "Element: All"], ...ADVERSARY_ELEMENTS.map((e): [AdversaryElement, string] => [e.id, e.label])]} />
         <Select<AdversaryQuery["ephemera"]> value={query.ephemera} onChange={ephemera => change({ ephemera })} label="Ephemera"
-          options={[["any", "Ephemera: Fark Etmez"], ["yes", "Ephemera: Var"], ["no", "Ephemera: Yok"]]} />
+          options={[["any", "Ephemera: Any"], ["yes", "Ephemera: Yes"], ["no", "Ephemera: No"]]} />
         <label className="flex items-center gap-1.5 text-12">
-          Min Hasar
+          Min Damage
           <input type="range" min={MIN_DAMAGE} max={MAX_DAMAGE} value={query.minDamage}
             onChange={e => change({ minDamage: Number(e.target.value) })} className="w-28 cursor-pointer accent-(--color-orokin)" />
-          <b className="w-8 tabular-nums">%{query.minDamage}</b>
+          <b className="w-8 tabular-nums">{query.minDamage}%</b>
         </label>
-        <button type="submit" disabled={loading} className={`${BTN} font-semibold`}>{loading ? "Aranıyor…" : "Canlı WFM Ara"}</button>
+        <button type="submit" disabled={loading} className={`${BTN} font-semibold`}>{loading ? "Searching…" : "Search Live WFM"}</button>
       </form>
 
       {error && <div role="alert" className="mb-2 rounded-6 border border-danger/40 bg-danger/10 px-3 py-1.5 text-12 text-danger">{error}</div>}
       {loading ? (
-        <Empty>İlanlar alınıyor… Art arda aramada hız sınırı nedeniyle bir dakikaya kadar bekleyebilir.</Empty>
+        <Empty>Loading listings… Repeated searches may wait up to a minute because of the rate limit.</Empty>
       ) : found ? (
         <>
-          <p className="mb-2 text-11 text-muted">Sonuçlar: {describe(found.query)}</p>
+          <p className="mb-2 text-11 text-muted">Results: {describe(found.query)}</p>
           <Auctions result={found.result} />
         </>
       ) : !error && (
-        <Empty>Ölçütleri seçip "Canlı WFM Ara" düğmesine bas; o zamana kadar hiçbir istek gönderilmez.</Empty>
+        <Empty>Choose your criteria and press "Search Live WFM"; no request is sent until then.</Empty>
       )}
     </Panel>
   );
@@ -302,7 +302,7 @@ export function ResurgenceLich({ varzia, onInspect, visible = true }: {
   const time = varzia && varziaTime(varzia, now);
   return (
     <div className="space-y-2">
-      <div role="group" aria-label="Alt görünüm" className="flex flex-wrap gap-1">
+      <div role="group" aria-label="Subview" className="flex flex-wrap gap-1">
         {SUB_VIEWS.map(([id, label]) => (
           <button key={id} aria-pressed={view === id} onClick={() => setView(id)}
             className={`${BTN} ${view === id ? "border-orokin/70 bg-orokin/12 text-orokin-bright" : ""}`}>
@@ -313,9 +313,9 @@ export function ResurgenceLich({ varzia, onInspect, visible = true }: {
       {view === "varzia" && (varzia && time?.active ? <VarziaView varzia={varzia} time={time} onInspect={onInspect} /> : (
         <Panel title="Prime Resurgence · Varzia">
           <Empty>
-            {varzia?.active ? "Prime Resurgence rotasyonu sona erdi; yeni rotasyon için Yenile'ye basın."
-              : varzia ? "Şu an aktif bir Prime Resurgence rotasyonu yok. Varzia yeni relicler getirdiğinde Plat/Aya karşılaştırması burada görünecek."
-              : "Prime Resurgence bilgisi şu an alınamıyor; Yenile ile tekrar deneyebilirsin."}
+            {varzia?.active ? "The Prime Resurgence rotation has ended; press Refresh for the new one."
+              : varzia ? "There is no active Prime Resurgence rotation right now. The Plat/Aya comparison will appear here when Varzia brings new relics."
+              : "Prime Resurgence data is not available right now; press Refresh to try again."}
           </Empty>
         </Panel>
       ))}

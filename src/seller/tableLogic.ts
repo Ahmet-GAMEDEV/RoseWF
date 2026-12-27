@@ -8,8 +8,9 @@ export const PLAIN_VIEW: View = { query: "", kind: "", sort: null };
 /** Missing values (`null`) go last in both directions. */
 export type Columns<T> = Record<string, (row: T) => string | number | null>;
 
-// "İ" lowercases to two code points and "ı" never matches "i", so both become "i".
-export const fold = (text: string) => text.replace(/[İı]/g, "i").toLowerCase();
+// A Turkish keyboard types a dotted capital (U+0130, which lowercases to two code points)
+// and a dotless small letter (U+0131, which never matches "i"): both become "i".
+export const fold = (text: string) => text.replace(/[\u0130\u0131]/g, "i").toLowerCase();
 
 /** Without a chosen column the rows keep the order the backend gave them. */
 export function filterAndSort<T>(rows: T[], view: View, texts: (row: T) => string[], columns: Columns<T>, kind?: (row: T) => string): T[] {
@@ -22,6 +23,6 @@ export function filterAndSort<T>(rows: T[], view: View, texts: (row: T) => strin
   return found.sort((a, b) => {
     const x = value(a), y = value(b);
     if (x == null || y == null) return Number(x == null) - Number(y == null);
-    return sign * (typeof x === "string" ? x.localeCompare(String(y), "tr") : x - Number(y));
+    return sign * (typeof x === "string" ? x.localeCompare(String(y), "en") : x - Number(y));
   });
 }

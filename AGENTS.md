@@ -1,106 +1,96 @@
-# FrameForge Trader — Cloud Supervisor Playbook (`AGENTS.md`)
+# RoseWF — AI Agent & Contributor Playbook (`AGENTS.md`)
 
-Bu depo, **Hibrit Bulut Supervisor** düzeniyle geliştirilir:
-- **Supervisor (Sen — Antigravity Remote Agent):** Görev planlar, Claude Code CLI'ye iş verir, çıktıyı bağımsız olarak denetler (`git diff`, testler, build, mimari/güvenlik kontrolü), eksik varsa revize ister, her tamamlanan işi `SUPERVISOR_REPORT.md` + `SUPERVISOR_TODO.md` dosyalarına işler, temiz commit atar ve branch'i GitHub'a push'lar.
-- **Worker (Claude Code CLI):** Kod yazma, refactor ve test ekleme işlerini `./scripts/run-claude-worker.sh` üzerinden yapar.
+RoseWF is built and maintained with a **human-friendly, AI-native workflow**. Whether you are using **Antigravity**, **Claude Code**, **Codex**, **Cursor**, or developing manually, follow this playbook to keep the codebase fast, reliable, low-memory, and strictly compliant with Warframe's Terms of Service.
 
 ---
 
-## 1. Başlangıç Kontrolü (Her Oturum Başında 1 Kez)
+## 1. Repository Architecture Map
 
-1. Branch kontrolü yap: mutlaka `supervisor/overnight` (veya kullanıcı tanımlı özellik dalı) üzerinde çalış. **`main` dalına doğrudan push veya force-push yapma.**
-2. Ortamı hazırla / doğrula:
-   ```bash
-   bash .antigravity/cloud-setup.sh
-   ```
-3. `SUPERVISOR_TODO.md` ve `SUPERVISOR_REPORT.md` dosyalarını baştan sona oku.
-4. Temel sağlık kontrolü yap:
-   ```bash
-   npm run build
-   (cd src-tauri && cargo test)
-   ```
+RoseWF is a **Tauri v2 (Rust backend + React 19 / TypeScript / Tailwind CSS v4 frontend)** desktop application forked from [FrameForge](https://github.com/WyrmStudios/FrameForge) (GPL-3.0).
+
+### Rust Backend (`src-tauri/src/`)
+| File / Module | Responsibility |
+| --- | --- |
+| `lib.rs` | Tauri app bootstrap, IPC command registration, desktop notifications, system tray, WebView2 low-memory hook, startup `.tmp` pruning |
+| `paths.rs` | `%LOCALAPPDATA%\RoseWF` data dir, read-only `%LOCALAPPDATA%\FrameForge` cache dir, crash-safe `atomic_write`, `prune_stale_temp_files` |
+| `credentials.rs` | Windows Credential Manager (`RoseWF_WFM`, legacy `FrameForgeTrader_WFM` read fallback); never stores passwords |
+| `platform/windows.rs`, `unix.rs` | Windows process lookup (zero-alloc prefix filter), native `CF_UNICODETEXT` clipboard, working-set trim (`K32EmptyWorkingSet`), file identity (`FileId`) |
+| `log_tail.rs`, `game_log.rs` | Zero-copy incremental `EE.log` reader (handles rotation/restarts/partial UTF-8) + trade dialog, WFM whisper, and mission/hub activity parsers |
+| `wfm.rs`, `wfm_commands.rs` | Rate-limited (3 req/s + 10 riven/min) `warframe.market` client, single `native-tls` stack, zero-DOM `DeserializeSeed` streaming order book parser (`~10 KB` peak RAM), 32 MB bounded I/O, manual order health audit |
+| `watchlist.rs` | Background target-price alert thread (0 CPU/network when idle via `Condvar`, shared order book requests, 30m cooldown) |
+| `world.rs` | Live Void Fissures & open-world cycles (`api.warframestat.us`), 5 parallel requests, 2-minute memory + disk cache, zero-DOM fissure parser |
+| `seller/source.rs` | Read-only FrameForge inventory, recipe, mastery, and riven cache readers (`Box<str>` / 56B `Component`, streaming mastery parser) |
+| `seller/catalog.rs` | Warframe unique-name ↔ `warframe.market` slug/item index (`Box<str>` keys, 1-byte `ItemTags`) |
+| `seller/market.rs` | Shared disk-cached item catalog, 90-day stats, 40B `MirrorRecord` price mirror, bounded 256-entry order book cache, full idle eviction |
+| `seller/planner.rs` | Pure deterministic sell planner: strategies, trend rising-margin, ducat thresholds, Trade Reserve (`effective_min_price` & `effective_auto_buy`), near-sets |
+| `seller/buyer.rs` | Optional Auto-Buyer / spread flipper (default OFF, budget/slot/falling-knife `-15%` guardrails) |
+| `seller/reconcile.rs` | Diffs planned listings against live WFM orders while strictly preserving user-created and user-edited orders |
+| `seller/engine.rs` | Background seller state machine, 10s game/inventory/UTC-day watcher, whisper pricing & lowball shield, quiet hours, lock-free atomic save |
+| `seller/intel.rs` | 12-template market analytics engine (`relics.run` streaming history, DE drop tables, weekly rivens, Baro, Varzia, Endo/Vosfor, Syndicates, Plat/Hour missions) + FNV-1a fingerprinted `<15 ms` disk report cache |
+
+### Frontend (`src/`)
+| Directory / File | Responsibility |
+| --- | --- |
+| `App.tsx` | 5-tab command shell, versioned `seller_state_if_changed` polling, lazy tab loading, idle UI eviction, `ErrorBoundary` wrappers |
+| `seller/` | Auto Seller command center, Smart Whisper Queue, Settings + JSON config backup (`configBackup.ts`), Trade Presets, Opportunities + Watchlist, FIFO P&L Analytics, Web Audio chimes (auto-closing `AudioContext`), Toast Stack |
+| `market/` | `WfmTrading.tsx` (orders, manual order health audit & approved repricer, riven auctions, whispers, quick chat phrases) & `ItemMarketPopup.tsx` |
+| `intel/` | `MarketIntelView.tsx` (`12 kB` lazy shell) + 13 independently code-split template modules (`fissuresWorld`, `farmPlanner`, `resurgenceLich`, `endoVosfor`, `baroSyndicate`, `stockpileAdvisor`, `setArbitrage`, `relicAdvisor`, `rivens`, `dropFarms`, `templates`) |
+| `shared/` | Pure-SVG `PriceVolumeChart`, `ErrorBoundary`, zero-wakeup `useActiveInterval`, `useWindowActive`, `useWindowHidden`, `useIdleEvictor`, `useFlash`, `pollSchedule` |
 
 ---
 
-## 2. Ana Supervisor Döngüsü (Her `- [ ]` Görevi İçin)
+## 2. Hybrid AI Supervisor + Worker Workflow
 
-`SUPERVISOR_TODO.md` içindeki `## Görevler` listesindeki her açık `- [ ]` maddesi için sırayla şu döngüyü uygula:
+This repository ships with ready-to-use scripts for autonomous or assisted AI development:
 
-### Adım A — Görev Hazırlığı
-- İlgili kaynak dosyalarını kendin oku, görevin sınırlarını ve kabul kriterlerini netleştir.
-- Claude Code'a verilecek talimatı yaz: hangi dosyalar ilgili, beklenen davranış ne, hangi edge-case'ler test edilmeli, nelere dokunulmamalı.
-
-### Adım B — Claude Code'a Görev Verme
-- Claude Code'u şu sarmalayıcıyla çalıştır:
+- **Environment bootstrap (Linux / cloud sandboxes):**
   ```bash
-  bash scripts/run-claude-worker.sh "<task-slug>" "<detaylı görev promptu>"
+  bash .antigravity/cloud-setup.sh
   ```
-- Aynı görevin revizesi gerekiyorsa, önceki oturumun `session_id`'si ile devam et:
+- **Delegate a focused task to Claude Code CLI (Worker):**
   ```bash
-  bash scripts/run-claude-worker.sh "<task-slug>-rev1" "<revize talimatı>" "<session_id>"
+  PROMPT=$(cat <<'EOF'
+  Task description, target files, acceptance criteria, and required unit tests.
+  Do not run git commit or git push.
+  EOF
+  )
+  CLAUDE_MODEL=opus bash scripts/run-claude-worker.sh "task-slug" "$PROMPT"
   ```
-- Prompt'ta Claude Code'a **daima** şunu belirt:
-  - Kod değişikliğinden sonra kendisi de ilgili testleri eklesin/güncellesin.
-  - Değişiklik özetini ve **nasıl yaptığını (mimari/algoritma kararı)** yanıtında açıkça anlatsın.
-  - `git commit` veya `git push` yapmasın (commit/push kontrolü Supervisor'a aittir).
+  - Always pass prompts via a single-quoted `<<'EOF'` heredoc so shell backticks and `$` are never expanded.
+  - To request revisions in the same session: `bash scripts/run-claude-worker.sh "task-slug-rev1" "$PROMPT" "<session_id>"`.
+  - When parallelizing frontend work in `git worktree` directories with symlinked `node_modules`, never run `npm ci` or `npm install` inside the worktree.
 
-### Adım C — Bağımsız Supervisor Denetimi
-Claude Code işini bitirince **asla sözüne güvenme**, mutlaka kendin doğrula:
-1. `git status` ve `git diff` incele:
-   - Gereksiz dosya değişikliği, yarım kalan kod, güvenlik açığı veya Warframe ToS ihlali var mı?
-   - Windows hedefini bozacak platform varsayımı var mı? (`src-tauri/src/platform/windows.rs` ve `#[cfg(target_os = "windows")]` blokları korunmalı.)
-   - Türkçe UI metinleri tutarlı ve anlaşılır mı?
-2. Doğrulama komutlarını çalıştır:
-   ```bash
-   npm run build
-   (cd src-tauri && cargo test)
-   (cd src-tauri && cargo clippy --all-targets)
-   ```
-3. Eksik, hata, uyarı veya zayıf test varsa **Adım B'ye dön** ve Claude Code'a net revize talimatı ver (en fazla 3 revize turu; hâlâ çözülmezse küçük hatayı kendin düzeltip raporda belirt).
-
-### Adım D — Kayıt, İşaretleme ve Commit/Push
-1. `SUPERVISOR_TODO.md` içinde tamamlanan maddeyi `[x]` yap ve yanına/altına 1 satır özet ekle.
-2. `SUPERVISOR_REPORT.md` dosyasına şu şablonla kayıt ekle:
-   - **Durum / Commit**
-   - **Ne yapıldı**
-   - **Nasıl yapıldı** (Claude Code'un yaklaşımı + mimari karar + neden bu yol seçildi)
-   - **Supervisor Denetimi** (ilk turda mı geçti, revize istendiyse neler düzeltildi)
-   - **Değişen dosyalar**
-   - **Doğrulama çıktıları** (`cargo test` geçen sayısı, `cargo clippy`, `npm run build`)
-3. Tek ve temiz commit atıp uzak dala gönder:
-   ```bash
-   git add -A
-   git commit -m "feat/fix(<scope>): <kısa açıklama>"
-   git push -u origin supervisor/overnight
-   ```
+### Standard Verification Loop (Required Before Every Commit)
+Never trust a worker's summary blindly — independently inspect `git diff` and run:
+```bash
+npm test
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+```
+When cross-compiling from Linux, also verify the Windows target:
+```bash
+cargo clippy --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+```
 
 ---
 
-## 3. Görevler Bitince — Otonom Kod Denetimi ve İyileştirme Modu
+## 3. Performance & Low-RAM Engineering Standards
 
-`## Görevler` altındaki tüm maddeler `[x]` olduğunda **durma**:
-1. `SUPERVISOR_TODO.md` içindeki `## Kod İncelemesinde Tespit Edilen Geliştirme Alanları` listesindeki açık `- [ ]` maddelerini öncelik sırasına göre aynı Supervisor döngüsüyle (`Adım A → B → C → D`) tamamla.
-2. Onlar da biterse kod tabanını kendin derinlemesine tara:
-   - `src-tauri/src/seller/` (`planner.rs`, `reconcile.rs`, `engine.rs`, `market.rs`, `catalog.rs`, `source.rs`)
-   - `src-tauri/src/wfm.rs`, `game_log.rs`, `log_tail.rs`
-   - `src/seller/` ve `src/market/`
-   - Gerçek bug, race condition, hata yönetimi boşluğu, eksik unit test veya UX eksikleri buldukça Claude Code'a görev ver, denetle, raporla ve commit/push at.
-3. **Kalite kuralı:** Boş/kozmetik churn yapma. Her commit somut bir bug düzeltmesi, test kapsamı artışı veya kullanıcıya gerçek değer katan iyileştirme içermelidir.
-
----
-
-## 4. Claude Kota / Hata Yönetimi
-
-- `scripts/run-claude-worker.sh` Claude kotası / rate-limit nedeniyle durursa:
-  - Durumu `SUPERVISOR_REPORT.md` dosyasına saat damgasıyla kaydet.
-  - Yarım kalmış / testten geçmeyen değişiklik varsa temizle veya kendin tamamlayıp testleri yeşil bırak (`git status` temiz, testler geçer durumda olmalı).
-  - Kalan kritik maddeleri istersen doğrudan Antigravity olarak tamamlayıp raporda **"Claude kotası dolduğu için Supervisor tarafından tamamlandı"** notuyla commit/push at.
+1. **Zero unnecessary dependencies:** Do not add new Cargo crates or npm packages without strong justification.
+2. **Keep startup & background RAM near zero:**
+   - Use `React.lazy` for non-startup tabs and heavy sub-templates.
+   - Gate all periodic timers with `useActiveInterval` + `useWindowActive` + tab `visible` so hidden windows and inactive tabs trigger zero wake-ups.
+   - Stream large JSON payloads with `BufReader` / `DeserializeSeed` instead of materializing multi-megabyte `serde_json::Value` DOM trees.
+   - Preserve `size_of` struct contracts and release transient caches on idle / minimize-to-tray.
+3. **Preserve Rust ↔ TypeScript contracts:** Keep JSON field names synced with `src/seller/types.ts`, `src/intel/types.ts`, and `src/intel/fissureMatch.ts`. Contract unit tests in `engine_tests.rs`, `intel.rs`, `world.rs`, and `wfm.rs` enforce schema parity.
+4. **Keep Windows first-class:** Never break `#[cfg(target_os = "windows")]` blocks or `src-tauri/src/platform/windows.rs`.
 
 ---
 
-## 5. Kırmızı Çizgiler (Asla İhlal Etme)
+## 4. Hard Red Lines (Never Violate)
 
-- **Warframe ToS:** Oyuna tuş/fare girdisi gönderen, oyun belleğini okuyan veya `EE.log`/FrameForge cache dışı müdahale yapan kod asla yazma.
-- **warframe.market Saygısı:** Saniyede 3 istek sınırını koru; kullanıcının elle açtığı veya elle düzenlediği ilanlara dokunma.
-- **Güvenlik:** Token, şifre veya gizli anahtarları asla kod içine, log dosyasına, `SUPERVISOR_REPORT.md`'ye veya git commit'ine yazma.
-- **Dal Koruması:** `main` dalına push yapma; tüm gece çalışması `supervisor/overnight` dalında toplanır.
+- **Warframe Terms of Service:** NEVER read game memory, inject keyboard/mouse input into Warframe, automate in-game trade windows, or implement AFK bypasses. RoseWF reads only `EE.log` and FrameForge's local JSON caches, and only writes to the OS clipboard when copying chat messages for the player to paste.
+- **warframe.market Respect:** Preserve the 3 req/s global rate limit (and 10 req/min riven auction limit). Never modify, reprice, or delete orders created or edited manually by the user. Always identify the client honestly via the `RoseWF/<version>` User-Agent.
+- **Security & Privacy:** Never hardcode, log, or commit tokens, passwords, or secrets. Keep `validate_path_segment`, `https_only` redirects, 32 MB response bounds, CSP headers, and `redact_sensitive` intact.
+- **Zero Panics in Production Rust:** Avoid `.unwrap()` in non-test Rust code; handle malformed API/cache payloads gracefully.

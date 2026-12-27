@@ -1,4 +1,4 @@
-// A value shown for a moment, such as "✓ Kopyalandı": no React, so `node --test` can load it.
+// A value shown for a moment, such as "✓ Copied": no React, so `node --test` can load it.
 
 export interface FlashDeps<T, Timer> {
   ms: number;

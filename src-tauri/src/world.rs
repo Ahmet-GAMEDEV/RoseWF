@@ -18,7 +18,7 @@ use crate::wfm::{scalars_read_as, Wfm};
 const WORLD_TTL: Duration = Duration::from_secs(120);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const API: &str = "https://api.warframestat.us/pc";
-const STALE_NOTE: &str = "Canlı dünya durumu güncellenemedi, son kayıt gösteriliyor";
+const STALE_NOTE: &str = "Could not refresh live world state; showing last cached snapshot.";
 
 /// Id, name and endpoint.
 const CYCLES: [(&str, &str, &str); 4] = [
@@ -310,7 +310,7 @@ fn live_fissure(raw: RawFissure, now: DateTime<Utc>) -> Option<LiveFissure> {
     }
     let node = raw.node.filter(|n| !n.is_empty())?;
     let tier = raw.tier.filter(|t| !t.is_empty())?;
-    let mission_type = raw.mission_type.unwrap_or_else(|| "Bilinmiyor".into());
+    let mission_type = raw.mission_type.unwrap_or_else(|| "Unknown".into());
     let (is_hard, is_storm) = (raw.is_hard.unwrap_or(false), raw.is_storm.unwrap_or(false));
     let est_minutes = estimate_fissure_minutes(&mission_type, is_storm);
     Some(LiveFissure {
@@ -356,10 +356,10 @@ fn parse_cycle(id: &str, name: &str, bytes: &[u8]) -> Result<WorldCycle, String>
     });
     let state = state.ok_or("Parse: no cycle state")?;
     let state_label = match (id, state.as_str()) {
-        ("cetus", "night") => "Gece · Eidolon",
-        ("cetus", "day") => "Gündüz",
-        ("vallis", "warm") => "Sıcak",
-        ("vallis", "cold") => "Soğuk",
+        ("cetus", "night") => "Night · Eidolon",
+        ("cetus", "day") => "Day",
+        ("vallis", "warm") => "Warm",
+        ("vallis", "cold") => "Cold",
         ("cambion", "fass") => "Fass",
         ("cambion", "vome") => "Vome",
         ("zariman", "grineer") => "Grineer",
@@ -471,22 +471,22 @@ fn fetch_world(
     };
     let mut first_error = None;
     let mut failed = |what: String, e: String| {
-        tracing::warn!("{what} alınamadı: {e}");
+        tracing::warn!("could not load the {what}: {e}");
         first_error.get_or_insert(e);
-        world.notes.push(format!("{what} alınamadı"));
+        world.notes.push(format!("Could not load the {what}."));
     };
     match fissures.and_then(|bytes| parse_fissures(&bytes, at.into())) {
         Ok(list) => world.fissures = list,
-        Err(e) => failed("Fissure listesi".into(), e),
+        Err(e) => failed("fissure list".into(), e),
     }
     for ((id, name, _), bytes) in CYCLES.into_iter().zip(cycles) {
         match bytes.and_then(|bytes| parse_cycle(id, name, &bytes)) {
             Ok(cycle) => world.cycles.push(cycle),
-            Err(e) => failed(format!("{name} döngüsü"), e),
+            Err(e) => failed(format!("{name} cycle"), e),
         }
     }
     match first_error {
-        Some(e) if world.notes.len() == CYCLES.len() + 1 => Err(format!("WarframeStat yanıt vermedi: {e}")),
+        Some(e) if world.notes.len() == CYCLES.len() + 1 => Err(format!("WarframeStat did not respond: {e}")),
         _ => Ok((at, world)),
     }
 }
@@ -504,7 +504,7 @@ fn store(path: &Path, world: &LiveWorldState) {
     }
     let written = serde_json::to_vec(world).map_err(std::io::Error::from).and_then(|b| paths::atomic_write(path, &b));
     if let Err(e) = written {
-        tracing::warn!("canlı dünya durumu önbelleğe yazılamadı: {e}");
+        tracing::warn!("could not cache the live world state: {e}");
     }
 }
 
@@ -583,7 +583,7 @@ mod tests {
             (2.5, &["Disruption"]),
             (3.0, &["Exterminate", "Extermination", "Rescue", "Sabotage", "Excavation", "Skirmish", "Spy"]),
             (4.0, &["Void Cascade", "Void Flood", "Void Armageddon", "Alchemy"]),
-            (5.0, &["Survival", "Defense", "Interception", "Mobile Defense", "Hijack", "Defection", "Yeni Görev", ""]),
+            (5.0, &["Survival", "Defense", "Interception", "Mobile Defense", "Hijack", "Defection", "New Mission", ""]),
         ];
         for (minutes, missions) in groups {
             for mission in missions {
@@ -608,7 +608,7 @@ mod tests {
     #[test]
     fn missing_fields_do_not_cost_the_other_fissures() {
         let nameless = json!({ "node": "Hepit (Void)", "tier": "Axi", "missionType": null });
-        let found = parse(&[nameless, json!({ "tier": "Axi" }), json!("bozuk")]);
+        let found = parse(&[nameless, json!({ "tier": "Axi" }), json!("broken")]);
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].id.as_str(), found[0].tier_num), ("Hepit (Void)|Axi|false|false", 4));
 
@@ -649,13 +649,13 @@ mod tests {
     #[test]
     fn cycles_are_labelled_and_fall_back_to_their_flags() {
         for (id, body, state, label, bonus) in [
-            ("cetus", json!({ "state": "night", "isDay": false }), "night", "Gece · Eidolon", true),
-            ("cetus", json!({ "state": "day" }), "day", "Gündüz", false),
-            ("cetus", json!({ "isDay": false }), "night", "Gece · Eidolon", true),
-            ("vallis", json!({ "state": "warm" }), "warm", "Sıcak", false),
-            ("vallis", json!({ "state": "cold" }), "cold", "Soğuk", false),
-            ("vallis", json!({ "isWarm": true }), "warm", "Sıcak", false),
-            ("vallis", json!({ "state": null, "isWarm": false }), "cold", "Soğuk", false),
+            ("cetus", json!({ "state": "night", "isDay": false }), "night", "Night · Eidolon", true),
+            ("cetus", json!({ "state": "day" }), "day", "Day", false),
+            ("cetus", json!({ "isDay": false }), "night", "Night · Eidolon", true),
+            ("vallis", json!({ "state": "warm" }), "warm", "Warm", false),
+            ("vallis", json!({ "state": "cold" }), "cold", "Cold", false),
+            ("vallis", json!({ "isWarm": true }), "warm", "Warm", false),
+            ("vallis", json!({ "state": null, "isWarm": false }), "cold", "Cold", false),
             ("cambion", json!({ "state": "fass" }), "fass", "Fass", false),
             ("cambion", json!({ "state": "Vome" }), "vome", "Vome", false),
             ("zariman", json!({ "state": "grineer" }), "grineer", "Grineer", false),
@@ -757,7 +757,7 @@ mod tests {
         let world = Api::new(&["fissures", "vallisCycle"]).load(&Mutex::new(None), &path, false, after(0)).unwrap();
         assert!(world.fissures.is_empty());
         assert_eq!(world.cycles.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["cetus", "cambion", "zariman"]);
-        assert_eq!(world.notes, ["Fissure listesi alınamadı", "Orb Vallis döngüsü alınamadı"]);
+        assert_eq!(world.notes, ["Could not load the fissure list.", "Could not load the Orb Vallis cycle."]);
 
         let world = Api::new(&ENDPOINTS[1..]).load(&Mutex::new(None), &path, true, after(0)).unwrap();
         assert_eq!((world.fissures.len(), world.cycles.len(), world.notes.len()), (1, 0, 4));
@@ -804,11 +804,11 @@ mod tests {
             }],
             "cycles": [
                 {
-                    "id": "cetus", "name": "Cetus / Eidolon", "state": "night", "state_label": "Gece · Eidolon",
+                    "id": "cetus", "name": "Cetus / Eidolon", "state": "night", "state_label": "Night · Eidolon",
                     "is_bonus": true, "expiry": "2026-12-27T12:30:00.000Z",
                 },
                 {
-                    "id": "vallis", "name": "Orb Vallis", "state": "cold", "state_label": "Soğuk",
+                    "id": "vallis", "name": "Orb Vallis", "state": "cold", "state_label": "Cold",
                     "is_bonus": false, "expiry": null,
                 },
             ],

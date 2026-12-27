@@ -59,9 +59,9 @@ export function createIdleEvictor<Timer>(deps: IdleEvictorDeps<Timer>): IdleEvic
   };
 }
 
-const MEGABYTES = new Intl.NumberFormat("tr-TR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const MEGABYTES = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
-/** "14,6 MB", or a dash when the size is unknown. */
+/** "14.6 MB", or a dash when the size is unknown. */
 export function formatMemoryMb(bytes: number | null | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "—";
   return `${MEGABYTES.format(bytes / (1024 * 1024))} MB`;

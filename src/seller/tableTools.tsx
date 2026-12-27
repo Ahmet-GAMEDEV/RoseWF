@@ -35,17 +35,17 @@ export function Toolbar({ view, onChange, kinds, children }: {
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-border/40 px-2 py-1.5">
       <div className="flex items-center gap-1">
-        <input type="text" value={view.query} placeholder="Ara…" aria-label="Ara"
+        <input type="text" value={view.query} placeholder="Search…" aria-label="Search"
           onChange={e => onChange({ ...view, query: e.target.value })}
           className="w-44 rounded-6 border border-border bg-background px-2 py-1 text-12 text-foreground outline-none focus:border-orokin/60" />
         {view.query && (
-          <button className={BTN} aria-label="Aramayı temizle" title="Aramayı temizle" onClick={() => onChange({ ...view, query: "" })}>×</button>
+          <button className={BTN} aria-label="Clear search" title="Clear search" onClick={() => onChange({ ...view, query: "" })}>×</button>
         )}
       </div>
       {kinds && (
-        <select value={view.kind} aria-label="Kategori" onChange={e => onChange({ ...view, kind: e.target.value })}
+        <select value={view.kind} aria-label="Category" onChange={e => onChange({ ...view, kind: e.target.value })}
           className="cursor-pointer rounded-5 border border-border bg-background px-2 py-1 text-12 text-foreground">
-          <option value="">Tümü</option>
+          <option value="">All</option>
           {Object.entries(kinds).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
       )}
@@ -56,10 +56,10 @@ export function Toolbar({ view, onChange, kinds, children }: {
 
 /** Puts `text` on the clipboard and says for a moment how that went. */
 export function CopyButton({ text, label, title, disabled }: { text: string; label: string; title?: string; disabled?: boolean }) {
-  const [result, show] = useFlash<"Kopyalandı" | "Kopyalanamadı">(1500);
+  const [result, show] = useFlash<"Copied" | "Copy failed">(1500);
   return (
     <button className={BTN} title={title ?? text} disabled={disabled}
-      onClick={() => navigator.clipboard.writeText(text).then(() => show("Kopyalandı"), () => show("Kopyalanamadı"))}>
+      onClick={() => navigator.clipboard.writeText(text).then(() => show("Copied"), () => show("Copy failed"))}>
       {result ?? label}
     </button>
   );

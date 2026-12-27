@@ -69,26 +69,29 @@ export const stillOffered = <T, N>(chosen: T, offered: readonly T[], none: N): T
 // ─── Text ─────────────────────────────────────────────────────────────────────
 
 /** Shared, as `localeCompare` with options sets up a collator for every comparison. */
-export const byText = new Intl.Collator("tr").compare;
+export const byText = new Intl.Collator("en").compare;
 /** "Axi A2" before "Axi A10". */
-export const byNumericText = new Intl.Collator("tr", { numeric: true }).compare;
+export const byNumericText = new Intl.Collator("en", { numeric: true }).compare;
 
-const whole = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 0 });
-const oneDecimal = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 1 });
+const whole = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+const oneDecimal = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const known = (n: number | null | undefined): n is number => n != null && Number.isFinite(n);
+
+/** "1 relic", "2 relics", "1,234 relics". */
+export const counted = (n: number, noun: string) => `${whole.format(n)} ${noun}${n === 1 ? "" : "s"}`;
 
 export const formatPlat = (n: number | null | undefined) => (known(n) ? `${whole.format(n)}p` : "—");
 
-/** "950", "12,3 B" (bin), "4,5 Mn" (milyon). */
+/** "950", "12.3K", "4.5M". */
 export function formatCompact(n: number | null | undefined): string {
   if (!known(n)) return "—";
   const size = Math.abs(n);
-  // From here on the thousands would round to "1.000 B".
-  if (size >= 999_950) return `${oneDecimal.format(n / 1_000_000)} Mn`;
-  if (size >= 1_000) return `${oneDecimal.format(n / 1_000)} B`;
+  // From here on the thousands would round to "1,000K".
+  if (size >= 999_950) return `${oneDecimal.format(n / 1_000_000)}M`;
+  if (size >= 1_000) return `${oneDecimal.format(n / 1_000)}K`;
   return whole.format(n);
 }
 
-/** A drop chance, already in percent: "%14.3", "%0.05". */
+/** A drop chance, already in percent: "14.3%", "0.05%". */
 export const formatChance = (pct: number | null | undefined) =>
-  known(pct) ? `%${Number(pct.toFixed(pct < 1 ? 2 : 1))}` : "—";
+  known(pct) ? `${Number(pct.toFixed(pct < 1 ? 2 : 1))}%` : "—";

@@ -12,7 +12,7 @@ export function ItemName({ item, onInspect, className = "" }: {
 }) {
   if (!onInspect) return <span className={className}>{item.name}</span>;
   return (
-    <button type="button" title="Canlı warframe.market emir defterini aç"
+    <button type="button" title="Open the live warframe.market order book"
       className={`cursor-pointer border-0 bg-transparent p-0 text-left font-semibold decoration-orokin underline-offset-2 hover:text-orokin-bright hover:underline ${className}`}
       onClick={() => onInspect({ slug: item.slug, name: item.name, rank: item.rank, subtype: item.subtype })}>
       {item.name}
@@ -28,8 +28,8 @@ export function TrendBadge({ line, verbose }: {
   const rising = line.trend === "rising";
   return (
     <span className={`orokin-badge ${rising ? "text-success" : "text-danger"}`}
-      title="Son 7 günün satış fiyatı, 15–90 gün öncesine göre">
-      {rising ? "↗ +" : "↘ "}{Math.round(line.trendPct)}%{verbose && (rising ? " kâr artıyor" : " düşüyor")}
+      title="Sale price of the last 7 days compared with 15–90 days ago">
+      {rising ? "↗ +" : "↘ "}{Math.round(line.trendPct)}%{verbose && (rising ? " profit rising" : " falling")}
     </span>
   );
 }

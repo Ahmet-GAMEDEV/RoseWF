@@ -251,7 +251,7 @@ mod tests {
         let mut wrong = Vec::new();
         for offer in SYNDICATE_OFFERS {
             let Some(name) = names.get(&slug_key(offer.slug)) else {
-                wrong.push(format!("{}: warframe.market'te yok", offer.slug));
+                wrong.push(format!("{}: not on warframe.market", offer.slug));
                 continue;
             };
             let actual: Vec<&str> =
@@ -259,9 +259,9 @@ mod tests {
             let matches = actual.len() == offer.syndicates.len()
                 && offer.syndicates.iter().all(|id| actual.iter().any(|s| s.contains(&letters(id))));
             if !matches {
-                wrong.push(format!("{}: tabloda {:?}, DE'de {actual:?}", offer.slug, offer.syndicates));
+                wrong.push(format!("{}: table has {:?}, DE has {actual:?}", offer.slug, offer.syndicates));
             }
         }
-        assert!(wrong.is_empty(), "{} fark:\n{}", wrong.len(), wrong.join("\n"));
+        assert!(wrong.is_empty(), "{} mismatches:\n{}", wrong.len(), wrong.join("\n"));
     }
 }

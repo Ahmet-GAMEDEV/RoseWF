@@ -262,19 +262,19 @@ fn build_watch_whisper(item: &WatchItem, player: &str, price: u32) -> String {
 
 /// A watch from user input or from disk, checked before it can reach a URL.
 fn validated(mut item: WatchItem) -> Result<WatchItem, String> {
-    validate_path_segment(&item.slug, "item name").map_err(|_| "Geçersiz eşya kimliği.".to_string())?;
+    validate_path_segment(&item.slug, "item name").map_err(|_| "Invalid item ID.".to_string())?;
     if let Some(subtype) = &item.subtype {
         // `&` would start another field if the value ever went into a query.
         if subtype.contains('&') || validate_path_segment(subtype, "subtype").is_err() {
-            return Err("Geçersiz alt tür.".into());
+            return Err("Invalid subtype.".into());
         }
     }
     item.name = clean_line(&item.name).chars().take(MAX_NAME_CHARS).collect();
     if item.name.is_empty() {
-        return Err("Eşya adı boş olamaz.".into());
+        return Err("Item name cannot be empty.".into());
     }
     if item.target_price == 0 {
-        return Err("Hedef fiyat en az 1 platin olmalı.".into());
+        return Err("Target price must be at least 1 platinum.".into());
     }
     Ok(item)
 }
@@ -286,7 +286,7 @@ fn load(path: &Path) -> Vec<WatchItem> {
         Ok(bytes) => bytes,
         Err(e) => {
             if e.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!("fiyat alarmları okunamadı: {e}");
+                tracing::warn!("could not read the price alerts: {e}");
             }
             return Vec::new();
         }
@@ -295,7 +295,7 @@ fn load(path: &Path) -> Vec<WatchItem> {
         Ok(saved) => saved,
         Err(e) => {
             // Kept aside: the next save would otherwise destroy it.
-            tracing::warn!("fiyat alarmı dosyası bozuk, yedeğe alındı: {e}");
+            tracing::warn!("the price alert file is damaged and was set aside: {e}");
             let _ = std::fs::rename(path, path.with_extension("json.bad"));
             return Vec::new();
         }
@@ -311,7 +311,7 @@ fn load(path: &Path) -> Vec<WatchItem> {
 
 fn save(path: &Path, items: &[WatchItem]) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(items).map_err(|e| e.to_string())?;
-    crate::paths::atomic_write(path, &bytes).map_err(|e| format!("Fiyat alarmları kaydedilemedi: {e}"))
+    crate::paths::atomic_write(path, &bytes).map_err(|e| format!("Could not save price alerts: {e}"))
 }
 
 // ─── The watcher ──────────────────────────────────────────────────────────────
@@ -372,7 +372,7 @@ impl Watchlist {
     pub fn add(&self, new: NewWatch) -> Result<WatchItem, String> {
         self.change(|inner| {
             if inner.items.len() >= MAX_WATCH_ITEMS {
-                return Err(format!("En fazla {MAX_WATCH_ITEMS} fiyat alarmı kurulabilir. Önce birini sil."));
+                return Err(format!("Watchlist is full (max {MAX_WATCH_ITEMS}). Remove an alert first."));
             }
             let item = validated(WatchItem {
                 id: inner.items.iter().map(|i| i.id).max().unwrap_or(0) + 1,
@@ -392,7 +392,7 @@ impl Watchlist {
                 last_alerted_price: None,
             })?;
             if inner.items.iter().any(|i| i.side == item.side && i.key() == item.key()) {
-                return Err("Bu eşya için aynı yönde bir alarm zaten var. Hedefi listeden düzenleyebilirsin.".into());
+                return Err("An alert for this item and side already exists. You can edit its target in the list.".into());
             }
             inner.fresh.insert(item.id);
             inner.items.push(item.clone());
@@ -402,10 +402,10 @@ impl Watchlist {
 
     pub fn update(&self, id: u64, patch: WatchPatch) -> Result<WatchItem, String> {
         self.change(|inner| {
-            let item = inner.items.iter_mut().find(|i| i.id == id).ok_or("Alarm bulunamadı.")?;
+            let item = inner.items.iter_mut().find(|i| i.id == id).ok_or("Alert not found.")?;
             if let Some(target) = patch.target_price {
                 if target == 0 {
-                    return Err("Hedef fiyat en az 1 platin olmalı.".into());
+                    return Err("Target price must be at least 1 platinum.".into());
                 }
                 if target != item.target_price {
                     item.target_price = target;
@@ -441,10 +441,10 @@ impl Watchlist {
     pub fn check_now(&self) -> Result<(), String> {
         let mut inner = self.lock();
         if !inner.has_enabled() {
-            return Err("Kontrol edilecek etkin alarm yok.".into());
+            return Err("No active alerts to check.".into());
         }
         if let Some(left) = inner.last_manual.and_then(|at| MANUAL_CHECK_COOLDOWN.checked_sub(at.elapsed())) {
-            return Err(format!("Çok sık kontrol: {} sn sonra tekrar dene.", left.as_secs() + 1));
+            return Err(format!("Checking too often: try again in {}s.", left.as_secs() + 1));
         }
         inner.last_manual = Some(Instant::now());
         inner.check_all = true;
@@ -521,7 +521,7 @@ impl Watchlist {
             }
             match self.wfm.item_orders_uncapped(&key.slug, key.rank, key.subtype.as_deref()) {
                 Ok(book) => self.apply(&asked, &book, Utc::now()),
-                Err(e) => tracing::warn!("fiyat alarmı: {} emirleri alınamadı: {e}", key.slug),
+                Err(e) => tracing::warn!("price alert: could not fetch the orders for {}: {e}", key.slug),
             }
         }
     }
@@ -737,13 +737,13 @@ mod tests {
         let dir = scratch("cap");
         let list = watchlist(&dir);
         list.add(new_watch("item_0", WatchSide::Buy)).unwrap();
-        assert!(list.add(new_watch("item_0", WatchSide::Buy)).unwrap_err().contains("zaten var"));
+        assert!(list.add(new_watch("item_0", WatchSide::Buy)).unwrap_err().contains("already exists"));
         list.add(new_watch("item_0", WatchSide::Sell)).unwrap();
         for n in 1..MAX_WATCH_ITEMS - 1 {
             list.add(new_watch(&format!("item_{n}"), WatchSide::Buy)).unwrap();
         }
         let error = list.add(new_watch("one_more", WatchSide::Buy)).unwrap_err();
-        assert!(error.contains("En fazla 20"), "{error}");
+        assert!(error.contains("max 20"), "{error}");
         assert_eq!(list.list().len(), MAX_WATCH_ITEMS);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -829,7 +829,7 @@ mod tests {
         assert!(list.check_now().is_err());
         list.add(new_watch("a", WatchSide::Buy)).unwrap();
         list.check_now().unwrap();
-        assert!(list.check_now().unwrap_err().contains("sn sonra"));
+        assert!(list.check_now().unwrap_err().contains("try again in"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

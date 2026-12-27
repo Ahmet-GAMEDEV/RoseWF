@@ -24,7 +24,7 @@ const MarketIntelView = lazy(() => import("./intel/MarketIntelView"));
 const OpportunitiesView = lazy(() => import("./seller/OpportunitiesView"));
 const WfmTrading = lazy(() => import("./market/WfmTrading"));
 
-const LOADING = <div className="p-4 text-12 text-muted" role="status">Yükleniyor…</div>;
+const LOADING = <div className="p-4 text-12 text-muted" role="status">Loading…</div>;
 
 /** This module runs at launch, so the session starts with the app. */
 const SESSION_START = Date.now();
@@ -33,26 +33,41 @@ type Page = "seller" | "opportunities" | "analytics" | "intel" | "trading";
 
 /** The third entry is the label of a narrow window, so that five tabs fit. */
 const PAGES: [Page, string, string?][] = [
-  ["seller", "Otomatik satıcı", "Satıcı"],
-  ["opportunities", "Fırsatlar"],
-  ["analytics", "Analitik"],
-  ["intel", "Piyasa Rehberi", "Rehber"],
-  ["trading", "İlanlar ve mesajlar", "İlanlar"],
+  ["seller", "Auto Seller", "Seller"],
+  ["opportunities", "Opportunities"],
+  ["analytics", "Analytics"],
+  ["intel", "Market Guide", "Guide"],
+  ["trading", "Orders & Chat", "Orders"],
 ];
 
 const STATUS: Record<Mode, { label: string; color: string }> = {
-  live: { label: "Canlı", color: "text-success" },
-  trial: { label: "Deneme", color: "text-orokin" },
-  stopped: { label: "Durduruldu", color: "text-muted" },
+  live: { label: "Live", color: "text-success" },
+  trial: { label: "Trial", color: "text-orokin" },
+  stopped: { label: "Stopped", color: "text-muted" },
 };
 
+/** One ring of the emblem's rose: the same petal, turned around the middle. */
+function Petals({ d, turns, color, opacity }: { d: string; turns: number[]; color: string; opacity: number }) {
+  return (
+    <g fill={color} fillOpacity={opacity} stroke={color} strokeWidth="0.7" strokeLinejoin="round">
+      {turns.map(turn => <path key={turn} d={d} transform={`rotate(${turn} 16 16)`} />)}
+    </g>
+  );
+}
+
+/** A blue lotus-rose in a gold Orokin frame. */
 function Emblem() {
   return (
-    <svg viewBox="0 0 32 32" className="size-7 shrink-0 text-orokin" fill="none" stroke="currentColor" aria-hidden="true">
-      <path d="M16 1.5 30.5 16 16 30.5 1.5 16Z" strokeWidth="1.5" />
-      <path d="M16 6.5c1.2 5.4 4.1 8.3 9.5 9.5-5.4 1.2-8.3 4.1-9.5 9.5-1.2-5.4-4.1-8.3-9.5-9.5 5.4-1.2 8.3-4.1 9.5-9.5Z"
-        strokeWidth="1.2" fill="currentColor" fillOpacity="0.16" />
-      <circle cx="16" cy="16" r="2.2" fill="var(--color-void-teal)" stroke="none" />
+    <svg viewBox="0 0 32 32" className="size-8 shrink-0 drop-shadow-[0_0_5px_rgba(56,189,248,0.55)]" fill="none" aria-hidden="true">
+      <g stroke="#e0b454" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M16 1 31 16 16 31 1 16Z" strokeWidth="1.1" />
+        <path d="M5.5 8.5A13 13 0 0 1 8.5 5.5M23.5 5.5A13 13 0 0 1 26.5 8.5M26.5 23.5A13 13 0 0 1 23.5 26.5M8.5 26.5A13 13 0 0 1 5.5 23.5"
+          strokeWidth="0.9" />
+      </g>
+      <Petals d="M16 16C12 13 12 8.5 16 4.5 20 8.5 20 13 16 16Z" turns={[0, 90, 180, 270]} color="#60a5fa" opacity={0.3} />
+      <Petals d="M16 16C12.4 13.4 12.6 9.6 16 6.6 19.4 9.6 19.6 13.4 16 16Z" turns={[45, 135, 225, 315]} color="#38bdf8" opacity={0.35} />
+      <Petals d="M16 16C13.6 14.4 13.8 12 16 10 18.2 12 18.4 14.4 16 16Z" turns={[0, 72, 144, 216, 288]} color="#38d9c0" opacity={0.45} />
+      <circle cx="16" cy="16" r="1.5" fill="#e0f7ff" />
     </svg>
   );
 }
@@ -169,9 +184,9 @@ export default function App() {
         <div className="flex shrink-0 items-center gap-2">
           <Emblem />
           {/* Narrow windows keep the emblem only, so the tabs and status fit. */}
-          <h1 className="text-14 font-bold tracking-0.02 max-[1000px]:sr-only">FrameForge <span className="text-orokin">Trader</span></h1>
+          <h1 className="text-14 font-bold tracking-0.02 max-[1000px]:sr-only">Rose<span className="text-orokin">WF</span></h1>
         </div>
-        <nav className="flex h-full min-w-0 items-stretch" aria-label="Sayfalar">
+        <nav className="flex h-full min-w-0 items-stretch" aria-label="Pages">
           {PAGES.map(([id, label, short]) => (
             <button key={id} onClick={() => open(id)} aria-current={page === id ? "page" : undefined}
               className={`flex cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 text-13 font-semibold transition-colors max-[900px]:px-1.5 max-[900px]:text-12 ${page === id
@@ -179,10 +194,10 @@ export default function App() {
                 : "border-transparent text-muted hover:text-foreground"}`}>
               {short ? <><span className="max-[900px]:hidden">{label}</span><span className="min-[900px]:hidden">{short}</span></> : label}
               {id === "opportunities" && chances > 0 && (
-                <span className="orokin-badge text-void-teal" title="Alıcısı olan veya yükselişteki eşya ve tamamlanabilecek set">{chances}</span>
+                <span className="orokin-badge text-void-teal" title="Items with a buyer or a rising price, and sets you can complete">{chances}</span>
               )}
               {id === "trading" && unread && page !== "trading" && (
-                <span className={`size-2 rounded-full bg-void-teal text-void-teal ${pulse}`} role="img" aria-label="yeni mesaj" />
+                <span className={`size-2 rounded-full bg-void-teal text-void-teal ${pulse}`} role="img" aria-label="new message" />
               )}
             </button>
           ))}
@@ -190,21 +205,21 @@ export default function App() {
         <div className="ml-auto flex shrink-0 items-center gap-2 rounded-full border border-border bg-background/70 px-3 py-1 text-11">
           <span className={`flex items-center gap-1.5 font-bold ${status?.color ?? "text-muted"}`}>
             <span className={`size-2 rounded-full bg-current ${state && state.mode !== "stopped" ? pulse : ""}`} />
-            {status?.label ?? "Bağlanıyor…"}
+            {status?.label ?? "Connecting…"}
           </span>
           {state && (
-            <span className="border-l border-border pl-2 text-muted" title={state.gameRunning ? "Warframe açık" : "Warframe kapalı"}>
-              <span className="max-[900px]:hidden">Warframe</span><span className="min-[900px]:hidden">WF</span> {state.gameRunning ? "açık" : "kapalı"}
+            <span className="border-l border-border pl-2 text-muted" title={state.gameRunning ? "Warframe open" : "Warframe closed"}>
+              <span className="max-[900px]:hidden">Warframe</span><span className="min-[900px]:hidden">WF</span> {state.gameRunning ? "open" : "closed"}
             </span>
           )}
           <span className="max-w-32 truncate border-l border-border pl-2 max-[900px]:max-w-20">
-            {username ?? <button className="cursor-pointer text-info hover:underline" onClick={() => open("trading")}>Giriş yapılmadı</button>}
+            {username ?? <button className="cursor-pointer text-info hover:underline" onClick={() => open("trading")}>Sign in</button>}
           </span>
         </div>
       </header>
       <main className="min-h-0 flex-1">
         <div className={page === "seller" ? "h-full" : "hidden"}>
-          <ErrorBoundary name="Otomatik satıcı" resetKey={page}>
+          <ErrorBoundary name="Auto Seller" resetKey={page}>
             {state && (
               <SellerView state={state} onChanged={refresh} onInspect={setInspected} onTrimUiMemory={trimUiMemory}
                 visible={page === "seller" && !windowHidden} />
@@ -213,7 +228,7 @@ export default function App() {
         </div>
         {/* Boundaries of its own for each: one page loading or crashing never hides another. */}
         {page === "opportunities" && state && (
-          <ErrorBoundary name="Fırsatlar" resetKey={page}>
+          <ErrorBoundary name="Opportunities" resetKey={page}>
             <Suspense fallback={LOADING}>
               <OpportunitiesView plan={state.plan} managed={state.managed} mode={state.mode} busy={state.busy} error={state.error}
                 onChanged={refresh} onInspect={setInspected} wfmItems={items} onItemSearch={setSearchingItems} />
@@ -221,7 +236,7 @@ export default function App() {
           </ErrorBoundary>
         )}
         {page === "analytics" && state && (
-          <ErrorBoundary name="Analitik" resetKey={page}>
+          <ErrorBoundary name="Analytics" resetKey={page}>
             <Suspense fallback={LOADING}>
               <AnalyticsView plan={state.plan} salesSummary={state.salesSummary} sessionStart={SESSION_START} />
             </Suspense>
@@ -229,7 +244,7 @@ export default function App() {
         )}
         {intelOpened && (
           <div className={page === "intel" ? "h-full" : "hidden"}>
-            <ErrorBoundary name="Piyasa Rehberi" resetKey={page}>
+            <ErrorBoundary name="Market Guide" resetKey={page}>
               <Suspense fallback={LOADING}>
                 <MarketIntelView onInspect={setInspected} visible={page === "intel" && !windowHidden} />
               </Suspense>
@@ -239,7 +254,7 @@ export default function App() {
         {/* Mounted at launch and for good: it restores the session and collects
             whispers. Being lazy only lets the seller page paint before it. */}
         <div className={page === "trading" ? "h-full overflow-y-auto" : "hidden"}>
-          <ErrorBoundary name="İlanlar ve mesajlar" resetKey={page}>
+          <ErrorBoundary name="Orders & Chat" resetKey={page}>
             <Suspense fallback={LOADING}>
               <WfmTrading wfmItems={items} onUnreadChange={setUnread} onLoginChange={onLoginChange}
                 refreshKey={refreshKey} autoStatus={state?.mode === "live" && state.config.autoStatus} windowHidden={windowHidden}
@@ -254,7 +269,7 @@ export default function App() {
       />
       {inspected && (
         <ErrorBoundary key={`${inspected.slug}:${inspected.rank ?? ""}:${inspected.subtype ?? ""}`}
-          name="Eşya piyasası" onClose={closeInspected}>
+          name="Item market" onClose={closeInspected}>
           <ItemMarketPopup
             urlName={inspected.slug}
             displayName={inspected.name}

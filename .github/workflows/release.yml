@@ -1,0 +1,64 @@
+name: Release Windows Installer & EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Publish RoseWF Windows Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run frontend tests
+        run: npm test
+
+      - name: Run Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build RoseWF Windows NSIS installer & standalone EXE
+        run: npx tauri build --bundles nsis
+
+      - name: Build standalone CLI planner
+        run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin plan
+
+      - name: Prepare release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item src-tauri/target/release/rosewf.exe release-assets/RoseWF-portable-x64.exe
+          Copy-Item src-tauri/target/release/plan.exe release-assets/RoseWF-plan-cli-x64.exe
+          Copy-Item src-tauri/target/release/bundle/nsis/*.exe release-assets/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: RoseWF ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*

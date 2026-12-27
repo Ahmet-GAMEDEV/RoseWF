@@ -10,7 +10,7 @@ const drop = (name: string, over: Partial<MissionDropSummary> = {}): MissionDrop
 
 const farm = (node: string, over: Partial<MissionFarmRow> = {}): MissionFarmRow => {
   const row = {
-    node, game_mode: "Capture", cycle_label: "1 koşu", est_minutes: 5, ev_sealed: 10, ev_radshare: 20,
+    node, game_mode: "Capture", cycle_label: "1 run", est_minutes: 5, ev_sealed: 10, ev_radshare: 20,
     plat_per_hour_sealed: 0, plat_per_hour_radshare: 0, top_drops: [], ...over,
   };
   // The backend's own sum.
@@ -42,19 +42,18 @@ test("a run never takes less than a tenth of a minute", () => {
   near(effectivePlatPerHour(farm("A", { est_minutes: 0 }), "sealed", 1), 6000);
 });
 
-test("the search folds Turkish letters and covers node, mode and rewards", () => {
+test("the search folds dotted and dotless i and covers node, mode and rewards", () => {
   const rows = [
     farm("Kappa (Sedna)", { game_mode: "Disruption", top_drops: [drop("Axi A1 Relic")] }),
-    farm("Işık İstasyonu", { game_mode: "Survival" }),
-    farm("Hepit (Void)", { top_drops: [drop("Blind Rage"), drop("Lith İksir")] }),
+    farm("\u0130shtar (Venus)", { game_mode: "Survival" }),
+    farm("Hepit (Void)", { top_drops: [drop("Blind Rage"), drop("Lith I1 Relic")] }),
   ];
-  assert.deepEqual(nodes(rows, { query: "ISIK" }), []);
-  assert.deepEqual(nodes(rows, { query: "IŞIK" }), ["Işık İstasyonu"]);
-  assert.deepEqual(nodes(rows, { query: " istasyonu " }), ["Işık İstasyonu"]);
-  assert.deepEqual(nodes(rows, { query: "lith iksir" }), ["Hepit (Void)"]);
-  assert.deepEqual(nodes(rows, { query: "BLİND" }), ["Hepit (Void)"]);
-  assert.deepEqual(nodes(rows, { query: "dısruptıon" }), ["Kappa (Sedna)"]);
-  assert.deepEqual(nodes(rows, { query: "yok" }), []);
+  assert.deepEqual(nodes(rows, { query: "ISHTAR" }), ["\u0130shtar (Venus)"]);
+  assert.deepEqual(nodes(rows, { query: " venus " }), ["\u0130shtar (Venus)"]);
+  assert.deepEqual(nodes(rows, { query: "lith i1" }), ["Hepit (Void)"]);
+  assert.deepEqual(nodes(rows, { query: "BL\u0130ND" }), ["Hepit (Void)"]);
+  assert.deepEqual(nodes(rows, { query: "d\u0131srupt\u0131on" }), ["Kappa (Sedna)"]);
+  assert.deepEqual(nodes(rows, { query: "none" }), []);
 });
 
 test("the game mode has to match exactly", () => {
@@ -65,22 +64,22 @@ test("the game mode has to match exactly", () => {
   assert.equal(nodes(rows).length, 3);
 });
 
-test("each sort has its own order, ties go by Turkish alphabet", () => {
+test("each sort has its own order, ties go by name", () => {
   const rows = [
-    farm("Uzun", { est_minutes: 20, ev_sealed: 30, ev_radshare: 200 }), // 90 and 600 per hour
-    farm("Hızlı", { est_minutes: 2, ev_sealed: 5, ev_radshare: 6 }), // 150 and 180
-    farm("Orta", { est_minutes: 5, ev_sealed: 10, ev_radshare: 20 }), // 120 and 240
+    farm("Long", { est_minutes: 20, ev_sealed: 30, ev_radshare: 200 }), // 90 and 600 per hour
+    farm("Fast", { est_minutes: 2, ev_sealed: 5, ev_radshare: 6 }), // 150 and 180
+    farm("Medium", { est_minutes: 5, ev_sealed: 10, ev_radshare: 20 }), // 120 and 240
   ];
   const before = rows.map(r => r.node);
-  assert.deepEqual(nodes(rows), ["Hızlı", "Orta", "Uzun"]);
-  assert.deepEqual(nodes(rows, { mode: "radshare" }), ["Uzun", "Orta", "Hızlı"]);
-  assert.deepEqual(nodes(rows, { sortBy: "evPerRun" }), ["Uzun", "Orta", "Hızlı"]);
-  assert.deepEqual(nodes(rows, { sortBy: "estMinutes" }), ["Hızlı", "Orta", "Uzun"]);
+  assert.deepEqual(nodes(rows), ["Fast", "Medium", "Long"]);
+  assert.deepEqual(nodes(rows, { mode: "radshare" }), ["Long", "Medium", "Fast"]);
+  assert.deepEqual(nodes(rows, { sortBy: "evPerRun" }), ["Long", "Medium", "Fast"]);
+  assert.deepEqual(nodes(rows, { sortBy: "estMinutes" }), ["Fast", "Medium", "Long"]);
   assert.deepEqual(rows.map(r => r.node), before, "the input keeps its order");
 
-  const ties = ["Zeta", "Şafak", "Sedna", "Çelik", "Ceres"].map(n => farm(n));
+  const ties = ["Zeta", "Sedna", "saturn", "Charon", "Ceres"].map(n => farm(n));
   for (const sortBy of ["platPerHour", "evPerRun", "estMinutes"] as const) {
-    assert.deepEqual(nodes(ties, { sortBy }), ["Ceres", "Çelik", "Sedna", "Şafak", "Zeta"]);
+    assert.deepEqual(nodes(ties, { sortBy }), ["Ceres", "Charon", "saturn", "Sedna", "Zeta"]);
   }
 });
 

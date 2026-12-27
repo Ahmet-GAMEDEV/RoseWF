@@ -2,7 +2,7 @@
 import { Fragment, useMemo, useState } from "react";
 import { Empty, Panel } from "../seller/cards";
 import { BTN, NUM, TH } from "../seller/tableTools";
-import { formatPlat } from "./helpers";
+import { counted, formatPlat } from "./helpers";
 import { LiveRivens } from "./liveRivens";
 import { estimateManualRiven, filterRivens, RIVEN_TYPES, type RivenSort } from "./rivenHelpers";
 import { LAZY, Search, Select } from "./templates";
@@ -14,7 +14,7 @@ const rivenKey = (row: RivenMarketRow) => `${row.weapon_slug}|${row.item_type}`;
 function LiveButton({ open, onClick }: { open: boolean; onClick: () => void }) {
   return (
     <button className={`${BTN} whitespace-nowrap ${open ? "border-void-teal/70 text-void-teal" : ""}`} aria-expanded={open} onClick={onClick}>
-      Canlı WFM
+      Live WFM
     </button>
   );
 }
@@ -37,10 +37,10 @@ export function RivenMarket({ report }: { report: MarketIntelReport }) {
   const restart = <T,>(set: (v: T) => void) => (value: T) => { set(value); setLimit(PAGE); setLive(null); };
 
   return (
-    <Panel title="Canlı Riven Piyasası" hint={`${rows.length} silah · DE haftalık takas verisi`}>
+    <Panel title="Live Riven Market" hint={`${counted(rows.length, "weapon")} · DE weekly trade data`}>
       {report.veiled_rivens.length > 0 && (
         <div className="mb-2 flex flex-wrap items-center gap-1.5 text-11">
-          <span className="orokin-eyebrow">Kapalı riven tabanı</span>
+          <span className="orokin-eyebrow">Veiled riven floor</span>
           {report.veiled_rivens.map(v => (
             <span key={v.item_type} className="orokin-badge text-orokin" title={`${formatPlat(v.min)} – ${formatPlat(v.max)}`}>
               {shortType(v.item_type)} <b className="tabular-nums">{formatPlat(v.median)}</b>
@@ -49,23 +49,23 @@ export function RivenMarket({ report }: { report: MarketIntelReport }) {
         </div>
       )}
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <Search value={query} onChange={restart(setQuery)} label="Silah ara…" />
-        <Select value={type} onChange={restart(setType)} label="Riven türü"
-          options={[["", "Tümü"], ...RIVEN_TYPES.map((t): [string, string] => [t, t])]} />
-        <Select value={sort} onChange={restart(setSort)} label="Sıralama" options={[
-          ["headline", "Başlık Fiyatı"], ["popularity", "Popülerlik"], ["unrolled", "Unrolled"], ["rolled", "Rolled"], ["max", "Maks."],
+        <Search value={query} onChange={restart(setQuery)} label="Search weapon…" />
+        <Select value={type} onChange={restart(setType)} label="Riven type"
+          options={[["", "All"], ...RIVEN_TYPES.map((t): [string, string] => [t, t])]} />
+        <Select value={sort} onChange={restart(setSort)} label="Sort" options={[
+          ["headline", "Headline Price"], ["popularity", "Popularity"], ["unrolled", "Unrolled"], ["rolled", "Rolled"], ["max", "Max"],
         ]} />
       </div>
-      {rows.length === 0 ? <Empty>Eşleşen silah yok.</Empty> : (
+      {rows.length === 0 ? <Empty>No matching weapons.</Empty> : (
         <table className="w-full text-12">
           <thead>
             <tr>
-              <th className={TH}>Silah</th>
+              <th className={TH}>Weapon</th>
               <th className={`${TH} ${NUM}`}>Unrolled</th>
               <th className={`${TH} ${NUM}`}>Rolled</th>
-              <th className={`${TH} ${NUM}`}>Maks.</th>
-              <th className={`${TH} ${NUM}`} title="DE'nin haftalık popülerlik puanı">Popülerlik</th>
-              <th className={TH}><span className="sr-only">Canlı ilanlar</span></th>
+              <th className={`${TH} ${NUM}`}>Max</th>
+              <th className={`${TH} ${NUM}`} title="DE's weekly popularity score">Popularity</th>
+              <th className={TH}><span className="sr-only">Live listings</span></th>
             </tr>
           </thead>
           <tbody>
@@ -97,8 +97,8 @@ export function RivenMarket({ report }: { report: MarketIntelReport }) {
       )}
       {rows.length > limit && (
         <div className="mt-2 flex justify-center gap-2">
-          <button className={BTN} onClick={() => setLimit(limit + PAGE)}>Daha fazla göster (+{PAGE})</button>
-          <button className={BTN} onClick={() => setLimit(rows.length)}>Tümü ({rows.length})</button>
+          <button className={BTN} onClick={() => setLimit(limit + PAGE)}>Show more (+{PAGE})</button>
+          <button className={BTN} onClick={() => setLimit(rows.length)}>All ({rows.length})</button>
         </div>
       )}
     </Panel>
@@ -108,7 +108,7 @@ export function RivenMarket({ report }: { report: MarketIntelReport }) {
 // ─── 5. My rivens and the calculator ──────────────────────────────────────────
 
 function Band({ min, typical, high }: { min: number | null; typical: number | null; high: number | null }) {
-  if (typical == null) return <span className="text-muted">Tahmin yok</span>;
+  if (typical == null) return <span className="text-muted">No estimate</span>;
   return (
     <span className="tabular-nums">
       <span className="text-muted">{formatPlat(min)} – </span>
@@ -121,9 +121,9 @@ function Band({ min, typical, high }: { min: number | null; typical: number | nu
 function Owned({ rivens }: { rivens: OwnedRivenValuation[] }) {
   const [live, setLive] = useState<string | null>(null);
   return (
-    <Panel title="Envanterimdeki Rivenler" hint="düşük – tipik – yüksek tahmin">
+    <Panel title="Rivens in My Inventory" hint="low – typical – high estimate">
       {rivens.length === 0 ? (
-        <Empty>FrameForge önbelleğinde riven bulunamadı. Aşağıdaki hesaplayıcı her silah için yine de çalışır.</Empty>
+        <Empty>No rivens found in the FrameForge cache. The valuator below still works for any weapon.</Empty>
       ) : rivens.map((r, i) => {
         const id = `${r.item_id}:${i}`;
         const weapon = r.weapon;
@@ -133,10 +133,10 @@ function Owned({ rivens }: { rivens: OwnedRivenValuation[] }) {
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="min-w-48 flex-1">
                 <span className="font-semibold">{weapon ?? shortType(r.item_type)}</span>
-                <span className="ml-2 text-riven-card">{r.veiled ? "Kapalı riven" : r.mod_name}</span>
+                <span className="ml-2 text-riven-card">{r.veiled ? "Veiled riven" : r.mod_name}</span>
                 {r.count > 1 && <span className="ml-1 text-muted">×{r.count}</span>}
                 <span className="block text-11 text-muted">
-                  {r.veiled ? shortType(r.item_type) : `${r.rerolls} roll · ${r.buffs.length} pozitif / ${r.curses.length} negatif`}
+                  {r.veiled ? shortType(r.item_type) : `${counted(r.rerolls, "roll")} · ${r.buffs.length} positive / ${r.curses.length} negative`}
                 </span>
               </span>
               <Band min={r.est_min} typical={r.est_typical} high={r.est_high} />
@@ -163,16 +163,16 @@ function Calculator({ market }: { market: RivenMarketRow[] }) {
   const estimate = row && estimateManualRiven(row, rolled === "yes", Number(buffs), Number(curses));
 
   return (
-    <Panel title="Anlık Riven Fiyat Hesaplayıcı" hint="FrameForge önbelleği gerekmez">
+    <Panel title="Instant Riven Valuator" hint="no FrameForge cache needed">
       <div className="flex flex-wrap items-center gap-2">
-        <Search value={query} onChange={setQuery} label="Silah ara ve seç…" />
-        <Select value={rolled} onChange={setRolled} label="Roll durumu" options={[["no", "Unrolled"], ["yes", "Rolled"]]} />
-        <Select value={buffs} onChange={setBuffs} label="Pozitif stat sayısı" options={[["2", "2 pozitif"], ["3", "3 pozitif"]]} />
-        <Select value={curses} onChange={setCurses} label="Negatif stat sayısı" options={[["0", "Negatif yok"], ["1", "1 negatif"]]} />
+        <Search value={query} onChange={setQuery} label="Search and pick a weapon…" />
+        <Select value={rolled} onChange={setRolled} label="Roll status" options={[["no", "Unrolled"], ["yes", "Rolled"]]} />
+        <Select value={buffs} onChange={setBuffs} label="Number of positive stats" options={[["2", "2 positives"], ["3", "3 positives"]]} />
+        <Select value={curses} onChange={setCurses} label="Number of negative stats" options={[["0", "No negative"], ["1", "1 negative"]]} />
       </div>
       {query.trim() && (
         <div className="mt-2 flex flex-wrap gap-1">
-          {matches.length === 0 && <span className="text-11 text-muted">Eşleşen silah yok.</span>}
+          {matches.length === 0 && <span className="text-11 text-muted">No matching weapons.</span>}
           {matches.map(r => (
             <button key={rivenKey(r)} className={BTN} onClick={() => { setChosen(rivenKey(r)); setQuery(""); setLive(false); }}>
               {r.weapon} <span className="text-11 text-muted">{shortType(r.item_type)}</span>
@@ -192,7 +192,7 @@ function Calculator({ market }: { market: RivenMarketRow[] }) {
         </div>
       ) : (
         <p className="mt-2 text-12 text-muted">
-          {market.length === 0 ? "Haftalık riven verisi alınamadı; Yenile ile tekrar deneyin." : "Tahmin için bir silah seçin."}
+          {market.length === 0 ? "Could not load the weekly riven data; press Refresh to try again." : "Pick a weapon to get an estimate."}
         </p>
       )}
     </Panel>

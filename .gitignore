@@ -12,9 +12,8 @@ dist
 dist-ssr
 *.local
 
-# Claude Code — project instructions and AI memory (not for public repos)
+# Claude Code runtime logs & local memory (keep CLAUDE.md tracked for contributors)
 .claude/
-CLAUDE.md
 
 # Stray backup copies of source files — git history already covers this
 src/_backup/
