@@ -31,7 +31,7 @@ use crate::seller::intel::{percentile, title_case};
 const API_BASE: &str = "https://api.warframe.market";
 /// warframe.market asks every client to identify itself and never to pose as a
 /// browser (wfm-docs, docs/rules/overview.md).
-const USER_AGENT: &str = concat!("FrameForgeTrader/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("RoseWF/", env!("CARGO_PKG_VERSION"));
 
 // ==============================================================================
 // Wire types
@@ -2006,7 +2006,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_client_identifies_itself_and_not_as_a_browser() {
-        assert!(USER_AGENT.starts_with("FrameForgeTrader/"));
+        assert!(USER_AGENT.starts_with("RoseWF/"));
         assert!(!USER_AGENT.contains("Mozilla"));
     }
 
@@ -2313,7 +2313,7 @@ pub(crate) mod tests {
         assert_eq!(wfm.get_bytes(&base, timeout), Err("HTTP 404: gone".into()));
         let requests = server.join().unwrap();
         assert!(requests[0].starts_with("GET /prices.json "));
-        assert!(requests[0].contains("FrameForgeTrader/"));
+        assert!(requests[0].contains("RoseWF/"));
     }
 
     #[test]

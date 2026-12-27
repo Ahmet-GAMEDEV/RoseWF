@@ -2,7 +2,7 @@
 //! Read-only: no login and no listing.
 
 fn main() {
-    match frameforge_trader_lib::plan_once() {
+    match rosewf_lib::plan_once() {
         Ok(plan) => println!("{}", serde_json::to_string_pretty(&plan).expect("a plan is plain data")),
         Err(e) => {
             eprintln!("{e}");

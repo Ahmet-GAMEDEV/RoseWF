@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-/// `%LOCALAPPDATA%\FrameForgeTrader`, or `FRAMEFORGE_TRADER_ROOT` when set.
+/// `%LOCALAPPDATA%\RoseWF`, or `ROSEWF_DATA_DIR` / `FRAMEFORGE_TRADER_ROOT` when set.
 pub fn data_dir() -> PathBuf {
-    let dir = std::env::var_os("FRAMEFORGE_TRADER_ROOT")
+    let dir = std::env::var_os("ROSEWF_DATA_DIR")
+        .or_else(|| std::env::var_os("FRAMEFORGE_TRADER_ROOT"))
         .map(PathBuf::from)
-        .unwrap_or_else(|| local_app_data().join("FrameForgeTrader"));
+        .unwrap_or_else(|| local_app_data().join("RoseWF"));
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

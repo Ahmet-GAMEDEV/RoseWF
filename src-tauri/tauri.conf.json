@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "FrameForge Trader",
-  "version": "0.1.0",
-  "identifier": "dev.frameforge-trader.app",
+  "productName": "RoseWF",
+  "version": "1.0.0",
+  "identifier": "dev.rosewf.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1432",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "FrameForge Trader",
+        "title": "RoseWF",
         "width": 1080,
         "height": 760,
         "minWidth": 760,

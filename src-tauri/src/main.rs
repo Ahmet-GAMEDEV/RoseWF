@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    frameforge_trader_lib::run()
+    rosewf_lib::run()
 }

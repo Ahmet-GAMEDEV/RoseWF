@@ -1,14 +1,14 @@
 [package]
-name = "frameforge-trader"
-version = "0.1.0"
-description = "FrameForge's trading module with an automatic seller"
+name = "rosewf"
+version = "1.0.0"
+description = "RoseWF — Automated warframe.market trading companion & market intelligence suite (fork of FrameForge)"
 license = "GPL-3.0-only"
 edition = "2021"
-default-run = "frameforge-trader"
+default-run = "rosewf"
 publish = false
 
 [lib]
-name = "frameforge_trader_lib"
+name = "rosewf_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]
