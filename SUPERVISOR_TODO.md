@@ -134,9 +134,9 @@ Bu dosya hem kullanıcı görev listesi hem de Claude Code + Supervisor çalış
 
 ## Final Sertleştirme, Tam Uyum & Ultra-Düşük RAM Optimizasyon Fazı (Yeni Özellik Yok)
 
-- [ ] **H1. Uçtan Uca Rust ↔ Frontend Sözleşme & Özellik Bütünlüğü Denetimi:**
-  - Tüm Tauri komutları, `invoke`/event adları, JSON alan sözleşmeleri, geriye uyumluluk, hata yönetimi ve tüm sekmelerin/şablonların birlikte kusursuz çalıştığının doğrulanması.
-- [ ] **H2. GUI Görsel Cilalama, Ultra-Düşük RAM & Sıfır Sızıntı Optimizasyonu:**
-  - Tüm React görünümlerinde render ağaçları, memoization, DOM/WebView2 bellek ayak izi, timer/listener/WebAudio temizliği ve responsive/Orokin görsel bütünlük optimizasyonu.
-- [ ] **H3. Satır Satır Rust Optimizasyonu, Güvenlik & Final Release Doğrulaması:**
-  - Kalan tahsis/klon temizliği, struct boyutları, Linux + Windows (`x86_64-pc-windows-gnu`) sıfır uyarı, tüm testler yeşil ve `[profile.release]` final ikili doğrulaması.
+- [x] **H1. Uçtan Uca Rust ↔ Frontend Sözleşme & Özellik Bütünlüğü Denetimi:**
+  - *Tamamlandı:* `engine.rs` (`Seen` içine `in_quiet_hours` eklenerek sessiz saat başlangıç/bitişinde anlık UI/ses güncellemesi; `watch_day` ile UTC gece yarısı anında durum senkronu + döngü uyanması), `planner.rs`/`engine.rs` (`effective_auto_buy` ile Son Takas Koruması aktifken yalnızca botun açtığı WTB'lerin duraklatılması + gece yarısı cooldown'sız geri açılması) ve `src/seller/types.ts` dosyasını doğrudan okuyup alan-alan karşılaştıran Rust↔TS sözleşme testi (+ boş `{}` config geriye uyumluluk testi) eklendi.
+- [x] **H2. GUI Görsel Cilalama, Ultra-Düşük RAM & Sıfır Sızıntı Optimizasyonu:**
+  - *Tamamlandı:* `sound.ts` (son notadan 5 sn sonra `AudioContext` otomatik kapatma + yeniden açma, +3 sahte-saat testi), `MarketIntelView.tsx` (tüm 8 ağır şablon `React.lazy` ile ayrı chunk'lara bölünerek ilk yükleme **113,93 kB → 33,17 kB (-%71)** küçültüldü), tüm sayfalarda sekme görünürlüğü (`visible`) + son ham `setInterval`'ların `useActiveInterval`'a taşınması, Orokin temalı `ErrorBoundary.tsx` (5 sayfa + popup sarmalamalı) ve `ToastStack` bildirim anında hesaplanan sessiz saat koruması eklendi.
+- [x] **H3. Satır Satır Rust Optimizasyonu, Güvenlik & Final Release Doğrulaması:**
+  - *Tamamlandı:* `world.rs::parse_fissures` ara `Vec<serde_json::Value>` DOM ağacı kaldırılıp tek geçişli streaming ayrıştırıcıya geçirildi; `wfm.rs`'de kalan 8 sınırsız `into_json` çağrısı 32 MB sınırlı `read_json_streaming`'e yükseltildi; üretim Rust kodunda 0 panikleyen `.unwrap()` doğrulandı; **602 otomatik test** (390 Rust + 212 frontend), Linux & Windows (`x86_64-pc-windows-gnu`) `cargo clippy --all-targets -- -D warnings` (0 uyarı) ve `[profile.release]` final ikili derlemesi doğrulandı.

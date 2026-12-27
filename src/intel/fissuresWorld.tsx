@@ -213,14 +213,16 @@ function Row({ row, mode, onlyOwned, nowMs, onInspect }: {
 }
 
 /** Asks for the live state when mounted: until the template is opened there is no request. */
-export function FissuresWorldTemplate({ relics, onInspect }: { relics: RelicAdvisorRow[]; onInspect: (item: InspectedItem) => void }) {
+export function FissuresWorldTemplate({ relics, onInspect, visible = true }: {
+  relics: RelicAdvisorRow[]; onInspect: Inspect; visible?: boolean;
+}) {
   const [world, setWorld] = useState<LiveWorldState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(Date.now);
   const [filter, setFilter] = useState<Omit<FissureMatchOptions, "nowMs">>(
     { onlyOwned: false, mode: "radshare", includeStorm: true, steelPath: "all", tier: "all" });
-  const windowActive = useWindowActive();
+  const active = useWindowActive() && visible;
   // Only the newest request may answer.
   const latest = useRef(0);
   const pending = useRef(false);
@@ -244,10 +246,10 @@ export function FissuresWorldTemplate({ relics, onInspect }: { relics: RelicAdvi
       });
   }, []);
   useEffect(() => load(false), [load]);
-  // Not forced: this also runs each time the player returns to the window, and the backend's
+  // Not forced: this also runs each time the player returns to the page, and the backend's
   // cache keeps that cheap. It must not replace a forced refresh under way either.
-  useActiveInterval(() => { if (!pending.current) load(false); }, REFRESH_MS, windowActive);
-  useActiveInterval(() => setNowMs(Date.now()), 1000, windowActive, world !== null);
+  useActiveInterval(() => { if (!pending.current) load(false); }, REFRESH_MS, active);
+  useActiveInterval(() => setNowMs(Date.now()), 1000, active, world !== null);
 
   const ownsAny = useMemo(() => relics.some(r => r.owned.total > 0), [relics]);
   // A refresh may leave nothing owned, and the disabled box could not be unticked.

@@ -1718,3 +1718,136 @@ fn a_state_file_from_before_the_reserve_loads_with_it_switched_off() {
     assert_eq!((&snapshot["reserveActive"], &snapshot["dailyGoalReached"]), (&json!(false), &json!(false)));
 }
 
+#[test]
+fn the_reserve_takes_down_only_the_buyers_own_orders_and_midnight_reopens_them() {
+    let rig = Rig::new("reserve-buys", "old");
+    rig.user_order("user1", "buy", "mine", 3);
+    rig.apply_buys(vec![wtb("part", None, 30)], &buying());
+    assert_eq!(rig.listed(), vec![row("mine", 3, 1), row("part", 30, 1)]);
+
+    let trade_reserve = planner::TradeReserve { enabled: true, reserve_trades: 5, min_price: 50 };
+    let config = Config { daily_trades: 18, trade_reserve, auto_buy: buying(), ..Config::default() };
+    rig.engine.set_config(config.clone());
+    let raw = rig.engine.authed(|w| w.my_orders()).unwrap();
+    let orders = reconcile::parse_my_buy_orders(&raw, &rig.catalog);
+    let paused = planner::effective_auto_buy(&config, 13);
+    rig.engine.apply_buys(&plan(vec![]), &HashSet::new(), &orders, &paused, now()).unwrap();
+    assert_eq!(rig.listed(), vec![row("mine", 3, 1)]);
+    {
+        let inner = rig.engine.lock();
+        assert!(inner.store.managed_buys.is_empty() && inner.store.buy_cooldown.is_empty());
+        assert!(inner.store.config.auto_buy.enabled);
+    }
+
+    assert_eq!(planner::effective_auto_buy(&config, 0), buying());
+    rig.apply_buys(vec![wtb("part", None, 30)], &buying());
+    assert_eq!(rig.listed(), vec![row("mine", 3, 1), row("part", 30, 1)]);
+}
+
+// ── What changes with the clock ──────────────────────────────────────────────
+
+#[test]
+fn quiet_hours_beginning_and_ending_are_reported_once_each() {
+    let mut inner = Inner::default();
+    inner.store.config.quiet_hours =
+        planner::QuietHours { enabled: true, start_hour: 23, end_hour: 7, ..Default::default() };
+    // The UTC day stays the same throughout. Gives how often the version grew.
+    let look = |inner: &mut Inner, hour| {
+        let before = inner.version;
+        inner.observe_at(None, now(), hour);
+        (inner.version - before, inner.snapshot().in_quiet_hours)
+    };
+    look(&mut inner, 22);
+    for (hour, expected) in
+        [(22, (0, false)), (23, (1, true)), (0, (0, true)), (6, (0, true)), (7, (1, false)), (8, (0, false))]
+    {
+        assert_eq!(look(&mut inner, hour), expected, "{hour}:00");
+    }
+    inner.store.config.quiet_hours.enabled = false;
+    assert_eq!(look(&mut inner, 23), (0, false), "switched off");
+}
+
+#[test]
+fn midnight_utc_brings_the_seller_back_without_waiting_for_the_next_cycle() {
+    let rig = Rig::new("midnight", "old");
+    let config = Config { daily_trades: 2, ..Config::default() };
+    rig.engine.set_config(config.clone());
+    rig.engine.lock().game_running = true;
+    let mut worker = offline_worker();
+    let ran = || std::mem::take(&mut rig.engine.lock().run_now);
+    let day = |n| NaiveDate::from_ymd_opt(2026, 12, n).unwrap();
+
+    // Out of trades and so invisible; then those trades are yesterday's.
+    for _ in 0..2 {
+        rig.engine.on_trade(&mut worker, trade("trade", &[], 0, 0), Mode::Live);
+    }
+    assert_eq!(statuses(&rig), ["invisible"]);
+    ran();
+    rig.engine.watch_day(&mut worker, Mode::Live, day(25));
+    rig.engine.watch_day(&mut worker, Mode::Live, day(25));
+    assert!(!ran(), "the same day");
+    for sale in &mut rig.engine.lock().store.sales {
+        sale.at -= chrono::Duration::days(1);
+    }
+    rig.engine.watch_day(&mut worker, Mode::Live, day(26));
+    assert_eq!(statuses(&rig), ["invisible", "ingame"]);
+    assert!(ran());
+    rig.engine.watch_day(&mut worker, Mode::Live, day(26));
+    assert!(!ran(), "once a day");
+
+    // A trial decides again but touches no status; a stopped seller does nothing.
+    rig.engine.watch_day(&mut worker, Mode::Trial, day(27));
+    assert!(ran() && statuses(&rig).len() == 2);
+    rig.engine.watch_day(&mut worker, Mode::Stopped, day(28));
+    assert!(!ran());
+
+    // Nothing is renewed when nothing is counted.
+    let mut wakes = |config: Config, today| {
+        rig.engine.set_config(config);
+        ran();
+        rig.engine.watch_day(&mut worker, Mode::Trial, today);
+        ran()
+    };
+    let uncounted = Config { daily_trades: 0, ..config };
+    assert!(!wakes(uncounted.clone(), day(29)));
+    assert!(wakes(Config { daily_plat_goal: 100, ..uncounted }, day(30)));
+}
+
+// ── The contract with the frontend ───────────────────────────────────────────
+
+/// The field names of an interface in `src/seller/types.ts`.
+fn ts_fields(interface: &str) -> std::collections::BTreeSet<String> {
+    let source = include_str!("../../../src/seller/types.ts").replace("\r\n", "\n");
+    let start = format!("export interface {interface} {{\n");
+    let body = source.split_once(&start).unwrap_or_else(|| panic!("no interface {interface}")).1;
+    let body = body.split_once("\n}").unwrap().0;
+    // A comment has no single word in front of a colon.
+    let name = |line: &str| {
+        let name = line.trim().split_once(':')?.0.trim_end_matches('?').to_string();
+        name.chars().all(|c| c.is_ascii_alphanumeric()).then_some(name)
+    };
+    body.lines().filter_map(name).collect()
+}
+
+#[test]
+fn the_snapshot_has_exactly_the_fields_the_frontend_knows() {
+    let rig = Rig::new("contract", "old");
+    let snapshot = serde_json::to_value(rig.engine.snapshot()).unwrap();
+    let config = &snapshot["config"];
+    for (interface, value) in [
+        ("SellerState", &snapshot),
+        ("SalesSummary", &snapshot["salesSummary"]),
+        ("SellerConfig", config),
+        ("BuyConfig", &config["autoBuy"]),
+        ("QuietHours", &config["quietHours"]),
+        ("TradeReserve", &config["tradeReserve"]),
+    ] {
+        let sent: std::collections::BTreeSet<String> = value.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(sent, ts_fields(interface), "{interface}");
+    }
+    for flag in ["reserveActive", "dailyGoalReached", "inQuietHours", "planUnchanged"] {
+        assert!(snapshot[flag].is_boolean(), "{flag}");
+    }
+    assert!(snapshot["tradesToday"].is_u64() && snapshot["planVersion"].is_u64() && snapshot["managedBuys"].is_array());
+}
+

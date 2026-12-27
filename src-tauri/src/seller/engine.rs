@@ -342,9 +342,19 @@ struct Inner {
     log: VecDeque<LogLine>,
     next_log_id: u64,
     version: u64,
-    /// Username, today's trade count and the UTC day as last reported. All can
-    /// change without the engine writing anything (login, logout, midnight UTC).
-    seen: (Option<String>, u32, Option<NaiveDate>),
+    /// As last reported.
+    seen: Seen,
+}
+
+/// What a `Snapshot` shows that can change without the engine writing anything:
+/// login, logout, midnight UTC, and quiet hours beginning or ending.
+#[derive(Clone, Default, PartialEq)]
+struct Seen {
+    username: Option<String>,
+    trades_today: u32,
+    /// Matters on its own: the summary's week moves at midnight UTC.
+    day: Option<NaiveDate>,
+    in_quiet_hours: bool,
 }
 
 impl Inner {
@@ -382,9 +392,16 @@ impl Inner {
     }
 
     fn observe(&mut self, username: Option<String>) {
-        let at = Utc::now();
-        // The day matters on its own: the summary's week moves at midnight.
-        let now = (username, trades_on(&self.store.sales, at), Some(at.date_naive()));
+        self.observe_at(username, Utc::now(), Local::now().hour() as u8);
+    }
+
+    fn observe_at(&mut self, username: Option<String>, at: DateTime<Utc>, local_hour: u8) {
+        let now = Seen {
+            username,
+            trades_today: trades_on(&self.store.sales, at),
+            day: Some(at.date_naive()),
+            in_quiet_hours: planner::is_quiet_hour(local_hour, &self.store.config.quiet_hours),
+        };
         if self.seen != now {
             self.seen = now;
             self.bump();
@@ -397,7 +414,7 @@ impl Inner {
             all.sort_by(|a, b| a.name.cmp(&b.name));
             all
         };
-        let (username, trades_today, _) = self.seen.clone();
+        let Seen { username, trades_today, in_quiet_hours, .. } = self.seen.clone();
         let sales_summary = summarize_sales(&self.store.sales, Utc::now());
         Snapshot {
             version: self.version,
@@ -407,7 +424,7 @@ impl Inner {
             username,
             game_running: self.game_running,
             in_mission: self.game_running && self.in_mission,
-            in_quiet_hours: planner::is_quiet_hour(Local::now().hour() as u8, &self.store.config.quiet_hours),
+            in_quiet_hours,
             reserve_active: planner::effective_min_price(&self.store.config, trades_today).1,
             daily_goal_reached: goal_reached(sales_summary.today_plat, &self.store.config),
             last_cycle: self.last_cycle,
@@ -499,6 +516,8 @@ struct Watch {
     /// Modification time of the inventory file a cycle was last started for.
     inventory: Option<SystemTime>,
     triggered: Option<Instant>,
+    /// The UTC day; a new one brings back the trades and the daily goal.
+    day: Option<NaiveDate>,
 }
 
 /// The game log, with what is left of an unfinished line and trade.
@@ -932,6 +951,7 @@ impl Engine {
                 let running = platform::find_warframe_pid().is_some();
                 let inventory = inventory_modified(&paths::frameforge_dir());
                 self.watch_game(&mut worker, mode, running, inventory);
+                self.watch_day(&mut worker, mode, Utc::now().date_naive());
             }
             if mission {
                 self.apply_mission_status(&mut worker, mode);
@@ -1083,7 +1103,10 @@ impl Engine {
             now,
         );
         let mut buy_unknown = HashSet::new();
-        if config.auto_buy.enabled {
+        // While the reserve is active this is switched off, which also takes
+        // down the orders the buyer opened, and only those.
+        let auto_buy = planner::effective_auto_buy(&config, trades_today);
+        if auto_buy.enabled {
             let sets = set_parts_by_key(&planner::prime_sets(&inventory, &worker.game, &catalog), &catalog);
             let free = free_by_slug(&amounts, &sold, &sets);
             plan.buy = buyer::plan_buys(
@@ -1091,7 +1114,7 @@ impl Engine {
                 &mut worker.market,
                 &free,
                 &config.locked,
-                &config.auto_buy,
+                &auto_buy,
                 &mut buy_unknown,
             );
             if !buy_unknown.is_empty() {
@@ -1114,7 +1137,7 @@ impl Engine {
             return Ok(());
         };
         self.apply(&plan, &orders, now)?;
-        self.apply_buys(&plan, &buy_unknown, &buy_orders, &config.auto_buy, now)?;
+        self.apply_buys(&plan, &buy_unknown, &buy_orders, &auto_buy, now)?;
         if config.auto_status {
             self.update_status(worker, game_running, &config)?;
         }
@@ -1521,6 +1544,25 @@ impl Engine {
             // Cached order books stay: only the inventory changed.
             self.lock().run_now = true;
         }
+    }
+
+    /// Midnight UTC renews the trade allowance and the daily goal: be reachable
+    /// and decide again right away instead of at the next timed cycle.
+    fn watch_day(&self, worker: &mut Worker, mode: Mode, today: NaiveDate) {
+        // The first look only takes note.
+        if mode == Mode::Stopped || worker.watch.day.replace(today).is_none_or(|seen| seen == today) {
+            return;
+        }
+        let config = self.lock().store.config.clone();
+        if !(config.trade_reserve.enabled || config.daily_plat_goal > 0 || config.daily_trades > 0) {
+            return;
+        }
+        if mode == Mode::Live && config.auto_status {
+            self.sync_status(worker, &config);
+        }
+        // This is the worker's own thread: it looks at the flag before it
+        // sleeps again. Cached order books stay.
+        self.lock().run_now = true;
     }
 
     fn on_activity(&self, activity: GameActivity) {

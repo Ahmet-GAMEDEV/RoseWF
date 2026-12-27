@@ -29,6 +29,8 @@ interface Props {
   autoStatus: boolean;
   /** Nobody can see the window: the status is not polled until it is back. */
   windowHidden: boolean;
+  /** This page is the one on screen. It stays mounted, and collects whispers, while it is not. */
+  visible: boolean;
 }
 
 function fmt(n: number) { return n.toLocaleString("tr-TR"); }
@@ -963,7 +965,7 @@ function MessagesPanel() {
 
 // ── Main export ───────────────────────────────────────────────────────────────
 
-function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKey, autoStatus, windowHidden }: Props) {
+function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKey, autoStatus, windowHidden, visible }: Props) {
   const [tab, setTab]           = useState<"listings" | "messages">("listings");
   const [username, setUsername]         = useState<string | null>(null);
   const [checking, setChecking]         = useState(true);
@@ -1050,8 +1052,9 @@ function WfmTrading({ wfmItems, imageMap, onNewWhisper, onLoginChange, refreshKe
   }, []); // eslint-disable-line
 
   // Poll every 2 minutes — WFM can drop status to offline; syncStatus auto-reapplies.
-  // Not while hidden: then it checks once as soon as the window is back.
-  useActiveInterval(syncStatus, 2 * 60 * 1000, !windowHidden, username !== null);
+  // Not while hidden: then it checks once as soon as the window is back. On another page
+  // it only runs if the status is ours to restore; otherwise it would just redraw a dot.
+  useActiveInterval(syncStatus, 2 * 60 * 1000, visible || (!windowHidden && !autoStatus), username !== null);
 
   // Listen for whispers to increment badge
   useEffect(() => {

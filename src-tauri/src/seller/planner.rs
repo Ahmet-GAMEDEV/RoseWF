@@ -133,6 +133,13 @@ pub fn effective_min_price(config: &Config, trades_today: u32) -> (u32, bool) {
     (config.min_price, false)
 }
 
+/// The buyer's settings after `trades_today` trades: switched off while the trade
+/// reserve is active, so that a cheap purchase does not use up what it keeps.
+pub fn effective_auto_buy(config: &Config, trades_today: u32) -> BuyConfig {
+    let paused = effective_min_price(config, trades_today).1;
+    BuyConfig { enabled: config.auto_buy.enabled && !paused, ..config.auto_buy.clone() }
+}
+
 const MAX_BLOCKED_BUYERS: usize = 200;
 
 fn yes() -> bool {
@@ -1069,6 +1076,10 @@ pub fn plan(input: &Inputs, market: &mut dyn MarketData, now: DateTime<Utc>) -> 
     if reserve_active {
         let left = cfg.daily_trades.saturating_sub(input.trades_today);
         notes.push(format!("Son {left} takas hakkı kaldı: yalnızca ≥{min_price}p ilanlar açık tutuluyor."));
+        // `effective_auto_buy` is what switches the buyer off.
+        if cfg.auto_buy.enabled {
+            notes.push("Son takas koruması aktif: otomatik alım emirleri duraklatıldı.".into());
+        }
     }
     if let Some(first) = failures.first() {
         notes.push(format!("{} eşyanın fiyatı alınamadı, bu turda onlara dokunulmadı. İlk hata: {first}", failures.len()));

@@ -220,9 +220,10 @@ const localTime = (iso: string | null) =>
   iso && Number.isFinite(Date.parse(iso)) ? new Date(iso).toLocaleString("tr-TR", { dateStyle: "medium", timeStyle: "short" }) : undefined;
 
 /** The report is a snapshot; the clock may since have passed Baro's arrival or departure. */
-function BaroStatus({ baro }: { baro: BaroReport }) {
+function BaroStatus({ baro, visible }: { baro: BaroReport; visible: boolean }) {
+  const active = useWindowActive() && visible;
   const [now, setNow] = useState(Date.now);
-  useActiveInterval(() => setNow(Date.now()), 30_000, useWindowActive());
+  useActiveInterval(() => setNow(Date.now()), 30_000, active);
   const next = baro.active ? baro.expiry : baro.activation;
   const outdated = next != null && Date.parse(next) <= now;
   const place = baro.location || "konum bilinmiyor";
@@ -239,14 +240,14 @@ function BaroStatus({ baro }: { baro: BaroReport }) {
   );
 }
 
-function Baro({ baro, onInspect }: { baro: BaroReport | null; onInspect: Inspect }) {
+function Baro({ baro, onInspect, visible }: { baro: BaroReport | null; onInspect: Inspect; visible: boolean }) {
   const [onlyTradable, setOnlyTradable] = useState(false);
   const [onlyMissing, setOnlyMissing] = useState(false);
   const shown = useMemo(() => filterBaroItems(baro?.items ?? [], onlyTradable, onlyMissing), [baro, onlyTradable, onlyMissing]);
 
   return (
     <Panel title="Baro Ki'Teer" hint={baro?.active ? `${shown.length} eşya · dukatın karşılığını veriyor mu?` : undefined}>
-      {!baro ? <Empty>Baro bilgisi alınamadı; Yenile ile tekrar deneyin.</Empty> : <BaroStatus baro={baro} />}
+      {!baro ? <Empty>Baro bilgisi alınamadı; Yenile ile tekrar deneyin.</Empty> : <BaroStatus baro={baro} visible={visible} />}
       {baro?.active && (
         <>
           <div className="my-2 flex flex-wrap items-center gap-3">
@@ -359,7 +360,7 @@ const SUB_VIEWS: [SubView, string][] = [
   ["baro", "🏛️ Baro Ki'Teer & Ducanator"],
 ];
 
-export function BaroSyndicate({ report, onInspect }: Props) {
+export function BaroSyndicate({ report, onInspect, visible = true }: Props & { visible?: boolean }) {
   const [view, setView] = useState<SubView>("syndicates");
   return (
     <div className="space-y-2">
@@ -373,7 +374,7 @@ export function BaroSyndicate({ report, onInspect }: Props) {
       </nav>
       {view === "syndicates" ? <SyndicateOffers report={report} onInspect={onInspect} /> : (
         <>
-          <Baro baro={report.baro} onInspect={onInspect} />
+          <Baro baro={report.baro} onInspect={onInspect} visible={visible} />
           <Ducanator rows={report.ducanator} onInspect={onInspect} />
         </>
       )}

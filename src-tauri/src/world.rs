@@ -3,15 +3,17 @@
 //! Kept apart from the market report: this is out of date within minutes, the
 //! report only after hours. `src/intel/fissureMatch.ts` mirrors the types.
 
+use std::fmt;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
-use crate::wfm::Wfm;
+use crate::wfm::{scalars_read_as, Wfm};
 
 const WORLD_TTL: Duration = Duration::from_secs(120);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -68,8 +70,6 @@ pub struct LiveWorldState {
 // ─── Parsing ──────────────────────────────────────────────────────────────────
 
 /// Every field is optional, so that one the API leaves out costs nothing else.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RawFissure {
     id: Option<String>,
     node: Option<String>,
@@ -81,6 +81,173 @@ struct RawFissure {
     expired: Option<bool>,
     is_hard: Option<bool>,
     is_storm: Option<bool>,
+}
+
+// The list is read in one pass, without a tree of the whole answer. An error in
+// the middle of an entry would end the pass, so a value of an unexpected type is
+// read as `Field::Odd`, and only then is its entry given up.
+
+/// One value of a fissure.
+#[derive(Default)]
+enum Field {
+    /// Left out, or `null`.
+    #[default]
+    Missing,
+    Text(String),
+    Number(u64),
+    Flag(bool),
+    Odd,
+}
+
+/// Each gives `None` for a value of another type.
+impl Field {
+    fn text(self) -> Option<Option<String>> {
+        match self {
+            Field::Missing => Some(None),
+            Field::Text(s) => Some(Some(s)),
+            _ => None,
+        }
+    }
+
+    fn small_number(self) -> Option<Option<u8>> {
+        match self {
+            Field::Missing => Some(None),
+            Field::Number(n) => u8::try_from(n).ok().map(Some),
+            _ => None,
+        }
+    }
+
+    fn flag(self) -> Option<Option<bool>> {
+        match self {
+            Field::Missing => Some(None),
+            Field::Flag(b) => Some(Some(b)),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Field {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct AnyValue;
+        impl<'de> Visitor<'de> for AnyValue {
+            type Value = Field;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Field, E> {
+                Ok(Field::Text(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Field, E> {
+                Ok(Field::Number(v))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Field, E> {
+                Ok(Field::Odd)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Field, E> {
+                Ok(Field::Odd)
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Field, E> {
+                Ok(Field::Flag(v))
+            }
+            fn visit_unit<E>(self) -> Result<Field, E> {
+                Ok(Field::Missing)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Field, A::Error> {
+                IgnoredAny.visit_seq(seq).map(|_| Field::Odd)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Field, A::Error> {
+                IgnoredAny.visit_map(map).map(|_| Field::Odd)
+            }
+        }
+        d.deserialize_any(AnyValue)
+    }
+}
+
+/// The keys of a fissure that are read; the values of others are skipped.
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "camelCase")]
+enum FissureKey {
+    Id,
+    Node,
+    MissionType,
+    Tier,
+    TierNum,
+    Enemy,
+    Expiry,
+    Expired,
+    IsHard,
+    IsStorm,
+    #[serde(other)]
+    Other,
+}
+
+/// One entry of the list; `None` when it cannot be read.
+struct MaybeFissure(Option<RawFissure>);
+
+impl<'de> Deserialize<'de> for MaybeFissure {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Entry;
+        impl<'de> Visitor<'de> for Entry {
+            type Value = MaybeFissure;
+            scalars_read_as!(MaybeFissure(None));
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<MaybeFissure, A::Error> {
+                IgnoredAny.visit_seq(seq).map(|_| MaybeFissure(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<MaybeFissure, A::Error> {
+                // In the order of `FissureKey`. Of a key sent twice the last value counts.
+                let mut fields: [Field; FissureKey::Other as usize] = Default::default();
+                while let Some(key) = map.next_key::<FissureKey>()? {
+                    if let Some(field) = fields.get_mut(key as usize) {
+                        *field = map.next_value()?;
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                let [id, node, mission_type, tier, tier_num, enemy, expiry, expired, is_hard, is_storm] = fields;
+                let read = || {
+                    Some(RawFissure {
+                        id: id.text()?,
+                        node: node.text()?,
+                        mission_type: mission_type.text()?,
+                        tier: tier.text()?,
+                        tier_num: tier_num.small_number()?,
+                        enemy: enemy.text()?,
+                        expiry: expiry.text()?,
+                        expired: expired.flag()?,
+                        is_hard: is_hard.flag()?,
+                        is_storm: is_storm.flag()?,
+                    })
+                };
+                Ok(MaybeFissure(read()))
+            }
+        }
+        d.deserialize_any(Entry)
+    }
+}
+
+/// Reads the list, keeping only the fissures still open at `now`.
+struct FissureList {
+    now: DateTime<Utc>,
+}
+
+impl<'de> Visitor<'de> for FissureList {
+    /// The open fissures, and whether there were entries but none was readable.
+    type Value = (Vec<LiveFissure>, bool);
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a list of fissures")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let (mut open, mut any, mut readable) = (Vec::new(), false, false);
+        while let Some(MaybeFissure(entry)) = seq.next_element()? {
+            any = true;
+            readable |= entry.is_some();
+            open.extend(entry.and_then(|raw| live_fissure(raw, self.now)));
+        }
+        Ok((open, any && !readable))
+    }
 }
 
 #[derive(Deserialize)]
@@ -165,13 +332,12 @@ fn live_fissure(raw: RawFissure, now: DateTime<Utc>) -> Option<LiveFissure> {
 /// The fissures still open at `now`, the quickest first. One unreadable entry
 /// is skipped; an error only when none can be read.
 fn parse_fissures(bytes: &[u8], now: DateTime<Utc>) -> Result<Vec<LiveFissure>, String> {
-    let entries: Vec<serde_json::Value> = serde_json::from_slice(bytes).map_err(|e| format!("Parse: {e}"))?;
-    let total = entries.len();
-    let raw: Vec<RawFissure> = entries.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
-    if raw.is_empty() && total > 0 {
+    let mut json = serde_json::Deserializer::from_slice(bytes);
+    let read = json.deserialize_seq(FissureList { now }).and_then(|list| json.end().map(|()| list));
+    let (mut fissures, unreadable) = read.map_err(|e| format!("Parse: {e}"))?;
+    if unreadable {
         return Err("Parse: no readable fissure".into());
     }
-    let mut fissures: Vec<LiveFissure> = raw.into_iter().filter_map(|f| live_fissure(f, now)).collect();
     fissures.sort_by(|a, b| {
         a.est_minutes.total_cmp(&b.est_minutes).then(a.tier_num.cmp(&b.tier_num)).then_with(|| a.node.cmp(&b.node))
     });
@@ -449,6 +615,35 @@ mod tests {
         assert_eq!(parse_fissures(b"[]", now()), Ok(vec![]));
         assert!(parse_fissures(b"[1, 2]", now()).is_err());
         assert!(parse_fissures(br#"{"error":"down"}"#, now()).is_err());
+    }
+
+    #[test]
+    fn an_entry_with_a_value_of_the_wrong_type_is_skipped_alone() {
+        let good = raw("good", "Capture", "Lith", 1);
+        let odd = [json!({ "deep": [1, { "x": null }] }), json!([1, [2]]), json!(-1), json!(1.5), json!(256)];
+        for key in ["id", "node", "missionType", "tier", "tierNum", "enemy", "expiry", "expired", "isHard", "isStorm"] {
+            for value in &odd {
+                let found = parse(&[with(good.clone(), key, value.clone()), good.clone()]);
+                assert_eq!(found.len(), 1, "{key}: {value}");
+            }
+            // `null` is the same as a field left out.
+            let missing = parse(&[with(good.clone(), key, json!(null))]);
+            assert_eq!(missing.len(), usize::from(!["node", "tier"].contains(&key)), "{key}");
+        }
+        // Entries that are no object at all, and a field nobody reads.
+        let mut list = odd.to_vec();
+        list.extend([json!(null), json!(true), json!("x"), json!([]), with(good, "rewards", odd[0].clone())]);
+        assert_eq!(parse(&list).len(), 1);
+    }
+
+    #[test]
+    fn a_fissure_reads_escapes_and_repeated_keys_but_no_damaged_list() {
+        let found = parse_fissures(br#"[{"n\u006fde":"Kapp\u0061 \"1\"","tier":7,"tier":"Neo"}]"#, now()).unwrap();
+        assert_eq!((found[0].node.as_str(), found[0].tier_num), ("Kappa \"1\"", 3));
+        for bad in ["", "null", "[", r#"[{"node":"a","tier":"Neo"}"#, r#"[{"node":"a","tier":"Neo"}] x"#, "<html>"] {
+            let error = parse_fissures(bad.as_bytes(), now()).unwrap_err();
+            assert!(error.starts_with("Parse: "), "{bad}: {error}");
+        }
     }
 
     #[test]

@@ -1,20 +1,20 @@
-import { lazy, memo, Suspense, useCallback,useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Empty, Panel } from "../seller/cards";
 import type { InspectedItem } from "../seller/lines";
 import { BTN } from "../seller/tableTools";
-import { BaroSyndicate } from "./baroSyndicate";
-import { EndoVosfor } from "./endoVosfor";
-import { FarmPlanner } from "./farmPlanner";
 import { buildDonutSlices, CATEGORY_COLORS, formatCompact, formatPlat, type Metric } from "./helpers";
-import { RelicAdvisor } from "./relicAdvisor";
-import { ResurgenceLich } from "./resurgenceLich";
-import { SetArbitrage } from "./setArbitrage";
-import { StockpileAdvisor } from "./stockpileAdvisor";
 import { Leaders, ModFarms, MyRivens, PrimeFarms, RivenMarket, Segments } from "./templates";
 import type { CategoryShare, IntelCategory, MarketIntelReport } from "./types";
 
-// Its code, and with it its requests, only comes once the template is opened.
+// The code of these, and with it their requests, only comes once the template is opened.
+const BaroSyndicate = lazy(() => import("./baroSyndicate").then(m => ({ default: m.BaroSyndicate })));
+const EndoVosfor = lazy(() => import("./endoVosfor").then(m => ({ default: m.EndoVosfor })));
+const FarmPlanner = lazy(() => import("./farmPlanner").then(m => ({ default: m.FarmPlanner })));
+const RelicAdvisor = lazy(() => import("./relicAdvisor").then(m => ({ default: m.RelicAdvisor })));
+const ResurgenceLich = lazy(() => import("./resurgenceLich").then(m => ({ default: m.ResurgenceLich })));
+const SetArbitrage = lazy(() => import("./setArbitrage").then(m => ({ default: m.SetArbitrage })));
+const StockpileAdvisor = lazy(() => import("./stockpileAdvisor").then(m => ({ default: m.StockpileAdvisor })));
 const FissuresWorldTemplate = lazy(() => import("./fissuresWorld").then(m => ({ default: m.FissuresWorldTemplate })));
 
 type Template = "leaders" | "prime" | "mods" | "rivens" | "mine" | "relics" | "sets" | "stockpile" | "baro" | "endo" | "resurgence" | "farm"
@@ -106,7 +106,11 @@ function sourceBadge(report: MarketIntelReport) {
 }
 
 /** Mounted when the tab is first opened: until then it costs no memory and no request. */
-function MarketIntelView({ onInspect }: { onInspect: (item: InspectedItem) => void }) {
+function MarketIntelView({ onInspect, visible = true }: {
+  onInspect: (item: InspectedItem) => void;
+  /** Off while another page is open: the view stays mounted, its clocks stop. */
+  visible?: boolean;
+}) {
   const [windowDays, setWindowDays] = useState<WindowDays>(7);
   const [metric, setMetric] = useState<Metric>("turnover");
   const [template, setTemplate] = useState<Template>("leaders");
@@ -172,18 +176,16 @@ function MarketIntelView({ onInspect }: { onInspect: (item: InspectedItem) => vo
           {template === "mods" && <ModFarms report={report} onInspect={onInspect} />}
           {template === "rivens" && <RivenMarket report={report} />}
           {template === "mine" && <MyRivens report={report} />}
-          {template === "relics" && <RelicAdvisor report={report} onInspect={onInspect} />}
-          {template === "sets" && <SetArbitrage report={report} onInspect={onInspect} />}
-          {template === "stockpile" && <StockpileAdvisor report={report} onInspect={onInspect} />}
-          {template === "baro" && <BaroSyndicate report={report} onInspect={onInspect} />}
-          {template === "endo" && <EndoVosfor report={report} onInspect={onInspect} />}
-          {template === "resurgence" && <ResurgenceLich varzia={report.varzia} onInspect={onInspect} />}
-          {template === "farm" && <FarmPlanner rows={report.mission_farms} onInspect={onInspect} />}
-          {template === "fissures" && (
-            <Suspense fallback={<Empty>Yükleniyor…</Empty>}>
-              <FissuresWorldTemplate relics={report.relic_advisor} onInspect={onInspect} />
-            </Suspense>
-          )}
+          <Suspense fallback={<Empty>Yükleniyor…</Empty>}>
+            {template === "relics" && <RelicAdvisor report={report} onInspect={onInspect} />}
+            {template === "sets" && <SetArbitrage report={report} onInspect={onInspect} />}
+            {template === "stockpile" && <StockpileAdvisor report={report} onInspect={onInspect} />}
+            {template === "baro" && <BaroSyndicate report={report} onInspect={onInspect} visible={visible} />}
+            {template === "endo" && <EndoVosfor report={report} onInspect={onInspect} />}
+            {template === "resurgence" && <ResurgenceLich varzia={report.varzia} onInspect={onInspect} />}
+            {template === "farm" && <FarmPlanner rows={report.mission_farms} onInspect={onInspect} />}
+            {template === "fissures" && <FissuresWorldTemplate relics={report.relic_advisor} onInspect={onInspect} visible={visible} />}
+          </Suspense>
         </>
       )}
     </div>

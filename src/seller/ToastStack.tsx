@@ -113,7 +113,8 @@ function AlertBody({ alert, onInspect }: { alert: WatchAlert; onInspect?: (item:
 
 /** New offers, finished trades and price alerts, on top of whichever page is open. */
 export default function ToastStack({ soundAlerts, onInspect }: {
-  soundAlerts: boolean; onInspect?: (item: InspectedItem) => void;
+  /** Asked at every alert: quiet hours can begin without anything being rendered. */
+  soundAlerts: () => boolean; onInspect?: (item: InspectedItem) => void;
 }) {
   const [cards, setCards] = useState<Card[]>([]);
   const nextId = useRef(0);
@@ -129,15 +130,15 @@ export default function ToastStack({ soundAlerts, onInspect }: {
 
   useEffect(() => {
     const offers = listen<Offer>(TAURI_EVENTS.OFFER_RECEIVED, ({ payload }) => {
-      if (sound.current) playOfferSound(payload.accept);
+      if (sound.current()) playOfferSound(payload.accept);
       show({ offer: payload });
     });
     const trades = listen<TradeCompleted>(TAURI_EVENTS.TRADE_COMPLETED, ({ payload }) => {
-      if (sound.current) playSaleSound();
+      if (sound.current()) playSaleSound();
       show({ trade: payload });
     });
     const alerts = listen<WatchAlert>(TAURI_EVENTS.WATCHLIST_ALERT, ({ payload }) => {
-      if (sound.current) playWatchlistSound();
+      if (sound.current()) playWatchlistSound();
       show({ alert: payload });
     });
     return () => {

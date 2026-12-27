@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useActiveInterval } from "../shared/useActiveInterval";
 import { useWindowActive } from "../shared/useWindowActive";
 import { Empty, Kpi, Panel } from "./cards";
 import { downloadCsv, planToCsv, salesToCsv } from "./exportCsv";
@@ -164,12 +165,9 @@ function TradeSummary({ summary: s }: { summary: SalesSummary }) {
 function SessionStrip({ sales, start }: { sales: Sale[]; start: number }) {
   const active = useWindowActive();
   const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    setNow(Date.now());
-    if (!active) return;
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, [active, sales]);
+  useActiveInterval(() => setNow(Date.now()), 60_000, active);
+  // A new sale counts at once, not from the next minute.
+  useEffect(() => setNow(Date.now()), [sales]);
   const session = useMemo(() => computeSessionStats(sales, start, now), [sales, start, now]);
   return (
     <p className="text-12 text-muted tabular-nums" title="Uygulama açıldığından beri. Saatlik hız, ilk 5 dakikadan sonra ve en az bir takasla hesaplanır.">

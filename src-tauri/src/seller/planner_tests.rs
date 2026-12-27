@@ -861,3 +861,57 @@ fn reserve_and_goal_settings_are_optional_and_brought_into_range() {
     assert_eq!(clean(20, 5000, 50_000), (20, 5000, 50_000));
     assert_eq!(clean(21, 5001, 50_001), (20, 5000, 50_000));
 }
+
+/// The buy side of a cycle: the engine hands the effective settings to the buyer.
+fn bought(w: &mut World) -> Vec<String> {
+    let catalog = Catalog::from_items(w.items.clone());
+    let cfg = effective_auto_buy(&w.cfg, w.trades_today);
+    let lines =
+        super::super::buyer::plan_buys(&catalog, &mut w.market, &HashMap::new(), &[], &cfg, &mut HashSet::new());
+    lines.into_iter().map(|l| l.slug).collect()
+}
+
+#[test]
+fn the_reserve_pauses_the_automatic_buyer_and_says_so() {
+    const PAUSED: &str = "Son takas koruması aktif: otomatik alım emirleri duraklatıldı.";
+    let mut w = World::new();
+    w.add("flip", &["mod"], 100.0, 100.0).max_rank = Some(5);
+    w.cfg = reserve(18, 5);
+    w.cfg.auto_buy.enabled = true;
+
+    w.trades_today = 12;
+    assert_eq!(bought(&mut w), ["flip"]);
+    assert!(w.plan().notes.is_empty());
+
+    w.trades_today = 13;
+    assert!(bought(&mut w).is_empty());
+    let p = w.plan();
+    assert!(p.buy.is_empty());
+    assert_eq!(p.notes.len(), 2);
+    assert_eq!(p.notes[1], PAUSED);
+    assert!(w.cfg.auto_buy.enabled, "the user's setting stays");
+
+    // Midnight UTC.
+    w.trades_today = 0;
+    assert_eq!(bought(&mut w), ["flip"]);
+
+    // Without the reserve, or without the buyer, there is nothing to pause.
+    w.trades_today = 13;
+    w.cfg.trade_reserve.enabled = false;
+    assert_eq!(bought(&mut w), ["flip"]);
+    assert!(w.plan().notes.is_empty());
+    w.cfg.trade_reserve.enabled = true;
+    w.cfg.auto_buy.enabled = false;
+    assert!(bought(&mut w).is_empty());
+    assert!(!w.plan().notes.iter().any(|n| n == PAUSED));
+}
+
+#[test]
+fn an_empty_config_is_the_default_config() {
+    let empty: Config = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty, Config::default());
+    assert_eq!(empty.clone().sanitized(), empty, "the defaults are within bounds");
+    let nested: Config =
+        serde_json::from_str(r#"{ "autoBuy": {}, "quietHours": {}, "tradeReserve": {}, "ducatThresholds": {} }"#).unwrap();
+    assert_eq!(nested, empty);
+}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "../constants/tauri";
+import { useActiveInterval } from "../shared/useActiveInterval";
 import { useWindowActive } from "../shared/useWindowActive";
 import type { BuyConfig, BuyLine, DucatLine, KeepLine, Managed, Mode, Offer, OfferStage, Sale, SalesSummary, SellerConfig, SellerState, SellLine, TradeCompleted } from "./types";
 import { busyWhisper, buyerWhisper, detail, inviteWhisper, ItemName, KINDS, signed, STRATEGIES, totalValue, TrendBadge, type InspectedItem } from "./lines";
@@ -199,8 +200,9 @@ const URGENCY_TONE = {
 };
 
 /** Smart whisper queue: groups multi-item buyers, tracks wait urgency and stages. */
-function WhisperQueuePanel({ offers, onStage, onDismiss, onNextInvite, onBlock }: {
+function WhisperQueuePanel({ offers, visible, onStage, onDismiss, onNextInvite, onBlock }: {
   offers: Offer[];
+  visible: boolean;
   onStage: (id: number, stage: OfferStage) => void;
   onDismiss: (id: number) => void;
   onNextInvite: () => void;
@@ -209,12 +211,9 @@ function WhisperQueuePanel({ offers, onStage, onDismiss, onNextInvite, onBlock }
   const windowActive = useWindowActive();
   const hasPending = offers.some(o => offerStage(o) !== "done");
   const [nowMs, setNowMs] = useState(Date.now);
-  useEffect(() => {
-    if (!windowActive || !hasPending) return;
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
-    return () => window.clearInterval(timer);
-  }, [windowActive, hasPending]);
+  useActiveInterval(() => setNowMs(Date.now()), 15_000, windowActive && visible, hasPending);
+  // The clock stood still while nothing was pending.
+  useEffect(() => { if (hasPending) setNowMs(Date.now()); }, [hasPending]);
 
   const groups = useMemo(() => groupOffersByBuyer(offers, nowMs), [offers, nowMs]);
   const stats = useMemo(() => queueStats(offers, nowMs), [offers, nowMs]);
@@ -335,8 +334,10 @@ function Table({ head, children, empty }: { head: ReactNode; children: ReactNode
   );
 }
 
-export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory }: {
+export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory, visible = true }: {
   state: SellerState; onChanged: () => void; onInspect?: (item: InspectedItem) => void; onTrimUiMemory?: () => void;
+  /** Off while another page is open: the view stays mounted, its clock stops. */
+  visible?: boolean;
 }) {
   const [tab, setTab] = useState<Tab>("sell");
   const [confirming, setConfirming] = useState<"live" | "clear" | null>(null);
@@ -582,6 +583,7 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
       {state.offers.length > 0 && (
         <WhisperQueuePanel
           offers={state.offers}
+          visible={visible}
           onStage={(id, stage) => run("seller_set_offer_stage", { id, stage })}
           onDismiss={id => run("seller_dismiss_offer", { id })}
           onNextInvite={() => run("seller_copy_next_invite")}

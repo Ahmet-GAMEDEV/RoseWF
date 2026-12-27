@@ -752,11 +752,10 @@ impl Wfm {
         let auth = self.auth()?;
         let body = order_body(order);
         self.wait();
-        self.send_json("POST", "/v2/order", &auth, &body)
-            .map_err(|e| format!("Create order: {}", e))?
-            .into_json::<serde_json::Value>()
-            .map_err(|e| format!("Parse: {}", e))
-            .map(|j| j["data"].clone())
+        let response = self
+            .send_json("POST", "/v2/order", &auth, &body)
+            .map_err(|e| format!("Create order: {}", e))?;
+        read_json_streaming::<serde_json::Value>(response).map(|j| j["data"].clone())
     }
 
     /// Update an order's price, quantity, or visibility.
@@ -771,11 +770,10 @@ impl Wfm {
         let auth = self.auth()?;
         let body = serde_json::json!({ "platinum": platinum, "quantity": quantity, "visible": visible });
         self.wait();
-        self.send_json("PATCH", &format!("/v2/order/{}", order_id), &auth, &body)
-            .map_err(|e| format!("Update order: {}", e))?
-            .into_json::<serde_json::Value>()
-            .map_err(|e| format!("Parse: {}", e))
-            .map(|j| j["data"].clone())
+        let response = self
+            .send_json("PATCH", &format!("/v2/order/{}", order_id), &auth, &body)
+            .map_err(|e| format!("Update order: {}", e))?;
+        read_json_streaming::<serde_json::Value>(response).map(|j| j["data"].clone())
     }
 
     /// Delete an order.
@@ -795,11 +793,10 @@ impl Wfm {
         let auth = self.auth()?;
         let body = serde_json::json!({ "quantity": quantity });
         self.wait();
-        self.send_json("POST", &format!("/v2/order/{}/close", order_id), &auth, &body)
-            .map_err(|e| format!("Close order: {}", e))?
-            .into_json::<serde_json::Value>()
-            .map_err(|e| format!("Parse: {}", e))
-            .map(|json| json["data"].clone())
+        let response = self
+            .send_json("POST", &format!("/v2/order/{}/close", order_id), &auth, &body)
+            .map_err(|e| format!("Close order: {}", e))?;
+        read_json_streaming::<serde_json::Value>(response).map(|j| j["data"].clone())
     }
 
     // ── Riven auctions (v1) ───────────────────────────────────────────────────
@@ -808,16 +805,15 @@ impl Wfm {
     /// (/v1/riven/attributes was removed by WFM).
     pub fn riven_attributes(&self) -> Result<Vec<String>, String> {
         self.auction_wait();
-        let json: serde_json::Value = self.agent
+        let response = self.agent
             .get(&format!("{}/v1/auctions/search", self.base))
             .query("type", "riven")
             .set("language", "en")
             .set("platform", "pc")
             .set("User-Agent", USER_AGENT)
             .call()
-            .map_err(|e| format!("Search: {}", e))?
-            .into_json()
-            .map_err(|e| format!("Parse: {}", e))?;
+            .map_err(|e| format!("Search: {}", e))?;
+        let json: serde_json::Value = read_json_streaming(response)?;
         let mut seen = std::collections::HashSet::new();
         if let Some(auctions) = json["payload"]["auctions"].as_array() {
             for auction in auctions {
@@ -953,7 +949,7 @@ impl Wfm {
         let resp = self
             .send_json("POST", "/v1/auctions/create", &auth, payload)
             .map_err(auction_error("Create riven auction"))?;
-        resp.into_json().map_err(|e| format!("Parse auction response: {}", e))
+        read_json_named(resp, "Parse auction response")
     }
 
     /// Switch an auction between Auction and Direct Sale by close-and-recreate
@@ -976,11 +972,10 @@ impl Wfm {
 
         // Fetch the full detail so every field (attributes, polarity, ...) carries over.
         self.auction_wait();
-        let entry: serde_json::Value = self
+        let response = self
             .call("GET", &format!("/v1/auctions/entry/{}", auction_id), &auth)
-            .map_err(auction_error("Fetch auction"))?
-            .into_json()
-            .map_err(|e| format!("Parse auction entry: {}", e))?;
+            .map_err(auction_error("Fetch auction"))?;
+        let entry: serde_json::Value = read_json_named(response, "Parse auction entry")?;
 
         let auction = &entry["payload"]["auction"];
         let item = &auction["item"];
@@ -1013,10 +1008,10 @@ impl Wfm {
             });
             payload["buyout_price"] = serde_json::json!(buyout_price);
             self.auction_wait();
-            self.send_json("POST", "/v1/auctions/create", &auth, payload)
-                .map_err(auction_error("Create riven auction"))?
-                .into_json()
-                .map_err(|e| format!("Parse auction response: {}", e))
+            let response = self
+                .send_json("POST", "/v1/auctions/create", &auth, payload)
+                .map_err(auction_error("Create riven auction"))?;
+            read_json_named(response, "Parse auction response")
         };
 
         // Create the replacement with the chosen type.
@@ -1094,11 +1089,10 @@ impl Wfm {
         validate_path_segment(&username, "username")?;
 
         self.auction_wait();
-        let mut profile_resp: serde_json::Value = self
+        let response = self
             .call("GET", &format!("/v1/profile/{}/auctions", username), &v1_auth)
-            .map_err(|e| format!("Fetch auctions: {}", e))?
-            .into_json()
-            .map_err(|e| format!("Parse auctions: {}", e))?;
+            .map_err(|e| format!("Fetch auctions: {}", e))?;
+        let mut profile_resp: serde_json::Value = read_json_named(response, "Parse auctions")?;
 
         let mut auctions = match profile_resp["payload"]["auctions"].take() {
             serde_json::Value::Array(auctions) => auctions,
@@ -1121,7 +1115,7 @@ impl Wfm {
             }
             self.auction_wait();
             let mut entry: serde_json::Value = match self.call("GET", &format!("/v1/auctions/entry/{}", id), &v1_auth) {
-                Ok(r) => match r.into_json() {
+                Ok(r) => match read_json_streaming(r) {
                     Ok(j) => j,
                     Err(_) => continue,
                 },
@@ -1347,7 +1341,12 @@ fn read_body(response: ureq::Response) -> Result<Vec<u8>, String> {
 
 /// The body of a response as JSON, under the same size cap.
 fn read_json_streaming<T: DeserializeOwned>(response: ureq::Response) -> Result<T, String> {
-    read_json_bounded(response.into_reader(), MAX_RESPONSE_BYTES).map_err(|e| format!("Parse: {}", e))
+    read_json_named(response, "Parse")
+}
+
+/// `read_json_streaming`, with `what` in front of the error.
+fn read_json_named<T: DeserializeOwned>(response: ureq::Response, what: &str) -> Result<T, String> {
+    read_json_bounded(response.into_reader(), MAX_RESPONSE_BYTES).map_err(|e| format!("{what}: {e}"))
 }
 
 /// JSON of at most `limit` bytes, parsed while it is read.
@@ -1494,6 +1493,7 @@ macro_rules! scalars_read_as {
         }
     };
 }
+pub(crate) use scalars_read_as;
 
 /// Reads an object as `T`, and any other value as an empty `T`.
 struct ObjectOrDefault<T>(PhantomData<T>);
@@ -2648,6 +2648,29 @@ pub(crate) mod tests {
             let error = parse_item_orders_reader(bad.as_bytes(), None, None, 15).unwrap_err();
             assert!(error.starts_with("parse: "), "{bad}: {error}");
         }
+    }
+
+    #[test]
+    fn an_unreadable_answer_keeps_the_prefix_of_its_call() {
+        let (base, server) = answer_in_order(vec![(200, "<html>"); 7]);
+        let wfm = Wfm::for_test(base);
+        let order = NewOrder {
+            item_id: "i".into(), order_type: "sell".into(), platinum: 1, quantity: 1, visible: true, rank: None,
+            subtype: None, per_trade: None,
+        };
+        let auction = wfm.create_riven_auction("soma", "x", 8, 0, 0, "madurai", &[], 1, None, 0, "", true, true);
+        for (error, prefix) in [
+            (auction.unwrap_err(), "Parse auction response: "),
+            (wfm.create_order(&order).unwrap_err(), "Parse: "),
+            (wfm.update_order("o1", 1, 1, true).unwrap_err(), "Parse: "),
+            (wfm.close_order("o1", 1).unwrap_err(), "Parse: "),
+            (wfm.riven_attributes().unwrap_err(), "Parse: "),
+            (wfm.switch_riven_type("a1", true, 1, None, true).unwrap_err(), "Parse auction entry: "),
+            (wfm.my_riven_auctions(&[]).unwrap_err(), "Parse auctions: "),
+        ] {
+            assert!(error.starts_with(prefix), "{prefix}: {error}");
+        }
+        server.join().unwrap();
     }
 
     #[test]

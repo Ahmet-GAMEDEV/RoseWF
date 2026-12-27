@@ -881,3 +881,33 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`93` modül, `fissuresWorld` ayrı `13.44 kB` tembel chunk)
 
+---
+
+### [Final Faz H1 + H2 + H3] Uçtan Uca Uyum, Ultra-Düşük RAM GUI & Satır Satır Rust Optimizasyonu + Release Doğrulaması
+- **Durum:** Tamamlandı (Yayınlamaya Hazır)
+- **Commit:** `perf(hardening): finalize Rust/GUI ultra-low-RAM optimizations, coherence fixes & ErrorBoundary` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **H1 — Uçtan Uca Rust ↔ Frontend Bütünlüğü & Hata Düzeltmeleri (`src-tauri/src/seller/engine.rs`, `planner.rs`, `engine_tests.rs`, `planner_tests.rs`):**
+     - `Inner.seen` (`Seen`) içine `in_quiet_hours` eklendi: yerel saat sessiz saat sınırını geçtiğinde `version` anında artar, arayüz ve ses susturma artık bayat kalmaz.
+     - `Engine::watch_day()` eklendi: 10 sn'lik gözcü UTC gece yarısı gün geçişini yakaladığında `cycle_minutes` beklemeden anında `sync_status` + yeni döngü tetikler (önbellekteki emir defterleri korunarak istek patlaması önlenir).
+     - `planner::effective_auto_buy()` eklendi: Son Takas Koruması (`trade_reserve`) devredeyken otomatik alım emirleri (`auto_buy`) duraklatılır, yalnızca botun kendi açtığı WTB emirleri geri çekilir (elle açılanlara dokunulmaz), plana açıklayıcı not düşülür ve gece yarısı 24 saatlik bekleme olmadan geri açılır.
+     - `src/seller/types.ts` dosyasını doğrudan okuyup `SellerState`, `SellerConfig`, `SalesSummary` ve tüm alt ayarların alan adlarını Rust serileştirmesiyle birebir doğrulayan canlı sözleşme testi + boş `{}` config geriye uyumluluk testi eklendi.
+  2. **H2 — GUI Ultra-Düşük RAM, Sıfır Arka Plan Uyanması & Hata Kalkanı (`src/`):**
+     - `src/seller/sound.ts` (+ `sound.test.ts`): Son bildirim notasından 5 saniye sonra `AudioContext.close()` ile WebView2 ses thread'i ve tamponları otomatik serbest bırakılır, yeni seste temiz yeniden açılır (+3 sahte-saat birim testi).
+     - `src/intel/MarketIntelView.tsx`: Kalan tüm 7 ağır şablon (`BaroSyndicate`, `EndoVosfor`, `FarmPlanner`, `RelicAdvisor`, `ResurgenceLich`, `SetArbitrage`, `StockpileAdvisor`) `FissuresWorldTemplate` ile birlikte `React.lazy` + `<Suspense>` chunk'larına ayrıldı → `MarketIntelView` ilk yükleme chunk'ı **113,93 kB → 33,17 kB (-%71)** küçüldü!
+     - `App.tsx`, `MarketIntelView.tsx`, `baroSyndicate.tsx`, `fissuresWorld.tsx`, `SellerView.tsx`, `AnalyticsView.tsx`, `WfmTrading.tsx`: Kalan son ham `setInterval` çağrıları `useActiveInterval`'a taşındı ve sekme görünürlüğü (`visible`) ile birleştirildi; gizli veya pasif sekmelerde 0 gereksiz uyanma.
+     - `src/shared/ErrorBoundary.tsx` (yeni): Orokin temalı sıfır bağımlılıklı hata kalkanı 5 ana sayfa ve `ItemMarketPopup` etrafına sarıldı (`Tekrar Dene` / `Kapat` / sekme değişiminde otomatik sıfırlama).
+     - `ToastStack.tsx` + `App.tsx`: `soundAlerts` bildirim anında değerlendirilen callback'e geçirildi; tepsideyken saat tam sessiz saat sınırını geçse bile ses anında susturulur.
+  3. **H3 — Satır Satır Rust Streaming Optimizasyonu & Final Release Doğrulaması (`src-tauri/src/world.rs`, `src-tauri/src/wfm.rs`):**
+     - `world.rs::parse_fissures`: Ara `Vec<serde_json::Value>` DOM ağacı tamamen kaldırılıp tek geçişli streaming ayrıştırıcıya geçirildi (bozuk tek kayıt diğerlerini düşürmeden atlanır).
+     - `wfm.rs`: Kalan tüm 8 sınırsız `into_json` çağrısı 32 MB sınırlı `read_json_streaming` (`BufReader`) yoluna geçirildi; üretim Rust kodunda 0 panikleyen `.unwrap()` olduğu doğrulandı.
+- **Supervisor Denetimi:** Tüm Rust + Frontend diff'leri, sıfır yeni crate/paket kuralı, Warframe ToS uyumu, 0 açık worktree ve tam çapraz derleme bağımsız doğrulandı.
+- **Değişen dosyalar:** `src-tauri/src/seller/engine.rs`, `src-tauri/src/seller/engine_tests.rs`, `src-tauri/src/seller/planner.rs`, `src-tauri/src/seller/planner_tests.rs`, `src-tauri/src/wfm.rs`, `src-tauri/src/world.rs`, `src/App.tsx`, `src/shared/ErrorBoundary.tsx` (yeni), `src/intel/MarketIntelView.tsx`, `src/intel/baroSyndicate.tsx`, `src/intel/fissuresWorld.tsx`, `src/market/WfmTrading.tsx`, `src/seller/AnalyticsView.tsx`, `src/seller/SellerView.tsx`, `src/seller/ToastStack.tsx`, `src/seller/sound.ts`, `src/seller/sound.test.ts`
+- **Final Doğrulama Çıktıları:**
+  - `cargo test` → **390 passed, 0 failed** (2 ağ testi `ignored`)
+  - `npm test` → **212 passed, 0 failed** (**Toplam: 602 otomatik test, 0 hata!**)
+  - `cargo clippy --all-targets -- -D warnings` (Linux) → **0 uyarı**
+  - `cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings` (Windows) → **0 uyarı**
+  - `npm run build` → başarılı (`94` modül; `MarketIntelView` **33,17 kB**, açılış `index` **80,47 kB**)
+  - `cargo build --release` (`lto=true`, `strip=true`, `opt-level="s"`) → **`frameforge-trader`: 9,3 MB**, **`plan`: 1,2 MB**
+  - **Kümülatif Claude Pro Worker Özeti:** `45` kayıtlı koşu (`\$61,87` API-eşdeğer değer · `1.640.064` çıkış tokeni · `50.987.193` cache read — ek ücret olmadan flat \$20 Pro planı dahilinde)

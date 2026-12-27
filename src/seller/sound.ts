@@ -5,7 +5,21 @@ type Note = [frequency: number, start: number, length: number];
 
 const PEAK = 0.16;
 
+/** How long after its last note a context may stay open, holding an audio thread and its buffers. */
+export const IDLE_CLOSE_MS = 5_000;
+
 let context: AudioContext | null = null;
+let closing: ReturnType<typeof setTimeout> | undefined;
+
+/** Restarts the wait with every sound; the next one after it simply opens a new context. */
+function closeWhenIdle(audio: AudioContext, notes: Note[]) {
+  clearTimeout(closing);
+  const seconds = Math.max(...notes.map(([, start, length]) => start + length));
+  closing = setTimeout(() => {
+    if (context === audio) context = null;
+    try { audio.close?.()?.catch?.(() => {}); } catch { /* already closed */ }
+  }, seconds * 1000 + IDLE_CLOSE_MS);
+}
 
 function schedule(audio: AudioContext, notes: Note[], wave: OscillatorType) {
   for (const [frequency, start, length] of notes) {
@@ -31,8 +45,15 @@ function play(notes: Note[], wave: OscillatorType) {
     if (!globalThis.AudioContext) return;
     context ??= new globalThis.AudioContext();
     const audio = context;
+    // Before the resume below, which may never be answered.
+    closeWhenIdle(audio, notes);
     if (audio.state !== "suspended") return schedule(audio, notes, wave);
-    audio.resume().then(() => schedule(audio, notes, wave)).catch(() => {});
+    audio.resume().then(() => {
+      // Closed while it waited: too late to be worth a sound.
+      if (context !== audio) return;
+      closeWhenIdle(audio, notes);
+      schedule(audio, notes, wave);
+    }).catch(() => {});
   } catch {
     // No output device, or the webview refused.
   }

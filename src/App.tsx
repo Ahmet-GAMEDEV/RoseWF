@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TAURI_EVENTS } from "./constants/tauri";
 import ItemMarketPopup from "./market/LazyItemMarketPopup";
+import ErrorBoundary from "./shared/ErrorBoundary";
 import { keepSame } from "./shared/keepSame";
 import { createPollSchedule } from "./shared/pollSchedule";
 import { useIdleEvictor } from "./shared/useIdleEvictor";
@@ -10,6 +11,7 @@ import { useWindowActive } from "./shared/useWindowActive";
 import { useWindowHidden } from "./shared/useWindowHidden";
 import type { InspectedItem } from "./seller/lines";
 import { opportunityCount } from "./seller/insights";
+import { isQuietHour } from "./seller/presets";
 import SellerView from "./seller/SellerView";
 import ToastStack from "./seller/ToastStack";
 import type { Mode, SellerState } from "./seller/types";
@@ -149,6 +151,14 @@ export default function App() {
     if (next === "trading") setUnread(false);
   };
 
+  // Called at the moment of an alert. The snapshot may be from before the hour changed:
+  // nothing is rendered just because quiet hours began.
+  const soundAlerts = () => {
+    const quiet = state?.config.quietHours;
+    const muted = !!quiet?.muteSounds && (!!state?.inQuietHours || isQuietHour(new Date().getHours(), quiet));
+    return (state?.config.soundAlerts ?? true) && !muted;
+  };
+
   const plan = state?.plan ?? null;
   const chances = useMemo(() => opportunityCount(plan), [plan]);
   const status = state ? STATUS[state.mode] : null;
@@ -197,53 +207,69 @@ export default function App() {
       </header>
       <main className="min-h-0 flex-1">
         <div className={page === "seller" ? "h-full" : "hidden"}>
-          {state && <SellerView state={state} onChanged={refresh} onInspect={setInspected} onTrimUiMemory={trimUiMemory} />}
+          <ErrorBoundary name="Otomatik satıcı" resetKey={page}>
+            {state && (
+              <SellerView state={state} onChanged={refresh} onInspect={setInspected} onTrimUiMemory={trimUiMemory}
+                visible={page === "seller" && !windowHidden} />
+            )}
+          </ErrorBoundary>
         </div>
-        {/* A boundary each: one page still loading never hides another. */}
+        {/* Boundaries of its own for each: one page loading or crashing never hides another. */}
         {page === "opportunities" && state && (
-          <Suspense fallback={LOADING}>
-            <OpportunitiesView plan={state.plan} managed={state.managed} mode={state.mode} busy={state.busy} error={state.error}
-              onChanged={refresh} onInspect={setInspected} wfmItems={items} onItemSearch={setSearchingItems} />
-          </Suspense>
+          <ErrorBoundary name="Fırsatlar" resetKey={page}>
+            <Suspense fallback={LOADING}>
+              <OpportunitiesView plan={state.plan} managed={state.managed} mode={state.mode} busy={state.busy} error={state.error}
+                onChanged={refresh} onInspect={setInspected} wfmItems={items} onItemSearch={setSearchingItems} />
+            </Suspense>
+          </ErrorBoundary>
         )}
         {page === "analytics" && state && (
-          <Suspense fallback={LOADING}>
-            <AnalyticsView plan={state.plan} salesSummary={state.salesSummary} sessionStart={SESSION_START} />
-          </Suspense>
+          <ErrorBoundary name="Analitik" resetKey={page}>
+            <Suspense fallback={LOADING}>
+              <AnalyticsView plan={state.plan} salesSummary={state.salesSummary} sessionStart={SESSION_START} />
+            </Suspense>
+          </ErrorBoundary>
         )}
         {intelOpened && (
           <div className={page === "intel" ? "h-full" : "hidden"}>
-            <Suspense fallback={LOADING}>
-              <MarketIntelView onInspect={setInspected} />
-            </Suspense>
+            <ErrorBoundary name="Piyasa Rehberi" resetKey={page}>
+              <Suspense fallback={LOADING}>
+                <MarketIntelView onInspect={setInspected} visible={page === "intel" && !windowHidden} />
+              </Suspense>
+            </ErrorBoundary>
           </div>
         )}
         {/* Mounted at launch and for good: it restores the session and collects
             whispers. Being lazy only lets the seller page paint before it. */}
         <div className={page === "trading" ? "h-full overflow-y-auto" : "hidden"}>
-          <Suspense fallback={LOADING}>
-            <WfmTrading wfmItems={items} imageMap={imageMap} onNewWhisper={onNewWhisper} onLoginChange={onLoginChange}
-              refreshKey={refreshKey} autoStatus={state?.mode === "live" && state.config.autoStatus} windowHidden={windowHidden} />
-          </Suspense>
+          <ErrorBoundary name="İlanlar ve mesajlar" resetKey={page}>
+            <Suspense fallback={LOADING}>
+              <WfmTrading wfmItems={items} imageMap={imageMap} onNewWhisper={onNewWhisper} onLoginChange={onLoginChange}
+                refreshKey={refreshKey} autoStatus={state?.mode === "live" && state.config.autoStatus} windowHidden={windowHidden}
+                visible={page === "trading" && !windowHidden} />
+            </Suspense>
+          </ErrorBoundary>
         </div>
       </main>
       <ToastStack
-        soundAlerts={(state?.config.soundAlerts ?? true) && !(state?.inQuietHours && state.config.quietHours?.muteSounds)}
+        soundAlerts={soundAlerts}
         onInspect={setInspected}
       />
       {inspected && (
-        <ItemMarketPopup
-          key={`${inspected.slug}:${inspected.rank ?? ""}:${inspected.subtype ?? ""}`}
-          urlName={inspected.slug}
-          displayName={inspected.name}
-          imageName={imageMap.get(inspected.name.toLowerCase())}
-          isLoggedIn={!!username}
-          myUsername={username ?? undefined}
-          prefillModRank={inspected.rank ?? undefined}
-          prefillSubtype={inspected.subtype ?? undefined}
-          onClose={closeInspected}
-          onOrderPosted={reloadListings}
-        />
+        <ErrorBoundary key={`${inspected.slug}:${inspected.rank ?? ""}:${inspected.subtype ?? ""}`}
+          name="Eşya piyasası" onClose={closeInspected}>
+          <ItemMarketPopup
+            urlName={inspected.slug}
+            displayName={inspected.name}
+            imageName={imageMap.get(inspected.name.toLowerCase())}
+            isLoggedIn={!!username}
+            myUsername={username ?? undefined}
+            prefillModRank={inspected.rank ?? undefined}
+            prefillSubtype={inspected.subtype ?? undefined}
+            onClose={closeInspected}
+            onOrderPosted={reloadListings}
+          />
+        </ErrorBoundary>
       )}
     </div>
   );
