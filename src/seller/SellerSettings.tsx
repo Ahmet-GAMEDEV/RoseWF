@@ -275,6 +275,72 @@ function SellerSettings({ config, onSave, onTrimUiMemory }: {
           </label>
           <MemoryPanel onTrimUiMemory={onTrimUiMemory} />
         </Group>
+        <Group title="Sessiz Saatler & Lowball Kalkanı">
+          {(() => {
+            const q = config.quietHours ?? { enabled: false, startHour: 2, endHour: 9, muteSounds: true, goInvisible: true };
+            const setQuiet = (part: Partial<typeof q>) => onSave({ ...config, quietHours: { ...q, ...part } });
+            const blocked = config.blockedBuyers ?? [];
+            const strikes = config.autoBlockLowballStrikes ?? 0;
+            return (
+              <>
+                <label className="flex cursor-pointer items-center gap-4">
+                  <span className="flex-1"><span className="font-semibold">Sessiz saatleri etkinleştir</span><br />
+                    <span className="text-muted">Belirtilen saatlerde sesleri susturur ve/veya WFM'de görünmez olur (yerel saat).</span></span>
+                  <input type="checkbox" checked={q.enabled} onChange={e => setQuiet({ enabled: e.target.checked })} className="size-4 shrink-0 accent-orokin" />
+                </label>
+                <div className="flex items-center gap-2">
+                  <label className="flex flex-1 items-center justify-between gap-2">
+                    <span className="font-semibold">Başlangıç</span>
+                    <input type="number" min={0} max={23} value={q.startHour}
+                      onChange={e => setQuiet({ startHour: Math.max(0, Math.min(23, Math.round(Number(e.target.value) || 0))) })}
+                      className={`${INPUT} w-16 text-right tabular-nums`} />
+                  </label>
+                  <span className="text-muted">–</span>
+                  <label className="flex flex-1 items-center justify-between gap-2">
+                    <span className="font-semibold">Bitiş</span>
+                    <input type="number" min={0} max={23} value={q.endHour}
+                      onChange={e => setQuiet({ endHour: Math.max(0, Math.min(23, Math.round(Number(e.target.value) || 0))) })}
+                      className={`${INPUT} w-16 text-right tabular-nums`} />
+                  </label>
+                </div>
+                <label className="flex cursor-pointer items-center gap-4">
+                  <span className="flex-1"><span className="font-semibold">Sessiz saatlerde sesleri sustur</span></span>
+                  <input type="checkbox" checked={q.muteSounds} onChange={e => setQuiet({ muteSounds: e.target.checked })} className="size-4 shrink-0 accent-orokin" />
+                </label>
+                <label className="flex cursor-pointer items-center gap-4">
+                  <span className="flex-1"><span className="font-semibold">Sessiz saatlerde WFM görünmez ol</span></span>
+                  <input type="checkbox" checked={q.goInvisible} onChange={e => setQuiet({ goInvisible: e.target.checked })} className="size-4 shrink-0 accent-orokin" />
+                </label>
+                <label className="flex items-center gap-4 border-t border-border/50 pt-2">
+                  <span className="flex-1"><span className="font-semibold">Otomatik lowball engelleme eşiği</span><br />
+                    <span className="text-muted">0 = yalnızca uyarı rozeti; örn. 3 = 3 düşük teklifte otomatik kara liste.</span></span>
+                  <input type="number" min={0} max={10} value={strikes}
+                    onChange={e => onSave({ ...config, autoBlockLowballStrikes: Math.max(0, Math.min(10, Math.round(Number(e.target.value) || 0))) })}
+                    className={`${INPUT} w-16 shrink-0 text-right tabular-nums`} />
+                </label>
+                <div className="flex flex-col gap-1">
+                  <span className="font-semibold">Engelli alıcılar ({blocked.length})</span>
+                  {blocked.length === 0 ? (
+                    <span className="text-muted">Kara listede kimse yok. Teklif kartından tek tıkla ekleyebilirsin.</span>
+                  ) : (
+                    <ul className="flex max-h-28 flex-wrap gap-1 overflow-y-auto">
+                      {blocked.map(name => (
+                        <li key={name} className="flex items-center gap-1 rounded-full border border-border bg-background/70 px-2 py-0.5 text-11">
+                          <span>{name}</span>
+                          <button type="button" className="cursor-pointer text-muted hover:text-danger"
+                            title={`${name} engelini kaldır`}
+                            onClick={() => onSave({ ...config, blockedBuyers: blocked.filter(b => b !== name) })}>
+                            ×
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </>
+            );
+          })()}
+        </Group>
       </div>
       <p className="text-muted">Kilitli eşya: {config.locked.length || "yok"}{config.locked.length > 0 && ". Kilidi Tutulan sekmesinden açabilirsin."}</p>
     </div>

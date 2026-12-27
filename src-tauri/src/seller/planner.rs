@@ -74,6 +74,37 @@ pub enum OfferAutoCopy {
     Reply,
 }
 
+/// Daily quiet window (local clock, 0..=23) when sounds mute and/or WFM goes invisible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct QuietHours {
+    pub enabled: bool,
+    pub start_hour: u8,
+    pub end_hour: u8,
+    pub mute_sounds: bool,
+    pub go_invisible: bool,
+}
+
+impl Default for QuietHours {
+    fn default() -> Self {
+        Self { enabled: false, start_hour: 2, end_hour: 9, mute_sounds: true, go_invisible: true }
+    }
+}
+
+/// Whether `hour` (0..=23) falls inside `q`. End hour is exclusive; ranges may cross midnight.
+pub fn is_quiet_hour(hour: u8, q: &QuietHours) -> bool {
+    if !q.enabled || q.start_hour == q.end_hour || hour > 23 {
+        return false;
+    }
+    if q.start_hour < q.end_hour {
+        hour >= q.start_hour && hour < q.end_hour
+    } else {
+        hour >= q.start_hour || hour < q.end_hour
+    }
+}
+
+const MAX_BLOCKED_BUYERS: usize = 200;
+
 fn yes() -> bool {
     true
 }
@@ -125,6 +156,15 @@ pub struct Config {
     /// Opening buy orders to resell at a profit.
     #[serde(default)]
     pub auto_buy: BuyConfig,
+    /// Scheduled quiet hours (mute alerts / go invisible on WFM).
+    #[serde(default)]
+    pub quiet_hours: QuietHours,
+    /// Players whose incoming whispers are silently suppressed.
+    #[serde(default)]
+    pub blocked_buyers: Vec<String>,
+    /// Automatically block a player after this many lowball whispers (0 = badge only).
+    #[serde(default)]
+    pub auto_block_lowball_strikes: u8,
 }
 
 const THANK_YOU_MAX_CHARS: usize = 200;
@@ -163,6 +203,9 @@ impl Default for Config {
             auto_copy_offer: OfferAutoCopy::Off,
             auto_close_buy_orders: true,
             auto_buy: BuyConfig::default(),
+            quiet_hours: QuietHours::default(),
+            blocked_buyers: Vec::new(),
+            auto_block_lowball_strikes: 0,
         }
     }
 }
@@ -190,6 +233,17 @@ impl Config {
         });
         self.locked.shrink_to_fit();
         self.auto_buy = self.auto_buy.sanitized();
+        self.quiet_hours.start_hour = self.quiet_hours.start_hour.min(23);
+        self.quiet_hours.end_hour = self.quiet_hours.end_hour.min(23);
+        self.auto_block_lowball_strikes = self.auto_block_lowball_strikes.min(10);
+        let mut seen_buyers = HashSet::new();
+        self.blocked_buyers.retain_mut(|name| {
+            *name = single_line(name);
+            let key = name.to_lowercase();
+            !key.is_empty() && seen_buyers.insert(key)
+        });
+        self.blocked_buyers.truncate(MAX_BLOCKED_BUYERS);
+        self.blocked_buyers.shrink_to_fit();
         self
     }
 }

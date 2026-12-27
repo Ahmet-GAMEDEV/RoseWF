@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::{DateTime, Days, NaiveDate, Utc};
+use chrono::{DateTime, Days, Local, NaiveDate, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::buyer::{self, BuyConfig, BuyLine};
@@ -201,6 +201,8 @@ struct Store {
     managed_buys: HashMap<String, Managed>,
     /// Buy orders the user deleted, by listing key.
     buy_cooldown: HashMap<String, DateTime<Utc>>,
+    /// Lowball count per lowercase player name (capped at 500 entries).
+    lowball_strikes: HashMap<String, u32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -257,6 +259,9 @@ pub struct Offer {
     /// One-click counter-offer whisper for lowball offers.
     #[serde(default)]
     pub counter_reply: Option<String>,
+    /// How many lowball whispers this buyer has sent so far.
+    #[serde(default)]
+    pub lowball_strikes: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -271,6 +276,8 @@ pub struct Snapshot {
     pub game_running: bool,
     /// On a mission, so no trade is possible; false while the game is closed.
     pub in_mission: bool,
+    /// True while scheduled quiet hours are currently active.
+    pub in_quiet_hours: bool,
     pub last_cycle: Option<DateTime<Utc>>,
     #[serde(serialize_with = "shared_plan")]
     pub plan: Option<Arc<Plan>>,
@@ -395,6 +402,7 @@ impl Inner {
             username,
             game_running: self.game_running,
             in_mission: self.game_running && self.in_mission,
+            in_quiet_hours: planner::is_quiet_hour(Local::now().hour() as u8, &self.store.config.quiet_hours),
             last_cycle: self.last_cycle,
             plan: self.plan.clone(),
             plan_version: self.plan_version,
@@ -769,6 +777,51 @@ impl Engine {
         offer.stage = OfferStage::Invited;
         self.log("info", format!("Sıradaki davet panoya kopyalandı: {invite}"));
         Ok(Some(offer))
+    }
+
+    /// Add `player` to the silent lowball blocklist and remove their open offers.
+    pub fn block_buyer(&self, player: &str) {
+        let clean = planner::single_line(player);
+        if clean.is_empty() {
+            return;
+        }
+        let key = clean.to_lowercase();
+        let mut inner = self.lock();
+        let exists = inner.store.config.blocked_buyers.iter().any(|b| b.eq_ignore_ascii_case(&key));
+        if !exists {
+            inner.store.config.blocked_buyers.push(clean.clone());
+            inner.store.config = inner.store.config.clone().sanitized();
+        }
+        let before = inner.offers.len();
+        inner.offers.retain(|o| !o.from.trim().eq_ignore_ascii_case(&key));
+        let changed = !exists || inner.offers.len() != before;
+        if changed {
+            inner.bump();
+        }
+        let prepared = if !exists { self.prepare_save(&mut inner) } else { None };
+        drop(inner);
+        self.flush_save(prepared);
+        if !exists {
+            self.log("info", format!("Alıcı kara listeye alındı: {clean}"));
+        }
+    }
+
+    /// Remove `player` from the lowball blocklist (case-insensitive).
+    pub fn unblock_buyer(&self, player: &str) {
+        let key = planner::single_line(player).to_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        let mut inner = self.lock();
+        let before = inner.store.config.blocked_buyers.len();
+        inner.store.config.blocked_buyers.retain(|b| !b.eq_ignore_ascii_case(&key));
+        let removed = inner.store.config.blocked_buyers.len() != before;
+        if removed {
+            inner.bump();
+        }
+        let prepared = if removed { self.prepare_save(&mut inner) } else { None };
+        drop(inner);
+        self.flush_save(prepared);
     }
 
     /// Whether the game data and the item catalog are in memory right now.
@@ -1378,8 +1431,10 @@ impl Engine {
     ) -> Result<(), String> {
         self.wfm.set_status(want)?;
         if worker.status.as_ref().map(|s| s.0.as_str()) != Some(want) {
+            let quiet = planner::is_quiet_hour(Local::now().hour() as u8, &config.quiet_hours) && config.quiet_hours.go_invisible;
             self.log("info", match want {
                 _ if out_of_trades(today, config) => format!("Bugünkü {today} takas hakkın doldu, görünmez oldun."),
+                _ if quiet => "Sessiz saatler aktif, görünmez oldun.".to_string(),
                 _ if !game_running => "Warframe kapalı, görünmez oldun.".to_string(),
                 "ingame" => "Durum: oyunda. Alıcılar sana yazabilir.".to_string(),
                 "online" => "Görevdesin, durum: çevrimiçi.".to_string(),
@@ -1697,12 +1752,60 @@ impl Engine {
         // Only people who want to buy from us; our own messages are not offers.
         let (true, "sell", Some(item)) = (w.incoming, w.direction, w.item) else { return };
         let price = w.price.unwrap_or(0) as u32;
-        let mut offer = {
-            let inner = self.lock();
-            let (asking, line) = our_price(&item, &inner.store.managed, inner.plan.as_deref());
-            let offer = judge_offer(&w.from, &item, price, asking, line.map(|l| l.value), Utc::now());
-            Offer { trend_pct: line.map(|l| l.trend_pct), trend: line.map(|l| l.trend), ..offer }
+        let buyer_key = planner::single_line(&w.from).to_lowercase();
+        let (mut offer, blocked, auto_blocked_name, prepared) = {
+            let mut inner = self.lock();
+            if !buyer_key.is_empty()
+                && inner.store.config.blocked_buyers.iter().any(|b| b.eq_ignore_ascii_case(&buyer_key))
+            {
+                (None, true, None, None)
+            } else {
+                let (asking, line) = our_price(&item, &inner.store.managed, inner.plan.as_deref());
+                let offer = judge_offer(&w.from, &item, price, asking, line.map(|l| l.value), Utc::now());
+                let mut offer = Offer { trend_pct: line.map(|l| l.trend_pct), trend: line.map(|l| l.trend), ..offer };
+                let mut auto_blocked = None;
+                let mut prepared = None;
+                if !offer.accept && offer.listed_price.is_some() && !buyer_key.is_empty() && buyer_key != "unknown" {
+                    if inner.store.lowball_strikes.len() >= 500 && !inner.store.lowball_strikes.contains_key(&buyer_key) {
+                        if let Some(min_key) = inner
+                            .store
+                            .lowball_strikes
+                            .iter()
+                            .min_by_key(|(_, count)| **count)
+                            .map(|(k, _)| k.clone())
+                        {
+                            inner.store.lowball_strikes.remove(&min_key);
+                        }
+                    }
+                    let strikes = inner.store.lowball_strikes.entry(buyer_key.clone()).or_insert(0);
+                    *strikes = strikes.saturating_add(1);
+                    offer.lowball_strikes = *strikes;
+                    let limit = u32::from(inner.store.config.auto_block_lowball_strikes);
+                    if limit > 0 && offer.lowball_strikes >= limit {
+                        let clean = planner::single_line(&w.from);
+                        if !clean.is_empty() {
+                            inner.store.config.blocked_buyers.push(clean.clone());
+                            inner.store.config = inner.store.config.clone().sanitized();
+                            auto_blocked = Some(clean);
+                        }
+                    }
+                    prepared = self.prepare_save(&mut inner);
+                }
+                (Some(offer), false, auto_blocked, prepared)
+            }
         };
+        self.flush_save(prepared);
+        if blocked {
+            self.log("info", format!("Engelli alıcı susturuldu: {} ({}, {}p)", w.from, item, price));
+            return;
+        }
+        let Some(mut offer) = offer.take() else { return };
+        if let Some(name) = auto_blocked_name {
+            self.log(
+                "warn",
+                format!("{name} {} kez düşük teklif gönderdiği için otomatik kara listeye alındı.", offer.lowball_strikes),
+            );
+        }
         self.log("offer", format!("{} → {} için {}p teklif etti. {}", offer.from, offer.item, offer.price, offer.verdict));
         offer.auto_copied = self.copy_for_offer(&offer);
         match offer.auto_copied.as_deref() {
@@ -1817,7 +1920,8 @@ fn out_of_trades(today: u32, config: &Config) -> bool {
 
 /// The warframe.market status that fits the moment.
 fn wanted_status(game_running: bool, today: u32, in_mission: bool, config: &Config) -> &'static str {
-    if !game_running || out_of_trades(today, config) {
+    let quiet = planner::is_quiet_hour(Local::now().hour() as u8, &config.quiet_hours) && config.quiet_hours.go_invisible;
+    if !game_running || out_of_trades(today, config) || quiet {
         return "invisible";
     }
     match config.mission_status_mode {
@@ -1996,7 +2100,7 @@ fn judge_offer(from: &str, item: &str, price: u32, asking: Option<u32>, value: O
         id: 0, at: now, from: from.into(), item: item.into(), price,
         listed_price: asking, market_value: value, diff_pct, accept, verdict, reply,
         trend_pct: None, trend: None, auto_copied: None,
-        stage: OfferStage::New, counter_reply,
+        stage: OfferStage::New, counter_reply, lowball_strikes: 0,
     }
 }
 

@@ -128,6 +128,16 @@ fn seller_copy_next_invite(state: State<AppState>) -> Result<Option<Offer>, Stri
     state.engine.copy_next_invite()
 }
 
+#[tauri::command]
+fn seller_block_buyer(state: State<AppState>, player: String) {
+    state.engine.block_buyer(&player);
+}
+
+#[tauri::command]
+fn seller_unblock_buyer(state: State<AppState>, player: String) {
+    state.engine.unblock_buyer(&player);
+}
+
 // ─── Memory commands ──────────────────────────────────────────────────────────
 
 /// Memory of this process alone; WebView2 draws the window in its own processes.
@@ -209,6 +219,7 @@ fn sample_offer() -> Offer {
         auto_copied: None,
         stage: seller::engine::OfferStage::New,
         counter_reply: None,
+        lowball_strikes: 0,
     }
 }
 
@@ -495,6 +506,8 @@ pub fn run() {
             seller_dismiss_offer,
             seller_set_offer_stage,
             seller_copy_next_invite,
+            seller_block_buyer,
+            seller_unblock_buyer,
             seller_all_sales,
             seller_test_notification,
             app_memory_info,

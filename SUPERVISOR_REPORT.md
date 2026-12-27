@@ -696,6 +696,30 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo test` → **323 passed, 0 failed** (+2 yeni Rust testi; **toplam 454 otomatik test**)
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
 
+---
+
+### [Product Director P13 · Öncelik #1] Lowball Kalkanı (Kara Liste), Tek-Tık Ticaret Profilleri & Sessiz Saatler
+- **Durum:** Tamamlandı *(Frontend `presets.ts`: Claude Opus; Rust backend & UI entegrasyonu: Supervisor)*
+- **Commit:** `feat(seller): add Lowball Shield blocklist, one-click trade presets and Quiet Hours` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Ayarlar & Sessiz Saat Mantığı (`src-tauri/src/seller/planner.rs`):**
+     - `QuietHours` (`enabled`, `start_hour`, `end_hour`, `mute_sounds`, `go_invisible`), gece yarısını aşan aralıkları destekleyen `is_quiet_hour`, `blocked_buyers` (max 200, tek satır & büyük/küçük harf tekilleştirilmiş) ve `auto_block_lowball_strikes` (`0..=10`).
+  2. **Engine Kalkanı & Komutlar (`src-tauri/src/seller/engine.rs`, `lib.rs`, `engine_tests.rs`):**
+     - `on_whisper()`: Engelli alıcıdan gelen fısıltıları kuyruğa/bildirime/panoya göndermeden sessizce loglayıp susturur; düşük tekliflerde `lowball_strikes` sayar (max 500 giriş) ve eşik aşılınca otomatik kara listeye alır.
+     - `wanted_status()` & `Snapshot.in_quiet_hours`: Sessiz saatlerde `go_invisible` açıksa WFM'yi otomatik `invisible` yapar.
+     - `seller_block_buyer` (kara listeye ekler + açık tekliflerini temizler) ve `seller_unblock_buyer`.
+  3. **Frontend (`src/seller/presets.ts`, `presets.test.ts`, `SellerView.tsx`, `SellerSettings.tsx`, `App.tsx`, `types.ts`):**
+     - 4 tek-tık profil (`⚡ Hızlı Nakit`, `⚖️ Dengeli`, `💎 Sabırlı Kâr`, `🏛️ Baro Hafta Sonu` — kullanıcının kilitli/kara liste/teşekkür ayarlarına dokunmaz).
+     - `App.tsx`: Sessiz saatte `muteSounds` açıksa `ToastStack` seslerini otomatik susturur.
+     - `SellerView.tsx`: Üstte tek-tık profil seçici + `🌙 Sessiz saat` rozeti + `WhisperQueuePanel` içinde `⚠️ ×N düşük teklif` rozeti ve tek tık `Engelle` butonu.
+     - `SellerSettings.tsx`: **"Sessiz Saatler & Lowball Kalkanı"** grubu.
+- **Doğrulama çıktıları:**
+  - `cargo test` → **325 passed, 0 failed** (+2 yeni Rust testi)
+  - `npm test` → **140 passed, 0 failed** (+9 yeni `presets` testi; **toplam 465 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`80` modül, `462.93 kB` JS / `137.08 kB` gzip)
+
+
 
 
 

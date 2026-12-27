@@ -10,6 +10,7 @@ import { BTN, CopyButton, NUM, PLAIN_VIEW, SortHeader, TH, Toolbar, useRows, typ
 import {
   formatOfferAge, groupOffersByBuyer, nextActionableOffer, OFFER_STAGE_LABEL, offerStage, queueStats,
 } from "./whisperQueue";
+import { applyPreset, detectActivePreset, TRADE_PRESETS } from "./presets";
 
 const MODES: { id: Mode; label: string; hint: string; active: string }[] = [
   { id: "stopped", label: "Durdur", hint: "Hiçbir şey yapmaz. Açık ilanlar yerinde kalır.", active: "bg-white/12 text-foreground" },
@@ -180,11 +181,12 @@ const URGENCY_TONE = {
 };
 
 /** Smart whisper queue: groups multi-item buyers, tracks wait urgency and stages. */
-function WhisperQueuePanel({ offers, onStage, onDismiss, onNextInvite }: {
+function WhisperQueuePanel({ offers, onStage, onDismiss, onNextInvite, onBlock }: {
   offers: Offer[];
   onStage: (id: number, stage: OfferStage) => void;
   onDismiss: (id: number) => void;
   onNextInvite: () => void;
+  onBlock: (player: string) => void;
 }) {
   const windowActive = useWindowActive();
   const hasPending = offers.some(o => offerStage(o) !== "done");
@@ -223,23 +225,36 @@ function WhisperQueuePanel({ offers, onStage, onDismiss, onNextInvite }: {
       <ul className="flex max-h-56 flex-col gap-2 overflow-y-auto">
         {groups.map(group => {
           const pendingIds = group.offers.filter(o => offerStage(o) !== "done").map(o => o.id);
+          const maxStrikes = Math.max(0, ...group.offers.map(o => o.lowballStrikes ?? 0));
           return (
             <li key={group.player}
               className={`rounded-6 border p-2 text-12 ${group.allDone ? "border-border/40 opacity-65" : group.urgency === "stale" ? "border-danger/50 bg-danger/5" : "border-border/70 bg-background/40"}`}>
               <div className="mb-1 flex flex-wrap items-center gap-2">
                 <span className="font-bold text-orokin-bright">{group.player}</span>
                 <span className="orokin-badge text-price-platinum">{group.bundleSummary}</span>
+                {maxStrikes >= 2 && (
+                  <span className="orokin-badge text-danger" title="Bu alıcı birden fazla kez düşük teklif gönderdi">
+                    ⚠️ ×{maxStrikes} düşük teklif
+                  </span>
+                )}
                 {!group.allDone && (
                   <span className={`text-11 tabular-nums ${URGENCY_TONE[group.urgency]}`}>
                     bekliyor: {formatOfferAge(group.maxAgeSec)}
                   </span>
                 )}
-                {group.offers.length > 1 && !group.allDone && (
-                  <button type="button" className={`${BTN} ml-auto`}
-                    onClick={() => copyAndStage(group.bundleInvite, pendingIds, "invited")}>
-                    Toplu /invite ({group.pendingCount})
+                <div className="ml-auto flex items-center gap-1.5">
+                  {group.offers.length > 1 && !group.allDone && (
+                    <button type="button" className={BTN}
+                      onClick={() => copyAndStage(group.bundleInvite, pendingIds, "invited")}>
+                      Toplu /invite ({group.pendingCount})
+                    </button>
+                  )}
+                  <button type="button" className={`${BTN} hover:border-danger/60 hover:text-danger`}
+                    title={`${group.player} kara listeye al (gelecek fısıltıları sessizce engelle)`}
+                    onClick={() => onBlock(group.player)}>
+                    Engelle
                   </button>
-                )}
+                </div>
               </div>
               <div className="flex flex-col gap-1">
                 {group.offers.map(o => {
@@ -450,6 +465,11 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
               {state.inMission ? "Görevde" : "Dojo · Orbiter"}
             </span>
           )}
+          {state.inQuietHours && (
+            <span className="orokin-badge text-info" title="Sessiz saatler aktif">
+              🌙 Sessiz saat
+            </span>
+          )}
           <div className="flex flex-wrap gap-2">
             <Metric label="Aktif ilan" tone="text-void-teal" title="Botun yönettiği ilanlar / en çok açık ilan"
               value={`${state.managed.length}/${config.maxListings}`} />
@@ -471,11 +491,26 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
             )}
           </div>
         </div>
-        <p className="text-11 text-muted">
-          {MODES.find(m => m.id === state.mode)?.hint}
-          {plan ? <> · Envanter {time(plan.inventoryAt)}</> : null}
-          {state.lastCycle ? <> · son karar {time(state.lastCycle)}</> : null}
-        </p>
+        <div className="flex flex-wrap items-center gap-1.5 text-11" role="group" aria-label="Hızlı ticaret profilleri">
+          <span className="orokin-eyebrow mr-1">Profil</span>
+          {(() => {
+            const activePreset = detectActivePreset(config);
+            return TRADE_PRESETS.map(p => (
+              <button key={p.id} type="button" title={p.description} aria-pressed={activePreset === p.id}
+                onClick={() => run("seller_set_config", { config: applyPreset(config, p.id) })}
+                className={`cursor-pointer rounded-full border px-2.5 py-0.5 font-semibold transition-colors ${activePreset === p.id
+                  ? "border-orokin/70 bg-orokin/18 text-orokin-bright"
+                  : "border-border text-muted hover:text-foreground"}`}>
+                {p.shortLabel}
+              </button>
+            ));
+          })()}
+          <span className="ml-auto text-muted">
+            {MODES.find(m => m.id === state.mode)?.hint}
+            {plan ? <> · Envanter {time(plan.inventoryAt)}</> : null}
+            {state.lastCycle ? <> · son karar {time(state.lastCycle)}</> : null}
+          </span>
+        </div>
       </section>
 
       {confirming === "live" && (
@@ -519,6 +554,7 @@ export default function SellerView({ state, onChanged, onInspect, onTrimUiMemory
           onStage={(id, stage) => run("seller_set_offer_stage", { id, stage })}
           onDismiss={id => run("seller_dismiss_offer", { id })}
           onNextInvite={() => run("seller_copy_next_invite")}
+          onBlock={player => run("seller_block_buyer", { player })}
         />
       )}
 

@@ -1583,4 +1583,56 @@ fn copy_next_invite_picks_oldest_acceptable_and_marks_buyers_bundle_invited() {
     assert_eq!(after.offers.iter().find(|o| o.id == low.id).unwrap().stage, OfferStage::Countered);
 }
 
+#[test]
+fn quiet_hours_handles_normal_and_midnight_ranges() {
+    use super::planner::{is_quiet_hour, QuietHours};
+    let off = QuietHours { enabled: false, start_hour: 0, end_hour: 23, mute_sounds: true, go_invisible: true };
+    assert!(!is_quiet_hour(12, &off));
+
+    let same = QuietHours { enabled: true, start_hour: 5, end_hour: 5, mute_sounds: true, go_invisible: true };
+    assert!(!is_quiet_hour(5, &same));
+
+    let day = QuietHours { enabled: true, start_hour: 14, end_hour: 18, mute_sounds: true, go_invisible: true };
+    assert!(!is_quiet_hour(13, &day) && is_quiet_hour(14, &day) && is_quiet_hour(17, &day) && !is_quiet_hour(18, &day));
+
+    let night = QuietHours { enabled: true, start_hour: 23, end_hour: 7, mute_sounds: true, go_invisible: true };
+    assert!(!is_quiet_hour(22, &night) && is_quiet_hour(23, &night) && is_quiet_hour(0, &night) && is_quiet_hour(6, &night) && !is_quiet_hour(7, &night));
+}
+
+#[test]
+fn lowball_shield_tracks_strikes_auto_blocks_and_silences_blocked_buyers() {
+    let rig = Rig::new("lowball-shield", "old");
+    sell_flow(&rig);
+    rig.engine.set_config(Config { auto_block_lowball_strikes: 2, ..Config::default() });
+
+    let first = offer_from(&rig, "LowBaller", 5);
+    assert!(!first.accept && first.lowball_strikes == 1);
+    assert!(rig.engine.snapshot().config.blocked_buyers.is_empty());
+
+    // Second lowball reaches strike limit = 2 -> auto-blocked for future whispers.
+    let second = offer_from(&rig, "lowballer", 6);
+    assert_eq!(second.lowball_strikes, 2);
+    assert_eq!(rig.engine.snapshot().config.blocked_buyers, vec!["lowballer"]);
+
+    // Third whisper from the now-blocked buyer is silently suppressed (no offer added).
+    let before_count = rig.engine.snapshot().offers.len();
+    rig.engine.on_whisper(ParsedWfmWhisper {
+        incoming: true,
+        from: "LOWBALLER".into(),
+        direction: "sell",
+        item: Some("flow".into()),
+        price: Some(7),
+    });
+    let snap = rig.engine.snapshot();
+    assert_eq!(snap.offers.len(), before_count);
+    assert!(snap.log.iter().any(|l| l.text.contains("Engelli alıcı susturuldu")));
+
+    // Manual block_buyer removes any open offers from that buyer; unblock_buyer restores them.
+    rig.engine.block_buyer("LowBaller");
+    assert!(rig.engine.snapshot().offers.is_empty());
+    rig.engine.unblock_buyer("LOWBALLER");
+    assert!(rig.engine.snapshot().config.blocked_buyers.is_empty());
+}
+
+
 

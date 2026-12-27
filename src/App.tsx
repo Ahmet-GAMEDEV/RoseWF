@@ -208,7 +208,10 @@ export default function App() {
             refreshKey={refreshKey} autoStatus={state?.mode === "live" && state.config.autoStatus} />
         </div>
       </main>
-      <ToastStack soundAlerts={state?.config.soundAlerts ?? true} onInspect={setInspected} />
+      <ToastStack
+        soundAlerts={(state?.config.soundAlerts ?? true) && !(state?.inQuietHours && state.config.quietHours?.muteSounds)}
+        onInspect={setInspected}
+      />
       {inspected && (
         <ItemMarketPopup
           key={`${inspected.slug}:${inspected.rank ?? ""}:${inspected.subtype ?? ""}`}

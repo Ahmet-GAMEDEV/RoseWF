@@ -25,6 +25,18 @@ export interface SellerConfig {
   autoCopyOffer: OfferAutoCopy;
   autoCloseBuyOrders: boolean;
   autoBuy: BuyConfig;
+  quietHours?: QuietHours;
+  blockedBuyers?: string[];
+  autoBlockLowballStrikes?: number;
+}
+
+/** Scheduled daily quiet window (local hour 0-23). */
+export interface QuietHours {
+  enabled: boolean;
+  startHour: number;
+  endHour: number;
+  muteSounds: boolean;
+  goInvisible: boolean;
 }
 
 /** The automatic buyer. Off by default: it commits platinum. */
@@ -139,6 +151,7 @@ export interface Offer {
   autoCopied?: "invite" | "reply" | "busy" | null;
   stage?: OfferStage;
   counterReply?: string | null;
+  lowballStrikes?: number;
 }
 
 export interface Sale { at: string; player: string; items: string[]; platinum: number; thankYou?: string | null }
@@ -182,6 +195,7 @@ export interface SellerState {
   username: string | null;
   gameRunning: boolean;
   inMission: boolean;
+  inQuietHours?: boolean;
   lastCycle: string | null;
   plan: Plan | null;
   planVersion: number;
