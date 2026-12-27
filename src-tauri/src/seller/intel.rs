@@ -4346,11 +4346,12 @@ pub(crate) mod tests {
     }
 
     /// The field names of `type name = { … }` in the frontend's types.ts, or of
-    /// `interface name { … }` in its resurgenceHelpers.ts.
+    /// `interface name { … }` in its resurgenceHelpers.ts and orderAudit.ts.
     pub(crate) fn ts_fields(name: &str) -> Vec<String> {
         let types = concat!(
             include_str!("../../../src/intel/types.ts"),
-            include_str!("../../../src/intel/resurgenceHelpers.ts")
+            include_str!("../../../src/intel/resurgenceHelpers.ts"),
+            include_str!("../../../src/market/orderAudit.ts")
         )
         .replace("\r\n", "\n");
         let start = types

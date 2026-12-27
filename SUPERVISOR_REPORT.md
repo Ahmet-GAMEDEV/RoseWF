@@ -763,6 +763,27 @@ Her tamamlanan görev ve kod denetimi turu aşağıya kronolojik olarak eklenir.
   - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
   - `npm run build` → başarılı (`86` modül, açılış `index`: **66.78 kB** / 21.46 kB gzip; 11 şablonlu `MarketIntelView`: 105.71 kB tembel chunk)
 
+---
+
+### [Product Director P16 · Öncelik #1] Manuel İlan Sağlık Denetçisi, Tek-Tık Reprice & Hızlı Oyun-İçi Mesaj Şablonları
+- **Durum:** Tamamlandı
+- **Commit:** `feat(market): add manual order health audit, one-click approved repricer and quick chat phrases` (bu raporla birlikte push'landı)
+- **Ne yapıldı:**
+  1. **Salt-Okunur Sağlık Denetçisi (`src-tauri/src/wfm.rs`, `wfm_commands.rs`, `lib.rs`):**
+     - `evaluate_order_health()`: Yalnız `ingame` rakipleri kıyaslar; kendi ilanımızı hem kullanıcı adına hem de `order_id`'ye göre hariç tutar; toplu (`perTrade > 1`) emirleri birim fiyattan kıyaslar; `undercut`, `underpriced` (`>=5p && >=12%`), `best` ve `noCompetition` durumlarını döndürür.
+     - `Wfm::audit_my_orders()` + `wfm_audit_my_orders`: Yalnızca `GET` istekleri atar (testle kanıtlandı), aynı `(slug, rank, subtype)` varyantı için tek istek paylaşır (max 30 grup, 3 hata eşiği) ve asla kendiliğinden ilan değiştirmez; Rust JSON ↔ `orderAudit.ts` alan sözleşme testi eklendi.
+  2. **Onaylı Repricer & Hızlı Mesaj Şablonları (`src/market/orderAudit.ts`, `orderAudit.test.ts`, `quickPhrases.ts`, `quickPhrases.test.ts`, `WfmTrading.tsx`):**
+     - `WfmTrading.tsx`: **"🩺 İlanlarımı Tara"** butonu, `Rakibi -1p geç` / `Rakiple eşitle` seçici, özet şerit, tek-tık `→ Xp Yap` ve **"⚡ Seçili Önerileri Uygula"** (paket ilanlarda hedefi `perTrade` ile çarparak korur, tarama sonrası değişen/satılan ilanları atlar).
+     - `ff_quick_phrases` kalıcı hızlı mesaj çubuğu (`Dojo`, `2 dk`, `Takas bitti`, `Teşekkür` + kullanıcı özel şablon ekleme/silme, son fısıltı oyuncusuyla otomatik `{player}` doldurma).
+- **Supervisor Denetimi:**
+  - `audit_my_orders` salt-okunurluğu, `perTrade` paket fiyat koruması ve kendi emrini dışlama mantığı doğrulandı; Linux + Windows çapraz derleme ve tüm testler ilk turda geçti.
+- **Doğrulama çıktıları:**
+  - `cargo test` → **340 passed, 0 failed** (+7 yeni Rust testi)
+  - `npm test` → **171 passed, 0 failed** (+18 yeni frontend testi; **toplam 511 otomatik test**)
+  - `cargo clippy --all-targets` (Linux & Windows `x86_64-pc-windows-gnu`) → **0 uyarı**
+  - `npm run build` → başarılı (`88` modül, açılış `index`: **66.78 kB** değişmeden korundu; `WfmTrading` tembel chunk: `33.32 kB`)
+
+
 
 
 

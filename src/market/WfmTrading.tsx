@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, memo } from "react";
+import { useState, useEffect, useRef, useMemo, memo, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import ItemMarketPopup from "./LazyItemMarketPopup";
@@ -10,6 +10,10 @@ import type { WfmCredentials, WfmSaveCredentialsArgs, WfmSession, WfmSetAuctionV
 import { invokeWfm } from "../lib/wfm";
 import { appendWhisper } from "./whispers";
 import { coalesce } from "./coalesce";
+import { afterReprice, auditStatusMeta, bundleSize, isCurrentAudit, summarizeAudit, targetPriceForMode } from "./orderAudit";
+import type { OrderAuditItem, RepriceMode } from "./orderAudit";
+import { formatQuickPhrase, MAX_QUICK_PHRASES, parseQuickPhrases, QUICK_PHRASES_STORAGE_KEY } from "./quickPhrases";
+import type { QuickPhrase } from "./quickPhrases";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -111,6 +115,14 @@ const WFM_W_ITEM      = "text-foreground font-semibold";
 const WFM_W_PRICE     = "text-ducat";
 const WFM_W_DIR       = "text-10 text-muted";
 const WFM_W_ACTIONS   = "flex gap-1.25 flex-wrap";
+const WFM_SCAN        = `${WFM_BULK} text-info hover:bg-info/12 hover:border-info disabled:opacity-50 disabled:cursor-default`;
+const WFM_MODE        = "ml-1 rounded-3 border border-border/50 bg-background px-1 py-0.25 text-9 normal-case tracking-normal text-foreground outline-none cursor-pointer disabled:opacity-50";
+const WFM_AUDIT_STRIP = "mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-6 border border-border/50 bg-white/3 px-2 py-1.25 text-11 text-foreground";
+// `basis-full` puts it on a second line of its row, so names keep their room.
+const WFM_AUDIT_LINE  = "flex basis-full flex-wrap items-center gap-1.5 pl-6 text-11 text-muted";
+const WFM_APPLY       = `${WFM_SM_SAVE} disabled:opacity-50 disabled:cursor-default`;
+const WFM_QUICK       = "orokin-card shrink-0 flex flex-col gap-1.5 px-3 py-2";
+const WFM_QUICK_ROW   = "flex flex-wrap items-center gap-1.25";
 
 // ── Login panel ───────────────────────────────────────────────────────────────
 
@@ -306,8 +318,44 @@ function AuctionEditPopup({ auction, onSave, onClose }: {
   );
 }
 
-function RivensSection({ rivenOrders, onEditOrder, onDeleteOrder, onToggleOrderVisible, onBulkOrdersVisible }: {
+/** What the audit found for one order, with a button that applies its suggestion. */
+function AuditLine({ order, audit, mode, selected, busy, onSelect, onApply }: {
+  order: WfmManagedOrder;
+  audit: OrderAuditItem;
+  mode: RepriceMode;
+  selected: boolean;
+  busy: boolean;
+  onSelect: (selected: boolean) => void;
+  onApply: () => void;
+}) {
+  const target = targetPriceForMode(audit, mode);
+  const meta = auditStatusMeta(audit.status, audit.orderType);
+  const bundle = bundleSize(order);
+  return (
+    <div className={WFM_AUDIT_LINE}>
+      {target != null && (
+        <input type="checkbox" checked={selected} disabled={busy} onChange={e => onSelect(e.target.checked)}
+          aria-label="Toplu güncellemeye dahil et" title="Toplu güncellemeye dahil et" />
+      )}
+      <span className={`orokin-badge ${meta.tone}`} title={meta.hint}>{meta.label}</span>
+      {audit.bestCompetitor != null && (
+        <span className="tabular-nums" title={`Oyunda ${audit.competitorCount} rakip ilan var`}>
+          rakip: {fmt(audit.bestCompetitor)}p{bundle > 1 && "/adet"}
+        </span>
+      )}
+      {target != null && (
+        <button className={WFM_APPLY} disabled={busy} onClick={onApply}
+          title={bundle > 1 ? `${bundle} adetlik paketin fiyatı (${fmt(target)}p/adet)` : "İlan fiyatını güncelle"}>
+          → {fmt(target * bundle)}p Yap
+        </button>
+      )}
+    </div>
+  );
+}
+
+function RivensSection({ rivenOrders, renderAudit, onEditOrder, onDeleteOrder, onToggleOrderVisible, onBulkOrdersVisible }: {
   rivenOrders: OrderRow[];
+  renderAudit: (o: WfmManagedOrder) => ReactNode;
   onEditOrder: (row: OrderRow) => void;
   onDeleteOrder: (id: string) => void;
   onToggleOrderVisible: (o: WfmManagedOrder) => void;
@@ -406,7 +454,7 @@ function RivensSection({ rivenOrders, onEditOrder, onDeleteOrder, onToggleOrderV
       ) : (
         <div className={WFM_ORDERS}>
           {rivenOrders.map(({ order: o, name }) => (
-            <div key={o.id} className={`${WFM_ORDER_ROW}${o.visible ? "" : " opacity-50"}`}>
+            <div key={o.id} className={`${WFM_ORDER_ROW} flex-wrap${o.visible ? "" : " opacity-50"}`}>
               <button
                 className={WFM_VIS_BTN}
                 title={o.visible ? "Görünür — gizlemek için tıkla" : "Gizli — göstermek için tıkla"}
@@ -419,6 +467,7 @@ function RivensSection({ rivenOrders, onEditOrder, onDeleteOrder, onToggleOrderV
               <span className={WFM_ORDER_QTY}>×{o.quantity}</span>
               <button className={WFM_SM_OFF} onClick={() => onEditOrder({ order: o, name })}>Düzenle</button>
               <button className={WFM_SM_DEL} onClick={() => onDeleteOrder(o.id)} title="Sil" aria-label="Sil">✕</button>
+              {renderAudit(o)}
             </div>
           ))}
           {auctions.map(a => {
@@ -478,6 +527,16 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
   const [search, setSearch]   = useState("");
   const [editing, setEditing] = useState<{ id: string; urlName: string; name: string; imageName?: string; rank?: number; subtype?: string; perTrade?: number; pt: number; qty: number; visible: boolean } | null>(null);
 
+  /** The last scan by order id; null before the first one. */
+  const [audits, setAudits]     = useState<ReadonlyMap<string, OrderAuditItem> | null>(null);
+  const [mode, setMode]         = useState<RepriceMode>("beatBy1");
+  /** Orders the user took out of the bulk update. */
+  const [skipped, setSkipped]   = useState<ReadonlySet<string>>(new Set());
+  const [auditBusy, setAuditBusy] = useState<"scan" | "apply" | null>(null);
+  const [auditError, setAuditError] = useState("");
+  /** The orders as last loaded, for a bulk update that outlives a render. */
+  const latestOrders = useRef<WfmManagedOrder[]>([]);
+
   const nameToUrl = useMemo(() =>
     new Map(wfmItems.map(i => [i.item_name.toLowerCase(), i.url_name])),
     [wfmItems]
@@ -487,6 +546,7 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
     setLoading(true);
     try {
       const all = await invokeWfm<WfmManagedOrder[]>("wfm_get_orders");
+      latestOrders.current = all ?? [];
       setOrders({
         sell: (all ?? []).filter(o => o.type === "sell"),
         buy:  (all ?? []).filter(o => o.type === "buy"),
@@ -546,16 +606,112 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
     loadOrders();
   };
 
+  /** Only reads. Prices change in `reprice`, which nothing but a click calls. */
+  const scan = async () => {
+    setAuditBusy("scan"); setAuditError("");
+    try {
+      const items = await invokeWfm<OrderAuditItem[]>("wfm_audit_my_orders");
+      setAudits(new Map(items.map(item => [item.orderId, item])));
+      setSkipped(new Set());
+      // The scan read the orders anew; show the same ones.
+      await loadOrders();
+    } catch (e) { setAuditError(`Tarama başarısız: ${e instanceof Error ? e.message : e}`); }
+    setAuditBusy(null);
+  };
+
+  /** Move the given orders to their suggested prices, one after the other. */
+  const reprice = async (ids: string[]) => {
+    setAuditBusy("apply"); setAuditError("");
+    const done = new Map<string, OrderAuditItem>();
+    let failed = 0;
+    let reason = "";
+    for (const id of ids) {
+      const audit = audits?.get(id);
+      const order = latestOrders.current.find(o => o.id === id);
+      // Sold, hidden or repriced since the scan: the suggestion no longer fits.
+      if (!audit || !order || !isCurrentAudit(audit, order)) continue;
+      const target = targetPriceForMode(audit, mode);
+      if (target == null) continue;
+      try {
+        await invokeWfm("wfm_update_order", {
+          orderId: id, platinum: target * bundleSize(order), quantity: order.quantity, visible: order.visible,
+        } satisfies WfmUpdateOrderArgs);
+        done.set(id, afterReprice(audit, target));
+      } catch (e) {
+        failed++;
+        reason = e instanceof Error ? e.message : String(e);
+      }
+    }
+    setAudits(prev => new Map([...(prev ?? []), ...done]));
+    if (failed > 0) setAuditError(`${failed} ilan güncellenemedi: ${reason}`);
+    await loadOrders();
+    setAuditBusy(null);
+  };
+
+  const auditOf = (o: WfmManagedOrder) => {
+    const audit = audits?.get(o.id);
+    return audit && isCurrentAudit(audit, o) ? audit : null;
+  };
+  const summary = summarizeAudit(rows.flatMap(row => auditOf(row.order) ?? []));
+  const unaudited = rows.filter(row => row.order.visible && !auditOf(row.order)).length;
+  // Rows the search hides are left out: nobody approves a price they cannot see.
+  const selectedIds = [...visibleOrders, ...rivenOrders].flatMap(({ order }) => {
+    const audit = auditOf(order);
+    return audit && !skipped.has(order.id) && targetPriceForMode(audit, mode) != null ? order.id : [];
+  });
+
+  const renderAudit = (o: WfmManagedOrder) => {
+    const audit = auditOf(o);
+    return audit && (
+      <AuditLine order={o} audit={audit} mode={mode} selected={!skipped.has(o.id)} busy={auditBusy !== null || loading}
+        onSelect={selected => setSkipped(prev => {
+          const next = new Set(prev);
+          if (selected) next.delete(o.id); else next.add(o.id);
+          return next;
+        })}
+        onApply={() => reprice([o.id])} />
+    );
+  };
+
   return (
     <div className={WFM_PANEL}>
-      <div className={`${WFM_SECTION_LABEL} ${WFM_SECTION_ROW}`}>
+      <div className={`${WFM_SECTION_LABEL} ${WFM_SECTION_ROW} flex-wrap gap-y-1`}>
         <span>Aktif İlanlar ({nonRivenOrders.length})</span>
         <button className={WFM_REFRESH} onClick={loadOrders} title="Yenile">↻</button>
         {nonRivenOrders.length > 0 && <>
           <button className={WFM_BULK_SHOW} onClick={() => setAllOrdersVisible(true)} title="Tüm ilanları görünür yap">Tümünü Göster</button>
           <button className={WFM_BULK_HIDE} onClick={() => setAllOrdersVisible(false)} title="Tüm ilanları gizle">Tümünü Gizle</button>
         </>}
+        {rows.length > 0 && <>
+          <button className={WFM_SCAN} onClick={scan} disabled={auditBusy !== null}
+            title="Görünür ilanlarını oyundaki rakiplerle karşılaştırır. Hiçbir fiyatı kendiliğinden değiştirmez.">
+            {auditBusy === "scan" ? "Taranıyor…" : "🩺 İlanlarımı Tara"}
+          </button>
+          <select className={WFM_MODE} value={mode} disabled={auditBusy !== null} aria-label="Fiyat önerisi modu"
+            onChange={e => setMode(e.target.value as RepriceMode)}>
+            <option value="beatBy1">Rakibi -1p geç</option>
+            <option value="matchBest">Rakiple eşitle</option>
+          </select>
+        </>}
       </div>
+      {auditError && <div className={WFM_ERROR} role="alert">{auditError}</div>}
+      {audits && (
+        <div className={WFM_AUDIT_STRIP}>
+          <span>
+            🔴 {summary.undercut} üstüne çıkıldı · 🟡 {summary.underpriced} çok ucuz/yüksek · 🟢 {summary.best} en iyi
+            {summary.noCompetition > 0 && ` · ⚪ ${summary.noCompetition} rakipsiz`}
+          </span>
+          {unaudited > 0 && (
+            <span className="text-muted" title="Tek taramada en çok 30 farklı eşya karşılaştırılır; sonradan değişen ilanlar için yeniden tara.">
+              {unaudited} ilan karşılaştırılmadı
+            </span>
+          )}
+          <button className={`${WFM_APPLY} ml-auto`} onClick={() => reprice(selectedIds)}
+            disabled={auditBusy !== null || loading || selectedIds.length === 0}>
+            {auditBusy === "apply" ? "Uygulanıyor…" : `⚡ Seçili Önerileri Uygula (${selectedIds.length})`}
+          </button>
+        </div>
+      )}
       <input
         className={WFM_SEARCH}
         type="text"
@@ -567,7 +723,7 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
        visibleOrders.length === 0 ? <div className={WFM_EMPTY}>{q ? "Eşleşen ilan yok." : "Aktif ilan yok."}</div> :
        <div className={WFM_ORDERS}>
          {visibleOrders.map(({ order: o, name }) => (
-           <div key={o.id} className={`${WFM_ORDER_ROW}${o.visible ? "" : " opacity-50"}`}>
+           <div key={o.id} className={`${WFM_ORDER_ROW} flex-wrap${o.visible ? "" : " opacity-50"}`}>
              <button
                className={WFM_VIS_BTN}
                title={o.visible ? "Görünür — gizlemek için tıkla" : "Gizli — göstermek için tıkla"}
@@ -580,6 +736,7 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
              <span className={WFM_ORDER_QTY}>×{o.quantity}</span>
              <button className={WFM_SM_OFF} onClick={() => startEdit({ order: o, name })}>Düzenle</button>
              <button className={WFM_SM_DEL} onClick={() => deleteOrder(o.id)} title="Sil" aria-label="Sil">✕</button>
+             {renderAudit(o)}
            </div>
          ))}
        </div>
@@ -604,6 +761,7 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
       )}
       <RivensSection
         rivenOrders={rivenOrders}
+        renderAudit={renderAudit}
         onEditOrder={startEdit}
         onDeleteOrder={deleteOrder}
         onToggleOrderVisible={toggleOrderVisible}
@@ -615,9 +773,94 @@ function ListingsPanel({ itemIdMap, wfmItems, imageMap, refreshKey }: {
 
 // ── Messages panel ────────────────────────────────────────────────────────────
 
+function loadQuickPhrases(): QuickPhrase[] {
+  let raw: string | null = null;
+  try { raw = localStorage.getItem(QUICK_PHRASES_STORAGE_KEY); } catch { /* no storage: the defaults */ }
+  return parseQuickPhrases(raw);
+}
+
+/** Ready-made chat lines, copied with one click for the player to paste. */
+function QuickPhraseBar({ player, picked, onUnpick }: {
+  player: string | null;
+  /** The user chose `player`, rather than it being the last to whisper. */
+  picked: boolean;
+  onUnpick: () => void;
+}) {
+  const [phrases, setPhrases]   = useState(loadQuickPhrases);
+  const [copied, setCopied]     = useState<string | null>(null);
+  const [adding, setAdding]     = useState(false);
+  const [label, setLabel]       = useState("");
+  const [template, setTemplate] = useState("");
+
+  /** Store the list, and show it as it will be read back: cleaned, with ids. */
+  const save = (next: QuickPhrase[]) => {
+    const raw = JSON.stringify(next);
+    // Without storage the change lasts until the app is closed.
+    try { localStorage.setItem(QUICK_PHRASES_STORAGE_KEY, raw); } catch { /* see above */ }
+    setPhrases(parseQuickPhrases(raw));
+  };
+
+  const copy = (id: string, text: string) => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(id);
+      setTimeout(() => setCopied(current => (current === id ? null : current)), 1500);
+    }).catch(() => {});
+  };
+
+  const canAdd = label.trim() !== "" && template.trim() !== "";
+  const add = () => {
+    if (!canAdd) return;
+    save([...phrases, { id: "", label, template }]);
+    setLabel(""); setTemplate(""); setAdding(false);
+  };
+
+  return (
+    <div className={WFM_QUICK}>
+      <div className={WFM_QUICK_ROW}>
+        <span className="orokin-eyebrow">Hızlı mesaj</span>
+        <span className="text-11 text-muted">
+          {player ? <>→ <strong className="text-foreground">{player}</strong></> : "Oyuncu yok, düz mesaj kopyalanır"}
+        </span>
+        {picked && (
+          <button className={WFM_LOGOUT} onClick={onUnpick} title="Seçimi kaldır, son fısıldayana dön" aria-label="Oyuncu seçimini kaldır">×</button>
+        )}
+      </div>
+      <div className={WFM_QUICK_ROW}>
+        {phrases.map(p => {
+          const text = formatQuickPhrase(p.template, player);
+          return (
+            <span key={p.id} className="flex items-center">
+              <button className={`${WFM_SM_INVITE} disabled:opacity-50`} disabled={!text} title={text} onClick={() => copy(p.id, text)}>
+                {copied === p.id ? "✓ Kopyalandı" : p.label}
+              </button>
+              <button className={WFM_LOGOUT} onClick={() => save(phrases.filter(other => other.id !== p.id))}
+                title="Şablonu sil" aria-label={`${p.label} şablonunu sil`}>×</button>
+            </span>
+          );
+        })}
+        <button className={`${WFM_SM_OFF} disabled:opacity-50`} onClick={() => setAdding(open => !open)}
+          disabled={!adding && phrases.length >= MAX_QUICK_PHRASES}
+          title={phrases.length >= MAX_QUICK_PHRASES ? `En fazla ${MAX_QUICK_PHRASES} şablon eklenebilir` : undefined}>
+          {adding ? "Vazgeç" : "+ Ekle"}
+        </button>
+      </div>
+      {adding && (
+        <form className="flex items-center gap-1.25" onSubmit={e => { e.preventDefault(); add(); }}>
+          <input className={`${WFM_INPUT} max-w-28`} autoFocus maxLength={24} placeholder="Ad" aria-label="Şablon adı"
+            value={label} onChange={e => setLabel(e.target.value)} />
+          <input className={WFM_INPUT} maxLength={200} placeholder="/w {player} Hi! …" aria-label="Şablon metni"
+            title="{player} yerine oyuncunun adı yazılır" value={template} onChange={e => setTemplate(e.target.value)} />
+          <button type="submit" className={WFM_APPLY} disabled={!canAdd}>Kaydet</button>
+        </form>
+      )}
+    </div>
+  );
+}
+
 function MessagesPanel() {
   const [whispers, setWhispers] = useState<WfmWhisper[]>([]);
   const [copied, setCopied]     = useState<string | null>(null);
+  const [pickedPlayer, setPickedPlayer] = useState<string | null>(null);
   const bottomRef               = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -657,7 +900,13 @@ function MessagesPanel() {
     setWhispers(prev => prev.filter(w => w.from !== from));
   };
 
+  // A choice holds while that player's messages are on screen.
+  const picked = pickedPlayer !== null && whispers.some(w => w.from === pickedPlayer);
+  const activePlayer = picked ? pickedPlayer : whispers.filter(w => w.incoming).pop()?.from ?? null;
+
   return (
+    <>
+    <QuickPhraseBar player={activePlayer} picked={picked} onUnpick={() => setPickedPlayer(null)} />
     <div className={WFM_PANEL}>
       {whispers.length === 0 ? (
         <div className={WFM_EMPTY}>
@@ -672,7 +921,8 @@ function MessagesPanel() {
           {whispers.map((w, i) => (
             <div key={i} className={WFM_WHISPER}>
               <div className={WFM_W_HEADER}>
-                <span className={WFM_W_FROM}>{w.from}</span>
+                <button className={`${WFM_W_FROM} cursor-pointer border-0 bg-transparent p-0 hover:text-orokin-bright`}
+                  onClick={() => setPickedPlayer(w.from)} title="Hızlı mesajları bu oyuncuya hazırla">{w.from}</button>
                 <span className="flex items-center gap-1.5">
                   <span className={WFM_W_DIR}>{w.incoming ? "↙ gelen" : "↗ giden"}</span>
                   <span className={WFM_W_TIME}>{w.timestamp}</span>
@@ -707,6 +957,7 @@ function MessagesPanel() {
         </>
       )}
     </div>
+    </>
   );
 }
 

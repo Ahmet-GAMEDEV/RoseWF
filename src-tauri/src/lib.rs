@@ -533,6 +533,7 @@ pub fn run() {
             wfm_commands::wfm_get_item_statistics,
             wfm_commands::wfm_get_item_info,
             wfm_commands::wfm_get_orders,
+            wfm_commands::wfm_audit_my_orders,
             wfm_commands::wfm_create_order,
             wfm_commands::wfm_update_order,
             wfm_commands::wfm_delete_order,

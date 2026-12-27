@@ -13,7 +13,7 @@
 // multi-source pricing glue. Those speak to the OS or to the app; `Wfm` speaks
 // only WFM.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -736,6 +736,61 @@ impl Wfm {
         Ok(json["data"].clone())
     }
 
+    /// How the user's visible orders compare with those of ingame rivals. Only
+    /// reads: a new price is set by `update_order`, when the user asks for it.
+    ///
+    /// `slugs` maps item ids to slugs, since an order names its item by id. An
+    /// order that could not be compared (unknown item, failed request, past
+    /// [`MAX_AUDIT_GROUPS`]) is left out.
+    pub fn audit_my_orders(&self, slugs: &HashMap<String, String>) -> Result<Vec<OrderAuditItem>, String> {
+        let (username, _) = self.identity().ok_or("Not logged in to warframe.market")?;
+        let orders = self.my_orders()?;
+
+        // Orders of one variant share a single request.
+        type Variant<'a> = (&'a str, Option<u32>, Option<&'a str>);
+        let mut groups: Vec<(Variant, Vec<&serde_json::Value>)> = Vec::new();
+        for order in orders.as_array().into_iter().flatten() {
+            let listed = order["visible"] == true && (order["type"] == "sell" || order["type"] == "buy");
+            if !listed || order["id"].as_str().is_none() || unit_platinum(order).is_none() {
+                continue;
+            }
+            let id = order["itemId"].as_str().or_else(|| order["item"]["id"].as_str());
+            let Some(slug) = id.and_then(|id| slugs.get(id)).map(String::as_str).or_else(|| order["item"]["slug"].as_str())
+            else {
+                continue;
+            };
+            let variant = (slug, json_u32(&order["rank"]), order["subtype"].as_str());
+            match groups.iter().position(|(v, _)| *v == variant) {
+                Some(i) => groups[i].1.push(order),
+                None if groups.len() < MAX_AUDIT_GROUPS => groups.push((variant, vec![order])),
+                None => {}
+            }
+        }
+
+        let mut report = Vec::new();
+        let mut failures = 0;
+        for ((slug, rank, subtype), members) in groups {
+            match self.item_orders_uncapped(slug, rank, subtype) {
+                Ok(book) => report.extend(members.iter().map(|o| evaluate_order_health(o, slug, &book, &username))),
+                Err(e) => {
+                    failures += 1;
+                    // One bad item must not cost the whole report, but with the
+                    // site down every further request would run into its timeout.
+                    if failures == MAX_AUDIT_FAILURES {
+                        if report.is_empty() {
+                            return Err(e);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if report.is_empty() && failures > 0 {
+            return Err("Rakip ilanlar alınamadı, biraz sonra yeniden dene.".into());
+        }
+        Ok(report)
+    }
+
     /// Create a buy or sell order.
     pub fn create_order(&self, order: &NewOrder) -> Result<serde_json::Value, String> {
         if !matches!(order.order_type.as_str(), "sell" | "buy") {
@@ -1205,6 +1260,120 @@ impl Wfm {
 // ==============================================================================
 // Pure helpers (no session, no network) — the tested core
 // ==============================================================================
+
+/// Most item variants one audit looks up: ten seconds of the request budget.
+const MAX_AUDIT_GROUPS: usize = 30;
+/// Failed lookups after which an audit gives up.
+const MAX_AUDIT_FAILURES: u32 = 3;
+
+/// One of the user's orders next to its ingame rivals. All prices are per unit.
+/// The shape is `OrderAuditItem` in the frontend's orderAudit.ts.
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderAuditItem {
+    pub order_id: String,
+    pub slug: String,
+    /// "sell" | "buy"
+    pub order_type: String,
+    pub my_price: u32,
+    pub my_quantity: u32,
+    pub rank: Option<u32>,
+    pub subtype: Option<String>,
+    pub best_competitor: Option<u32>,
+    pub second_competitor: Option<u32>,
+    pub competitor_count: u32,
+    /// "undercut" | "underpriced" | "best" | "noCompetition"
+    pub status: &'static str,
+    pub suggested_price: Option<u32>,
+    /// Suggested price minus the current one; 0 without a suggestion.
+    pub delta: i32,
+}
+
+fn json_u32(value: &serde_json::Value) -> Option<u32> {
+    value.as_u64().and_then(|n| u32::try_from(n).ok())
+}
+
+/// Price of one unit in whole platinum, at least 1. `platinum` is the price of a
+/// whole bundle of `perTrade` units. The frontend's `unitPrice` must agree.
+fn unit_platinum(order: &serde_json::Value) -> Option<u32> {
+    let bundle = order["perTrade"].as_f64().unwrap_or(1.0).max(1.0);
+    let platinum = json_u32(&order["platinum"]).filter(|p| *p > 0)?;
+    Some((f64::from(platinum) / bundle).round().max(1.0) as u32)
+}
+
+/// Compare the user's `order` with the ingame rivals on its side of `book`, an
+/// answer of [`Wfm::item_orders_uncapped`] for the same variant.
+pub fn evaluate_order_health(
+    order: &serde_json::Value,
+    slug: &str,
+    book: &serde_json::Value,
+    my_username: &str,
+) -> OrderAuditItem {
+    let buying = order["type"] == "buy";
+    let side = if buying { "buy" } else { "sell" };
+    let my_price = unit_platinum(order).unwrap_or(0);
+    let me = my_username.to_lowercase();
+    // The id is checked as well: the session name is a placeholder when the
+    // site did not send one, and we must never outbid ourselves.
+    let is_mine = |o: &serde_json::Value| {
+        (o["id"].is_string() && o["id"] == order["id"])
+            || o["user"]["ingameName"].as_str().is_some_and(|name| name.to_lowercase() == me)
+    };
+
+    let mut rivals: Vec<u32> = book[side]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|o| o["user"]["status"] == "ingame" && !is_mine(o))
+        .filter_map(unit_platinum)
+        .collect();
+    rivals.sort_unstable();
+    if buying {
+        rivals.reverse();
+    }
+
+    // A gap worth closing: at least 5p and 12% of the higher price.
+    let wide_gap = |low: u32, high: u32| high - low >= 5 && f64::from(high - low) / f64::from(high) >= 0.12;
+    let (status, suggested_price) = match rivals.first().copied() {
+        None => ("noCompetition", None),
+        Some(best) if buying => {
+            let above = best.saturating_add(1);
+            if best > my_price {
+                ("undercut", Some(above))
+            } else if wide_gap(best, my_price) {
+                ("underpriced", Some(above.min(my_price)))
+            } else {
+                ("best", None)
+            }
+        }
+        Some(best) => {
+            let below = best.saturating_sub(1).max(1);
+            if best < my_price {
+                ("undercut", Some(below))
+            } else if wide_gap(my_price, best) {
+                ("underpriced", Some(below.max(my_price)))
+            } else {
+                ("best", None)
+            }
+        }
+    };
+
+    OrderAuditItem {
+        order_id: order["id"].as_str().unwrap_or_default().to_string(),
+        slug: slug.to_string(),
+        order_type: side.to_string(),
+        my_price,
+        my_quantity: json_u32(&order["quantity"]).unwrap_or(1),
+        rank: json_u32(&order["rank"]),
+        subtype: order["subtype"].as_str().map(str::to_string),
+        best_competitor: rivals.first().copied(),
+        second_competitor: rivals.get(1).copied(),
+        competitor_count: rivals.len() as u32,
+        status,
+        suggested_price,
+        delta: suggested_price.map_or(0, |p| (p as i32).wrapping_sub(my_price as i32)),
+    }
+}
 
 /// Largest response kept as bytes; the big downloads are a few megabytes.
 const MAX_BODY_BYTES: u64 = 32 * 1024 * 1024;
@@ -2001,6 +2170,161 @@ pub(crate) mod tests {
         // Buy: richest per unit first, so the 5p-each bundle falls past the cap.
         assert_eq!((buy.len(), buy[0], buy[1]), (15, 8, 7));
         assert!(!buy.contains(&30));
+    }
+
+    /// An order in the book: (platinum, perTrade, user, status).
+    type BookEntry<'a> = (u32, u32, &'a str, &'a str);
+
+    /// Audit of a `kind` order of "Me" at `price` against `rivals`.
+    fn audit(kind: &str, price: u32, rivals: &[BookEntry]) -> OrderAuditItem {
+        let side: Vec<_> = rivals
+            .iter()
+            .map(|(platinum, per_trade, name, status)| {
+                serde_json::json!({ "platinum": platinum, "perTrade": per_trade,
+                                    "user": { "ingameName": name, "status": status } })
+            })
+            .collect();
+        let mine = serde_json::json!({ "id": "o1", "type": kind, "platinum": price, "quantity": 3, "visible": true });
+        evaluate_order_health(&mine, "flow", &serde_json::json!({ kind: side }), "Me")
+    }
+
+    fn verdict(kind: &str, price: u32, rivals: &[u32]) -> (&'static str, Option<u32>, i32) {
+        let rivals: Vec<BookEntry> = rivals.iter().map(|p| (*p, 1, "Rival", "ingame")).collect();
+        let item = audit(kind, price, &rivals);
+        (item.status, item.suggested_price, item.delta)
+    }
+
+    #[test]
+    fn a_sell_order_is_judged_against_the_cheapest_rival() {
+        assert_eq!(verdict("sell", 50, &[]), ("noCompetition", None, 0));
+        assert_eq!(verdict("sell", 50, &[60, 45, 47]), ("undercut", Some(44), -6));
+        assert_eq!(verdict("sell", 20, &[60, 45]), ("underpriced", Some(44), 24));
+        assert_eq!(verdict("sell", 45, &[45]), ("best", None, 0));
+        // Both limits must be met: 4p is too little, and so is 5p of 100p.
+        assert_eq!(verdict("sell", 6, &[10]).0, "best");
+        assert_eq!(verdict("sell", 95, &[100]).0, "best");
+        assert_eq!(verdict("sell", 88, &[100]), ("underpriced", Some(99), 11));
+        // Never below 1p.
+        assert_eq!(verdict("sell", 5, &[1]), ("undercut", Some(1), -4));
+        assert_eq!(verdict("sell", 1, &[1]), ("best", None, 0));
+    }
+
+    #[test]
+    fn a_buy_order_is_judged_against_the_highest_rival() {
+        assert_eq!(verdict("buy", 30, &[]), ("noCompetition", None, 0));
+        assert_eq!(verdict("buy", 30, &[10, 35, 20]), ("undercut", Some(36), 6));
+        assert_eq!(verdict("buy", 60, &[10, 35]), ("underpriced", Some(36), -24));
+        assert_eq!(verdict("buy", 35, &[35]), ("best", None, 0));
+        assert_eq!(verdict("buy", 10, &[6]).0, "best");
+        assert_eq!(verdict("buy", 100, &[95]).0, "best");
+        assert_eq!(verdict("buy", 100, &[88]), ("underpriced", Some(89), -11));
+    }
+
+    #[test]
+    fn only_other_ingame_players_are_rivals() {
+        let item = audit(
+            "sell",
+            50,
+            &[(1, 1, "ME", "ingame"), (2, 1, "me", "ingame"), (3, 1, "Away", "offline"), (4, 1, "Site", "online"),
+              (0, 1, "Free", "ingame"), (48, 1, "Second", "ingame"), (40, 1, "First", "ingame")],
+        );
+        assert_eq!((item.best_competitor, item.second_competitor, item.competitor_count), (Some(40), Some(48), 2));
+        assert_eq!(audit("buy", 5, &[(9, 1, "mE", "ingame")]).status, "noCompetition");
+
+        // Without our real name in the session the order id still gives us away.
+        let mine = serde_json::json!({ "id": "o1", "type": "sell", "platinum": 5,
+                                       "user": { "ingameName": "Real", "status": "ingame" } });
+        let book = serde_json::json!({ "sell": [mine] });
+        assert_eq!(evaluate_order_health(&mine, "flow", &book, "Tenno").competitor_count, 0);
+    }
+
+    #[test]
+    fn bundles_are_compared_by_unit_price() {
+        // 30p for six is 5p each, cheaper than the 7p single.
+        let item = audit("sell", 9, &[(7, 1, "Single", "ingame"), (30, 6, "Bundle", "ingame")]);
+        assert_eq!((item.best_competitor, item.second_competitor, item.suggested_price), (Some(5), Some(7), Some(4)));
+        // Our own bundle as well: 60p for six is 10p each.
+        let mine = serde_json::json!({ "id": "o1", "type": "sell", "platinum": 60, "perTrade": 6, "quantity": 12 });
+        let book = serde_json::json!({ "sell": [{ "platinum": 8, "user": { "ingameName": "A", "status": "ingame" } }] });
+        let item = evaluate_order_health(&mine, "flow", &book, "Me");
+        assert_eq!((item.my_price, item.suggested_price, item.delta), (10, Some(7), -3));
+        for (platinum, per_trade, unit) in [(31, 6, 5), (33, 6, 6), (1, 6, 1), (7, 0, 7)] {
+            let order = serde_json::json!({ "platinum": platinum, "perTrade": per_trade });
+            assert_eq!(unit_platinum(&order), Some(unit), "{platinum}/{per_trade}");
+        }
+    }
+
+    #[test]
+    fn an_audit_row_has_the_fields_the_frontend_expects() {
+        use crate::seller::intel::tests::{json_fields, ts_fields};
+        let row = serde_json::to_value(audit("sell", 50, &[(45, 1, "Rival", "ingame")])).unwrap();
+        assert_eq!(json_fields(&row), ts_fields("OrderAuditItem"));
+        assert_eq!(
+            row,
+            serde_json::json!({
+                "orderId": "o1", "slug": "flow", "orderType": "sell", "myPrice": 50, "myQuantity": 3, "rank": null,
+                "subtype": null, "bestCompetitor": 45, "secondCompetitor": null, "competitorCount": 1,
+                "status": "undercut", "suggestedPrice": 44, "delta": -6,
+            })
+        );
+    }
+
+    #[test]
+    fn an_audit_asks_once_per_variant_and_changes_nothing() {
+        let (base, server) = answer_in_order(vec![
+            (200, r#"{"data":[
+                {"id":"s0","type":"sell","itemId":"i1","rank":0,"platinum":20,"quantity":1,"visible":true},
+                {"id":"b0","type":"buy","itemId":"i1","rank":0,"platinum":5,"quantity":1,"visible":true},
+                {"id":"s5","type":"sell","itemId":"i1","rank":5,"platinum":40,"quantity":1,"visible":true},
+                {"id":"hidden","type":"sell","itemId":"i2","platinum":9,"quantity":1,"visible":false},
+                {"id":"unknown","type":"sell","itemId":"i9","platinum":9,"quantity":1,"visible":true},
+                {"id":"broken","type":"sell","itemId":"i3","platinum":9,"quantity":1,"visible":true}
+            ]}"#),
+            (200, r#"{"data":[
+                {"id":"s0","type":"sell","rank":0,"platinum":20,"user":{"ingameName":"ME","status":"ingame"}},
+                {"id":"x","type":"sell","rank":0,"platinum":15,"user":{"ingameName":"A","status":"ingame"}},
+                {"id":"y","type":"buy","rank":0,"platinum":8,"user":{"ingameName":"B","status":"ingame"}}
+            ]}"#),
+            (200, r#"{"data":[{"id":"x","type":"sell","rank":0,"platinum":15,"user":{"ingameName":"A","status":"ingame"}}]}"#),
+            (500, "oops"),
+        ]);
+        let slugs = HashMap::from([("i1", "flow"), ("i2", "vitality"), ("i3", "broken")].map(|(k, v)| (k.into(), v.into())));
+        let report = Wfm::for_test(base).audit_my_orders(&slugs).unwrap();
+        let seen: Vec<_> = report.iter().map(|r| (r.order_id.as_str(), r.status, r.suggested_price)).collect();
+        assert_eq!(
+            seen,
+            [("s0", "undercut", Some(14)), ("b0", "undercut", Some(9)), ("s5", "noCompetition", None)]
+        );
+        let requests = server.join().unwrap();
+        for (request, path) in requests.iter().zip(["/v2/orders/my", "/v2/orders/item/flow", "/v2/orders/item/flow", "/v2/orders/item/broken"]) {
+            assert!(request.starts_with(&format!("GET {path} ")), "{request}");
+        }
+    }
+
+    #[test]
+    fn an_audit_stops_at_the_variant_limit_and_when_the_site_is_down() {
+        let orders: Vec<_> = (0..MAX_AUDIT_GROUPS + 5)
+            .map(|i| serde_json::json!({ "id": format!("o{i}"), "type": "sell", "platinum": 9, "quantity": 1,
+                                         "visible": true, "item": { "slug": format!("item_{i}") } }))
+            .collect();
+        let mine: &'static str = Box::leak(serde_json::json!({ "data": orders }).to_string().into_boxed_str());
+
+        let mut answers = vec![(200, mine)];
+        answers.extend([(200, r#"{"data":[]}"#); MAX_AUDIT_GROUPS]);
+        let (base, server) = answer_in_order(answers);
+        let wfm = Wfm::for_test(base);
+        // The real pace would make this test take ten seconds.
+        *wfm.limiter.lock().unwrap() = RateLimiter::new(1000, Duration::from_secs(1));
+        assert_eq!(wfm.audit_my_orders(&HashMap::new()).unwrap().len(), MAX_AUDIT_GROUPS);
+        server.join().unwrap();
+
+        let (base, server) = answer_in_order(vec![(200, mine), (500, "x"), (500, "x"), (500, "x")]);
+        let error = Wfm::for_test(base).audit_my_orders(&HashMap::new()).unwrap_err();
+        assert!(error.starts_with("orders: "), "{error}");
+        server.join().unwrap();
+
+        let wfm = Wfm::new();
+        assert_eq!(wfm.audit_my_orders(&HashMap::new()), Err("Not logged in to warframe.market".into()));
     }
 
     fn tokens(wfm: &Wfm) -> (String, String) {

@@ -15,7 +15,7 @@ use tauri::State;
 use crate::credentials;
 use crate::seller::catalog::{lenient, parse_item_list};
 use crate::seller::market::{load_item_stats, load_market_items, StatBucket};
-use crate::wfm::{NewOrder, Wfm, WfmItem, WfmRivenAttribute};
+use crate::wfm::{NewOrder, OrderAuditItem, Wfm, WfmItem, WfmRivenAttribute};
 use crate::AppState;
 
 /// Run a blocking `Wfm` call (HTTP, WebSocket, rate-limit sleeps) on the
@@ -125,6 +125,17 @@ pub(crate) fn wfm_get_jwt(state: State<AppState>) -> Option<String> {
 #[tauri::command]
 pub(crate) async fn wfm_get_orders(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     blocking(state.wfm.clone(), |wfm| wfm.my_orders()).await
+}
+
+/// Compare the user's visible orders with their ingame rivals. Read-only: it
+/// reports suggestions and never changes an order.
+#[tauri::command]
+pub(crate) async fn wfm_audit_my_orders(state: State<'_, AppState>) -> Result<Vec<OrderAuditItem>, String> {
+    blocking(state.wfm.clone(), |wfm| {
+        let slugs = load_wfm_items(&wfm)?.into_iter().map(|item| (item.id, item.url_name)).collect();
+        wfm.audit_my_orders(&slugs)
+    })
+    .await
 }
 
 /// Set WFM online status via WebSocket.
@@ -337,17 +348,19 @@ pub(crate) async fn wfm_set_auction_visible(state: State<'_, AppState>, auction_
 /// The warframe.market item list, for names and slugs in the UI.
 #[tauri::command]
 pub(crate) async fn fetch_wfm_items(state: State<'_, AppState>) -> Result<Vec<WfmItem>, String> {
-    blocking(state.wfm.clone(), |wfm| {
-        load_market_items(&wfm, |bytes| {
-            let items = parse_wfm_items(bytes)?;
-            // An empty list must not be cached for a day.
-            if items.is_empty() {
-                return Err("warframe.market eşya listesi boş geldi".into());
-            }
-            Ok(items)
-        })
+    blocking(state.wfm.clone(), |wfm| load_wfm_items(&wfm)).await
+}
+
+/// The item list, from the day-long cache when it is fresh.
+fn load_wfm_items(wfm: &Wfm) -> Result<Vec<WfmItem>, String> {
+    load_market_items(wfm, |bytes| {
+        let items = parse_wfm_items(bytes)?;
+        // An empty list must not be cached for a day.
+        if items.is_empty() {
+            return Err("warframe.market eşya listesi boş geldi".into());
+        }
+        Ok(items)
     })
-    .await
 }
 
 fn parse_wfm_items(bytes: &[u8]) -> Result<Vec<WfmItem>, String> {
